@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Houseview 原型</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --fg:var(--foreground,light-dark(#0b0b0b,#f0efec));
+  --fg2:color-mix(in srgb,var(--fg) 72%,transparent);
+  --mut:#898781;
+  --cardbg:var(--card,light-dark(#fcfcfb,#1a1a19));
+  --line:var(--border,light-dark(#e1e0d9,#2c2c2a));
+  --s1:light-dark(#2a78d6,#3987e5);
+  --s2:light-dark(#eb6834,#d95926);
+  --s3:light-dark(#1baf7a,#199e70);
+  --up:light-dark(#006300,#0ca30c);
+  --down:light-dark(#d03b3b,#e66767);
+  --warn:#fab219;
+  --zA:#0aac23; --zB:var(--s1); --zC:#fbb315; --zD:#f18a59; --zX:#dc3c3d;
+  --r:var(--radius,8px);
+}
+*{box-sizing:border-box}
+body{margin:0;color:var(--fg);font:14px/1.55 var(--font-sans,system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif)}
+a{color:var(--s1);text-decoration:none;cursor:pointer}
+a:hover{text-decoration:underline}
+h1{font-size:20px;margin:0 0 4px}
+h2{font-size:15px;margin:0 0 8px}
+p{margin:0 0 8px}
+.banner{border:1px solid var(--warn);border-radius:var(--r);padding:8px 12px;margin-bottom:14px;font-size:13px}
+.app{display:flex;gap:18px;align-items:flex-start}
+nav{width:128px;flex:none;display:flex;flex-direction:column;gap:2px}
+nav .brand{font-weight:700;font-size:16px;margin-bottom:8px}
+nav a{color:var(--fg2);padding:6px 10px;border-radius:var(--r)}
+nav a.on{color:var(--fg);background:var(--cardbg);border:1px solid var(--line);padding:5px 9px;font-weight:600}
+main{flex:1;min-width:0}
+.sub{color:var(--mut);margin-bottom:14px}
+.card{background:var(--cardbg);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:14px}
+.grid .card{margin:0}
+.kpi .l{color:var(--mut);font-size:12px}
+.kpi .v{font-size:21px;font-weight:600}
+.up{color:var(--up)} .down{color:var(--down)}
+.mut{color:var(--mut)} .small{font-size:12px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mut);font-weight:500;font-size:12px}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+td.wrap{white-space:normal;min-width:200px}
+.scroll{overflow-x:auto}
+.chip{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:1px 9px;font-size:12px;color:var(--fg2);margin:0 4px 4px 0}
+.chip.w{border-color:var(--warn)}
+.btn{display:inline-block;border:1px solid var(--line);background:transparent;color:var(--fg);border-radius:var(--r);padding:6px 12px;font:inherit;cursor:pointer}
+.btn.p{background:var(--s1);border-color:var(--s1);color:#fff}
+.note{border:1px dashed var(--line);border-radius:var(--r);padding:10px 14px;margin-bottom:14px;font-size:13px}
+.note summary{cursor:pointer;color:var(--fg2)}
+.note dl{margin:8px 0 0;display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}
+.note dt{color:var(--mut)} .note dd{margin:0}
+.stack{display:flex;gap:2px;height:22px;margin:10px 0}
+.stack div{border-radius:4px;min-width:3px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px;color:var(--fg2)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+.bar{display:grid;grid-template-columns:110px 1fr 52px;gap:10px;align-items:center;margin:7px 0}
+.bar .t{height:14px;border-radius:0 4px 4px 0;background:var(--s1)}
+.bar .n{text-align:right;font-variant-numeric:tabular-nums}
+.item{padding:10px 0;border-bottom:1px solid var(--line)}
+.item:last-child{border-bottom:0}
+.zone{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;margin:10px 0}
+.zone div{border:1px solid var(--line);border-radius:4px;padding:8px 4px;text-align:center;color:var(--mut)}
+.zone div.cur{border:2px solid var(--fg);color:var(--fg);font-weight:600}
+.zone i{display:block;height:4px;border-radius:2px;margin-bottom:6px}
+.meter{display:inline-block;width:56px;height:6px;border-radius:3px;background:var(--line);vertical-align:middle;margin-right:6px;overflow:hidden}
+.meter b{display:block;height:100%;background:var(--fg2)}
+.chart svg{display:block;width:100%;min-width:620px;height:auto}
+.chart text{font-size:11px;fill:var(--mut)}
+#tip{position:fixed;display:none;pointer-events:none;z-index:9;background:var(--cardbg);border:1px solid var(--line);border-radius:var(--r);padding:8px 10px;font-size:12px;line-height:1.5;box-shadow:0 2px 10px rgba(0,0,0,.18);max-width:240px}
+input[type=text]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r);background:transparent;color:var(--fg);font:inherit}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;justify-content:center;align-items:flex-start;padding:70px 16px}
+.modal .card{max-width:440px;width:100%}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.cols .card{margin:0}
+ul{margin:4px 0 8px;padding-left:20px}
+@media(max-width:640px){.app{display:block}nav{width:auto;flex-direction:row;flex-wrap:wrap;margin-bottom:14px}nav .brand{width:100%}}
+</style>
+</head>
+<body>
+<div class="banner" id="banner"></div>
+<div class="app">
+  <nav id="nav"></nav>
+  <main id="main"></main>
+</div>
+<div id="modal"></div>
+<div id="tip"></div>
+
+<script>
+/*DATA-BEGIN*/
+// Generated by build_data.py. Do not edit by hand.
+const ZH=[["2026-06-10","B",0.15,1,0,-1,0,"Safe"],["2026-06-11","B",0.15,1,0,-1,0,"Safe"],["2026-06-12","B",0.5,1,1,-1,0,"Safe"],["2026-06-13","B",0.5,1,1,-1,0,"Safe"],["2026-06-14","B",0.5,1,1,-1,0,"Safe"],["2026-06-15","B",0.5,1,1,-1,0,"Safe"],["2026-06-16","C",0.4,1,1,-1,-1,"Safe"],["2026-06-17","C",0.4,1,1,-1,-1,"Safe"],["2026-06-18","C",0.4,1,1,-1,-1,"Safe"],["2026-06-19","C",0.05,1,0,-1,-1,"Safe"],["2026-06-20","C",0.05,1,0,-1,-1,"Safe"],["2026-06-21","C",0.05,1,0,-1,-1,"Safe"],["2026-06-22","C",0.05,1,0,-1,-1,"Safe"],["2026-06-23","B",0.15,1,0,-1,0,"Safe"],["2026-06-24","B",0.15,1,0,-1,0,"Safe"],["2026-06-25","B",0.15,1,0,-1,0,"Safe"],["2026-06-26","B",0.15,1,0,-1,0,"Safe"],["2026-06-27","B",0.15,1,0,-1,0,"Safe"],["2026-06-28","B",0.15,1,0,-1,0,"Safe"],["2026-06-29","B",0.15,1,0,-1,0,"Safe"],["2026-06-30","B",0.15,1,0,-1,0,"Safe"],["2026-07-01","B",0.15,1,0,-1,0,"Safe"],["2026-07-02","B",0.15,1,0,-1,0,"Safe"],["2026-07-03","B",0.15,1,0,-1,0,"Safe"],["2026-07-04","B",0.15,1,0,-1,0,"Safe"],["2026-07-05","B",0.15,1,0,-1,0,"Safe"],["2026-07-06","B",0.15,1,0,-1,0,"Safe"],["2026-07-07","B",0.15,1,0,-1,0,"Safe"],["2026-07-08","B",0.15,1,0,-1,0,"Safe"],["2026-07-09","B",0.15,1,0,-1,0,"Safe"],["2026-07-10","B",0.15,1,0,-1,0,"Safe"],["2026-07-11","B",0.15,1,0,-1,0,"Safe"],["2026-07-12","B",0.15,1,0,-1,0,"Safe"],["2026-07-13","B",0.15,1,0,-1,0,"Safe"],["2026-07-14","B",0.15,1,0,-1,0,"Safe"],["2026-07-15","B",0.15,1,0,-1,0,"Safe"],["2026-07-16","B",0.5,1,1,-1,0,"Safe"],["2026-07-17","B",0.15,0,1,-1,0,"Safe"],["2026-07-18","B",0.15,0,1,-1,0,"Safe"],["2026-07-19","B",0.15,0,1,-1,0,"Safe"],["2026-07-20","B",0.15,0,1,-1,0,"Safe"],["2026-07-21","B",0.15,0,1,-1,0,"Safe"],["2026-07-22","B",0.15,0,1,-1,0,"Safe"],["2026-07-23","B",0.15,0,1,-1,0,"Safe"],["2026-07-24","B",0.15,0,1,-1,0,"Safe"],["2026-07-25","B",0.15,0,1,-1,0,"Safe"],["2026-07-26","B",0.15,0,1,-1,0,"Safe"],["2026-07-27","B",0.15,0,1,-1,0,"Safe"],["2026-07-28","B",0.15,0,1,-1,0,"Safe"],["2026-07-29","B",0.15,0,1,-1,0,"Safe"],["2026-07-30","B",0.35,0,1,0,0,"Safe"],["2026-07-31","B",0.25,0,1,-1,1,"Safe"],["2026-08-01","B",0.35,0,1,0,0,"Safe"],["2026-08-02","B",0.35,0,1,0,0,"Safe"],["2026-08-03","B",0.35,0,1,0,0,"Safe"],["2026-08-04","B",0.15,0,1,-1,0,"Safe"],["2026-08-05","B",0.15,0,1,-1,0,"Safe"],["2026-08-06","B",0.15,0,1,-1,0,"Safe"],["2026-08-07","B",-0.2,0,0,-1,0,"Safe"],["2026-08-08","B",-0.2,0,0,-1,0,"Safe"],["2026-08-09","B",-0.2,0,0,-1,0,"Safe"],["2026-08-10","B",-0.2,0,0,-1,0,"Safe"],["2026-08-11","B",-0.2,0,0,-1,0,"Safe"],["2026-08-12","B",-0.2,0,0,-1,0,"Safe"],["2026-08-13","B",0.15,0,1,-1,0,"Safe"],["2026-08-14","B",-0.2,0,0,-1,0,"Safe"],["2026-08-15","B",-0.2,0,0,-1,0,"Safe"],["2026-08-16","B",-0.2,0,0,-1,0,"Safe"],["2026-08-17","B",-0.2,0,0,-1,0,"Safe"],["2026-08-18","B",-0.2,0,0,-1,0,"Safe"],["2026-08-19","B",-0.2,0,0,-1,0,"Safe"],["2026-08-20","B",-0.2,0,0,-1,0,"Safe"],["2026-08-21","B",0.0,0,0,0,0,"Safe"],["2026-08-22","B",0.0,0,0,0,0,"Safe"],["2026-08-23","B",0.0,0,0,0,0,"Safe"],["2026-08-24","B",0.0,0,0,0,0,"Safe"],["2026-08-25","B",0.0,0,0,0,0,"Safe"],["2026-08-26","B",0.0,0,0,0,0,"Safe"],["2026-08-27","B",0.0,0,0,0,0,"Safe"],["2026-08-28","B",0.0,0,0,0,0,"Safe"],["2026-08-29","B",-0.2,0,0,-1,0,"Safe"],["2026-08-30","B",-0.2,0,0,-1,0,"Safe"],["2026-08-31","B",-0.2,0,0,-1,0,"Safe"],["2026-09-01","B",-0.2,0,0,-1,0,"Safe"],["2026-09-02","B",0.0,0,0,0,0,"Safe"],["2026-09-03","B",0.0,0,0,0,0,"Safe"],["2026-09-04","B",0.0,0,0,0,0,"Safe"],["2026-09-05","B",-0.2,0,0,-1,0,"Safe"],["2026-09-06","B",-0.2,0,0,-1,0,"Safe"],["2026-09-07","B",-0.2,0,0,-1,0,"Safe"],["2026-09-08","B",-0.2,0,0,-1,0,"Safe"],["2026-09-09","B",-0.2,0,0,-1,0,"Safe"],["2026-09-10","B",-0.2,0,0,-1,0,"Safe"],["2026-09-11","B",0.0,0,0,0,0,"Safe"],["2026-09-12","B",0.0,0,0,0,0,"Safe"],["2026-09-13","B",0.0,0,0,0,0,"Safe"],["2026-09-14","B",0.0,0,0,0,0,"Safe"],["2026-09-15","B",0.0,0,0,0,0,"Safe"],["2026-09-16","B",0.35,1,0,0,0,"Safe"],["2026-09-17","B",0.35,1,0,0,0,"Safe"],["2026-09-18","A",0.7,1,1,0,0,"Safe"],["2026-09-19","A",0.7,1,1,0,0,"Safe"],["2026-09-20","A",0.7,1,1,0,0,"Safe"],["2026-09-21","A",0.7,1,1,0,0,"Safe"],["2026-09-22","A",0.7,1,1,0,0,"Safe"],["2026-09-23","A",0.7,1,1,0,0,"Safe"],["2026-09-24","A",0.7,1,1,0,0,"Safe"],["2026-09-25","B",0.35,1,0,0,0,"Safe"],["2026-09-26","B",0.35,1,0,0,0,"Safe"],["2026-09-27","B",0.35,1,0,0,0,"Safe"],["2026-09-28","B",0.35,1,0,0,0,"Safe"],["2026-09-29","B",0.35,1,0,0,0,"Safe"],["2026-10-31","B",0.1,0,0,0,1,"Safe"],["2026-11-01","B",0.1,0,0,0,1,"Safe"],["2026-11-02","B",0.1,0,0,0,1,"Safe"],["2026-11-03","Break",0.1,0,0,0,1,"Break"],["2026-11-04","Break",0.1,0,0,0,1,"Break"],["2026-11-05","Break",0.1,0,0,0,1,"Break"],["2026-11-06","Break",0.1,0,0,0,1,"Break"],["2026-11-07","Break",0.1,0,0,0,1,"Break"],["2026-11-08","Break",0.1,0,0,0,1,"Break"],["2026-11-09","Break",0.1,0,0,0,1,"Break"],["2026-11-10","Break",0.1,0,0,0,1,"Break"],["2026-11-11","C",0.1,0,0,0,1,"Alert"],["2026-11-12","C",0.1,0,0,0,1,"Alert"],["2026-11-13","C",0.1,0,0,0,1,"Alert"],["2026-11-14","C",0.1,0,0,0,1,"Alert"],["2026-11-15","C",0.1,0,0,0,1,"Alert"],["2026-11-16","C",0.1,0,0,0,1,"Alert"],["2026-11-17","C",0.1,0,0,0,1,"Alert"],["2026-11-18","C",0.1,0,0,0,1,"Alert"],["2026-11-19","C",0.1,0,0,0,1,"Alert"],["2026-11-20","C",0.1,0,0,0,1,"Alert"],["2026-11-21","C",0.1,0,0,0,1,"Alert"],["2026-11-22","C",0.1,0,0,0,1,"Alert"],["2026-11-23","C",0.1,0,0,0,1,"Alert"],["2026-11-24","C",0.1,0,0,0,1,"Alert"]];
+const ZNOW={"as_of":"2026-11-24","zone":"C","zone_label":"震荡防御","weighted_score":0.1,"risk_budget":[0.2,0.5],"axes":{"eps":0,"liq":0,"val":0,"crowd":1},"radar1":"Alert","details":{"axis1_eps":{"cli_diffusion":0.08,"up":6,"down":5,"countries":12,"depth_z":0.33,"blended":0.3,"ism_pmi":55.5,"ism_adj":0.2,"blended_ism":0.5},"axis2_liq":{"pe_score":-0.038,"z_netliq_chg":0.28,"z_neg_nfci":-0.52},"axis3_val":{"fwd_pe":18.1,"pe_pctl":0.41,"erp":0.0204,"erp_median":0.0304},"axis4_crowd":{"hy_oas":3.76,"hy_cs":0.04,"cot_net":-81655.0,"cot_cs":0.13,"pcr_src":"VIX","pcr_cs":0.25,"indicators":["HY","COT","PCR"]},"radar1":{"spread":0.02,"ma20":0.023,"p90":0.0,"p95":0.03}}};
+const IND=[{"id":"net_liquidity","n":"美国净流动性","v":5.82,"u":"万亿美元","d":"2026-11-18","pct":18,"pts":[5.647,5.596,5.675,5.713,5.739,5.697,5.773,5.799,5.712,5.663,5.695,5.706,5.7,5.725,5.796,5.808,5.802,5.782,5.826,5.945,5.954,5.701,5.717,5.83,5.886,5.907,5.872,5.834,5.897,5.849,5.812,5.843,5.958,5.987,5.917,5.825,5.84,5.795,5.792,5.779,5.769,5.857,5.864,5.77,5.783,5.865,5.872,5.801,5.746,5.791,5.844,5.825]},{"id":"bank_reserves","n":"银行准备金","v":2.98,"u":"万亿美元","d":"2026-11-18","pct":14,"pts":[2.897,2.858,2.932,2.959,2.956,2.957,2.996,3.05,2.955,2.902,2.925,2.94,2.95,2.966,3.016,3.038,3.02,2.994,3.027,3.116,3.13,2.902,2.919,3.033,3.103,3.13,3.067,3.014,3.081,3.033,2.951,2.967,3.099,3.143,3.062,2.985,2.993,2.944,2.935,2.925,2.895,2.991,3.014,2.93,2.948,3.03,3.022,2.963,2.894,2.93,2.961,2.98]},{"id":"sofr_iorb","n":"SOFR − IORB 利差","v":0.02,"u":"百分点","d":"2026-11-20","pct":94,"pts":[0.15,0.02,0.01,0.01,0.11,0.05,-0.01,-0.01,0.01,0.04,0.0,0.08,0.02,0.02,-0.01,-0.03,-0.01,0.0,-0.08,0.02,0.0,0.01,-0.05,-0.09,-0.14,-0.02,-0.02,0.0,-0.04,-0.03,-0.03,-0.02,-0.04,0.0,0.01,-0.01,0.0,0.01,0.01,-0.01,-0.03,-0.03,0.0,-0.02,-0.01,0.0,0.04,0.02,0.0,0.02]},{"id":"hy_oas","n":"高收益债利差","v":3.76,"u":"%","d":"2026-11-20","pct":96,"pts":[3.1,2.94,2.89,2.91,2.88,2.84,2.79,2.76,2.69,2.72,2.85,2.86,2.94,2.97,3.03,3.19,3.27,3.19,3.46,3.05,2.95,2.87,2.84,2.78,2.79,2.83,2.74,2.74,2.76,2.71,2.66,2.83,2.74,2.69,2.73,2.79,2.85,2.7,2.67,2.7,2.6,2.68,2.65,2.68,2.93,3.1,3.11,3.31,3.38,3.44,3.42,3.23,3.76]},{"id":"vix","n":"VIX 波动率","v":35.9,"u":"","d":"2026-11-20","pct":99,"pts":[18.56,16.59,16.93,16.48,14.0,14.95,15.45,15.84,15.64,16.88,21.77,20.82,20.23,18.63,23.75,27.29,24.06,27.44,23.87,19.23,17.48,18.71,16.99,17.19,18.43,16.7,15.32,21.51,17.68,16.78,18.41,15.81,15.03,18.77,18.58,15.99,14.9,14.25,15.13,14.43,14.53,15.84,14.81,14.87,15.31,14.84,19.99,19.45,19.42,25.64,19.3,35.89]},{"id":"move_index","n":"MOVE 债市波动率","v":100.9,"u":"","d":"2026-11-23","pct":48,"pts":[68.95,67.28,69.25,59.41,59.21,65.82,60.79,59.56,57.43,57.51,61.35,68.03,63.93,74.53,95.3,84.88,115.02,84.41,72.15,65.7,66.97,70.41,67.25,79.87,78.43,73.33,76.98,69.38,68.78,71.96,72.41,68.48,76.31,74.18,73.58,72.09,71.26,69.44,79.71,82.09,76.22,104.58,108.13,100.7,101.1,103.31,100.2,92.77,101.28,100.91]},{"id":"nfci","n":"金融条件指数 NFCI","v":-0.48,"u":"","d":"2026-11-13","pct":35,"pts":[-0.51,-0.513,-0.519,-0.528,-0.539,-0.551,-0.562,-0.569,-0.571,-0.567,-0.559,-0.545,-0.528,-0.509,-0.49,-0.474,-0.464,-0.46,-0.465,-0.475,-0.487,-0.497,-0.505,-0.51,-0.512,-0.511,-0.51,-0.509,-0.508,-0.509,-0.512,-0.517,-0.522,-0.528,-0.534,-0.539,-0.544,-0.548,-0.549,-0.547,-0.541,-0.532,-0.52,-0.507,-0.494,-0.484,-0.476,-0.471,-0.47,-0.473,-0.478]},{"id":"ism_mfg_pmi","n":"ISM 制造业 PMI","v":55.5,"u":"","d":"2026-10-01","pct":88,"pts":[47.9,52.6,52.4,52.7,52.7,54.0,53.3,55.6,54.6,54.5,55.5]},{"id":"fwd_pe_sp500","n":"标普 500 远期市盈率","v":18.1,"u":"倍","d":"2026-11-20","pct":21,"pts":[22.654,22.647,22.433,22.449,22.403,22.369,22.276,22.115,22.264,21.223,21.429,21.707,21.555,21.084,20.726,20.256,19.763,20.496,21.315,21.539,21.817,21.652,21.891,22.134,21.943,22.458,22.199,21.772,21.573,21.847,21.916,21.561,21.397,21.173,21.628,21.424,21.022,21.165,21.218,20.25,20.1,19.94,19.8,19.56,19.25,19.15,19.25,18.95,18.75,18.05]},{"id":"cot_sp500_net","n":"标普期货投机净持仓","v":-8.2,"u":"万张","d":"2026-11-17","pct":42,"pts":[-14.693,-18.869,-18.388,-15.891,-8.251,-9.456,-10.572,-12.16,-8.284,-9.775,-12.933,-10.071,-17.323,-18.761,-16.545,-13.618,-11.255,-7.784,-3.879,-4.311,-11.489,-10.996,-10.052,-9.858,-13.891,-13.491,-15.932,-21.431,-19.455,-18.014,-3.216,-3.783,-4.399,-4.256,-2.1,-1.909,-2.801,0.743,-1.574,-7.818,-8.937,-9.393,-11.673,-13.467,-14.496,-15.565,-14.271,-14.328,-13.266,-12.236,-12.776,-8.165]},{"id":"cpi_core","n":"核心 CPI 同比","v":2.6,"u":"%","d":"2026-09-01","pct":11,"pts":[2.646,2.512,2.472,2.602,2.743,2.823,2.566,2.467,2.446,2.566]},{"id":"unemployment_rate","n":"失业率","v":4.1,"u":"%","d":"2026-10-01","pct":67,"pts":[4.4,4.3,4.4,4.3,4.3,4.3,4.2,4.1,4.1,4.2,4.1]}];
+const REG=[{"src":"FRED（圣路易斯联储）","n":25,"names":["美联储总资产","流通中货币","存款准备金","财政部一般账户","隔夜逆回购","准备金利率","担保隔夜融资利率","职位空缺数","非农就业人数","失业率","离职率","平均时薪","S&P 房价指数","CPI 主要住所房租","CPI 居住","核心 CPI","PCE 物价指数","核心 PCE","CPI 总指数","PPI 全商品","芝加哥联储金融条件指数","费城联储-未来活动预期","OECD 领先指标","高收益债利差","VIX 波动率指数"],"d":"2026-11-24"},{"src":"ISM 新闻稿","n":6,"names":["ISM 制造业 PMI","ISM 制造业-新订单","ISM 制造业-库存","ISM 制造业-物价","ISM 服务业 PMI","ISM 服务业-物价"],"d":"2026-10-01"},{"src":"美联储官网","n":1,"names":["美联储金融脉冲"],"d":"2026-10-30"},{"src":"20 国央行利率公告","n":1,"names":["全球央行降息比例"],"d":"2026-10-01"},{"src":"自算","n":1,"names":["美国净流动性"],"d":"2026-11-18"},{"src":"公开行情","n":1,"names":["MOVE 债市波动率"],"d":"2026-11-23"},{"src":"开源估值数据","n":1,"names":["标普500 Forward PE"],"d":"2026-11-20"},{"src":"CFTC 持仓报告","n":1,"names":["标普500投机净持仓"],"d":"2026-11-17"},{"src":"CBOE 期权统计","n":1,"names":["股票看跌看涨比"],"d":"2026-11-19"}];
+const DIAL={"a":[["2026-03-02",3],["2026-03-09",3.5],["2026-03-16",2.5],["2026-03-23",4],["2026-03-30",5],["2026-04-20",6.5],["2026-05-04",5],["2026-05-11",4],["2026-05-18",5],["2026-05-25",4.5],["2026-06-01",6],["2026-06-08",6],["2026-06-15",7],["2026-06-22",5.5],["2026-06-29",6],["2026-07-06",7.5],["2026-07-13",7],["2026-07-20",6.5],["2026-07-27",7],["2026-08-03",7.5],["2026-08-10",7.5],["2026-08-17",7.5],["2026-08-24",7.5],["2026-08-31",8],["2026-09-07",8],["2026-09-14",8.5],["2026-09-21",8.5],["2026-11-02",8],["2026-11-09",8.5],["2026-11-16",8]],"b":[["2026-03-30",7],["2026-04-06",7],["2026-04-13",8],["2026-04-20",8],["2026-04-27",7],["2026-05-11",7],["2026-05-18",6],["2026-06-01",8],["2026-06-08",6],["2026-06-15",8],["2026-06-29",7],["2026-07-06",7.5],["2026-07-13",7.5],["2026-07-20",8],["2026-07-27",7.5],["2026-08-03",8],["2026-08-10",6],["2026-08-17",8],["2026-08-24",7.5],["2026-08-31",7],["2026-09-07",6.5],["2026-09-14",7.5],["2026-09-21",7.5],["2026-09-28",8],["2026-10-05",7.5],["2026-10-12",7],["2026-10-19",7.5],["2026-10-26",7.5],["2026-11-02",7.5],["2026-11-09",8],["2026-11-16",8]]};
+const KBS={"concepts":455,"stocks":372,"topics":68,"entities":112,"src":695,"asof":"2026-11-24"};
+const META={"NVDA":{"upd":"2026-11-24","nsrc":130},"TSM":{"upd":"2026-11-20","nsrc":26},"MSFT":{"upd":"2026-11-24","nsrc":63},"VST":{"upd":"2026-08-24","nsrc":6},"CRWV":{"upd":"2026-11-24","nsrc":25},"HIMS":{"upd":"2026-07-28","nsrc":3},"COIN":{"upd":"2026-11-19","nsrc":5},"MSTR":{"upd":"2026-11-11","nsrc":21},"BTC":{"upd":"2026-11-24","nsrc":85},"ETH":{"upd":"2026-11-19","nsrc":10},"SOL":{"upd":"2026-11-19","nsrc":8},"k_cycle":{"upd":"2026-11-24","nsrc":32},"k_rent":{"upd":"2026-11-24","nsrc":7},"k_gpudebt":{"upd":"2026-09-06","nsrc":3},"k_lucent":{"upd":"2026-11-24","nsrc":3},"k_layers":{"upd":"2026-06-16","nsrc":5},"k_liq":{"upd":"2026-11-24","nsrc":11},"k_stable":{"upd":"2026-11-12","nsrc":19},"k_credit":{"upd":"2026-06-10","nsrc":1},"k_pjm":{"upd":"2026-08-24","nsrc":1},"k_mem":{"upd":"2026-11-16","nsrc":23}};
+/*DATA-END*/
+
+/* ---------- 示例持仓（虚构；价格是示例，不是行情） ---------- */
+const ACCTS = {
+  rh:{name:'Robinhood',kind:'美股券商',on:true},
+  sw:{name:'Schwab',kind:'美股券商',on:true},
+  cb:{name:'Coinbase',kind:'加密交易所',on:true},
+  ib:{name:'IBKR',kind:'美股券商',on:false},
+  bn:{name:'Binance',kind:'加密交易所',on:false},
+};
+const H = [
+  {s:'NVDA',n:'Nvidia',a:'rh',q:120,p:188,c:121,d:3.2,cls:'美股',th:'AI 链'},
+  {s:'TSM',n:'台积电',a:'rh',q:60,p:372,c:210,d:1.1,cls:'美股',th:'AI 链'},
+  {s:'MSFT',n:'Microsoft',a:'sw',q:40,p:462,c:430,d:-0.6,cls:'美股',th:'AI 链'},
+  {s:'VST',n:'Vistra',a:'sw',q:80,p:131,c:150,d:0.4,cls:'美股',th:'AI 链'},
+  {s:'CRWV',n:'CoreWeave',a:'rh',q:150,p:68,c:110,d:-4.1,cls:'美股',th:'AI 链'},
+  {s:'HIMS',n:'Hims & Hers',a:'rh',q:200,p:21.5,c:34,d:-1.3,cls:'美股',th:'消费'},
+  {s:'COIN',n:'Coinbase',a:'rh',q:30,p:212,c:260,d:-2.2,cls:'美股',th:'加密相关'},
+  {s:'MSTR',n:'Strategy',a:'sw',q:25,p:138,c:215,d:-2.6,cls:'美股',th:'加密相关'},
+  {s:'BTC',n:'比特币',a:'cb',q:0.85,p:66800,c:71000,d:-1.9,cls:'加密',th:'加密相关'},
+  {s:'ETH',n:'以太坊',a:'cb',q:6,p:1810,c:2900,d:-2.8,cls:'加密',th:'加密相关'},
+  {s:'SOL',n:'Solana',a:'cb',q:90,p:71,c:140,d:-3.5,cls:'加密',th:'加密相关'},
+];
+const CASH = 18400;
+
+/* ---------- 知识库内容（取自真实知识库，摘要重写；k: r 研究报告 / p 公开节目 / d 公开数据） ---------- */
+const KIND = {r:'研究报告',p:'公开节目',d:'公开数据'};
+const T = {
+  NVDA:{lay:'第 2 层：芯片、网络、存储',lt:'业绩超预期后仍被卖出，两种读法并列',
+    th:'AI 算力的核心供应商，卖的是芯片、互联、软件加整机柜的一整套。争论的焦点已经从需求转到融资：谁在为买卡出钱。',
+    tl:[{d:'2026-11-24',k:'r',x:'一份研究记录：公司业绩超预期并上调指引，那一周股价仍被卖出。另一份研究认为上周五已经是底部。知识库把两种读法并列，不合并成一个结论。',by:'Raoul Pal、Andreas Steno'},
+        {d:'2026-11-23',k:'r',x:'有研究把这轮下跌类比 1998 年而不是 2000 年：信用市场喊停，但需求没有消失。同一份研究也承认风险：Nvidia 可能被写成这一轮的 Cisco，也就是给客户融资来买自己的产品。',by:'Andreas Steno'},
+        {d:'2026-07-07',k:'r',x:'新增一条风险：Nvidia 既卖 GPU，又用自己的信用为算力租赁商的收入做担保。终端需求走弱时，风险会沿担保链传回来。',by:'SemiAnalysis'}],
+    kd:[],cat:['下一次财报的订单和指引','新一代整机柜（Rubin）的放量节奏','大客户的资本开支指引'],
+    risk:['自研芯片和 ASIC 的竞争（AMD、Google TPU、AWS Trainium）','为客户融资做担保带来的循环风险','客户集中在四大云厂商和几家模型公司','出口管制升级；和其他大客户争抢先进制程产能']},
+  TSM:{lay:'第 2 层：芯片、网络、存储',lt:'被点名为供应链起点，需求超过产能',
+    th:'所有先进制程芯片的必经之路。它只做代工、不做设计，几乎每一家的 AI 芯片都在它的产线上。',
+    tl:[{d:'2026-11-20',k:'p',x:'被点名为这条供应链的起点：从台积电到 Nvidia、云厂商再到模型公司，每一环都有超额回报，需求大到物理上装不出足够的算力。这是对供需的描述，不是新的评级。',by:'Raoul Pal'},
+        {d:'2026-08-10',k:'r',x:'新增一个长期观察项：一个潜在的自建晶圆厂项目（Terrafab）。只有从公告变成实际开工和设备订单，才算威胁升级。'}],
+    kd:['AI 占 3 纳米产能：2026 年约 60%，2027 年预计 86%（研究估算）'],cat:['2 纳米量产爬坡','Terrafab 是否实质开工'],
+    risk:['3 纳米和 2 纳米的良率','Samsung、Intel、Rapidus 的长期追赶','出口管制、台海地缘政治、氦气等关键材料供应']},
+  MSFT:{lay:'跨层：云厂商（第 2 到第 5 层）',lt:'已签约云收入的规模被重新估算',
+    th:'同时站在三层：Azure 出租算力，绑定 OpenAI，再用 Copilot 把 AI 卖给企业。它披露的在手订单是几家云厂商里最透明的。',
+    tl:[{d:'2026-11-24',k:'r',x:'一份研究估算，Microsoft、Oracle、Amazon、Alphabet 合计有 2.6 万亿美元已签约、必须交付的云收入，其中两家模型公司约占 43%。论点是：这是合同不是计划，所以放缓之后还得再加速。数字未经核验。',by:'Andreas Steno'},
+        {d:'2026-11-20',k:'p',x:'数据中心产能被描述为已经预售出去。',by:'Raoul Pal、Peter Diamandis'}],
+    kd:['2026 财年营收约 3,320 亿美元（+18%），Azure +41%','商业在手订单约 6,270 亿美元'],cat:['季度财报里的资本开支和 Azure 增速','2027 年大量合同开始确认收入'],
+    risk:['和 OpenAI 深度绑定','在手订单里 AI 占多少拆不出来','2026 到 2027 年资本开支高峰压低自由现金流','自研芯片落后于 Google 和 AWS']},
+  VST:{lay:'第 1 层：能源、电网',lt:'跨市场布局第一次显出价值',
+    th:'AI 建设最底层的瓶颈是电。Vistra 是美国最大的独立发电商之一，有核电、燃气和储能，分布在德州、PJM 和新英格兰三个市场。',
+    tl:[{d:'2026-08-24',k:'r',x:'一份研究逆向重建了 PJM 的容量规划模型，认为它高估了缺口。对 Vistra 这反而是一条正面记录：它在德州的资产不受 PJM 规则风险影响，跨市场布局第一次显出价值。',by:'SemiAnalysis'},
+        {d:'2025-07-22',k:'d',x:'PJM 2026/27 容量拍卖的清算价为每兆瓦日 329.17 美元，触及上限，同比 +22%。'}],
+    kd:['Comanche Peak 核电站，约 2.4 GW','市场：ERCOT（德州）、PJM、ISO-NE'],cat:['PJM 下一轮容量拍卖','和云厂商的长期购电协议'],
+    risk:['云厂商自建电源（小型核电、光伏加储能）','天然气大涨压缩燃气机组的利润','容量市场规则被改']},
+  CRWV:{lay:'第 3 层：算力基建',lt:'信用紧，但存量算力的租金在涨',
+    th:'只做一件事：出租 GPU。它签多年长约锁定收入，先借钱买卡、建机房。没有别的业务对冲，所以市场一旦怀疑算力需求，最先质疑的就是它。',
+    tl:[{d:'2026-11-24',k:'r',x:'信用很紧：10 月部分算力租赁商的债券收益率到过 15%。但存量算力在涨价：研究引用的成交租金里，B200 一个月涨 16% 到每小时 9.66 美元，四年前的 H100 涨 9% 到 3.06 美元，CoreWeave 的旧卡续约价高于原合同。知识库把"信用紧"和"租金涨"并列，不下结论。数字未经核验。',by:'Andreas Steno'},
+        {d:'2026-11-10',k:'r',x:'这一轮的压力集中在算力租赁商的信用上。',by:'Raoul Pal'},
+        {d:'2026-09-25',k:'r',x:'更新负债数据：2026 年二季度的利息支出超过了经营利润。',by:'Andreas Steno'}],
+    kd:['债务约 520 亿美元，租赁约 165 亿美元','2026 年二季度利息约 6.4 亿美元，超过经营利润'],cat:['新一代机柜（Vera Rubin）的部署进度','旧卡的续约价格','融资成本的变化'],
+    risk:['收入几乎只来自 GPU 转租','高杠杆、自由现金流为负，靠外部融资','GPU 残值：四年合约里旧卡折旧多快','没有云厂商那样的多元业务和自研芯片']},
+  HIMS:{lay:'第 5 层：应用、消费',lt:'长期持有者仍在持有，判断回调接近尾声',
+    th:'直接面向消费者的个性化医疗：远程问诊、开处方、配药一条龙。看多的理由是把它当成一个垂直整合的医疗平台，而不只是卖减重药的渠道。',
+    tl:[{d:'2026-07-27',k:'r',x:'一位长期持有者表示仍在持有，判断这轮回调接近尾声，但语气并不确定。',by:'Raoul Pal'},
+        {d:'2026-04-28',k:'r',x:'多倍股的论点成形。支柱包括：250 万订阅用户的数据用来训练个性化引擎；多肽疗法的市场空间；和诺和诺德的分销协议让减重药业务有了正式渠道。',by:'Raoul Pal'}],
+    kd:['订阅用户 250 万'],cat:['多肽产品线扩展','个性化引擎的推进'],
+    risk:['监管风险','大药企自建直销平台','跨国垂直整合的执行难度']},
+  COIN:{lay:'独立赛道：加密金融',lt:'边际买家还没回来',
+    th:'收入跟着加密交易量走，稳定币分成是缓冲。最近的讨论集中在两点：边际买家还没回来，稳定币分成在被压缩。',
+    tl:[{d:'2026-11-19',k:'r',x:'Coinbase 相对离岸交易所的价格折价，被当作"边际买家还没回来"的证据之一。同时出现的还有现货 ETF 流出，以及稳定币供应 30 日的最大降幅。',by:'Jamie Coutts'},
+        {d:'2026-11-11',k:'r',x:'在一项合作里，USDC 储备收益的约 90% 被返还给合作协议。这对 Coinbase 的稳定币分销收入是压力。',by:'Jamie Coutts'}],
+    kd:[],cat:['交易量和应用活跃度','稳定币分成比例的变化'],
+    risk:['和币价高度相关','稳定币收益被合作方分走','机构客户回流慢']},
+  MSTR:{lay:'独立赛道：加密金融',lt:'被当作比特币的先行指标',
+    th:'实质上是带杠杆的比特币。公司用可转债、永续优先股和普通股三层融资来买币。只有在流动性好、能增发的时候，这个飞轮才转。',
+    tl:[{d:'2026-11-11',k:'r',x:'一位技术分析师认为 MSTR 历史上常先于比特币转向，把它当先行指标，关键位在 140 美元附近。',by:'Real Vision'},
+        {d:'2026-11-08',k:'p',x:'被用作"看涨期权型公司"的例子：一家现金在缩水的软件公司，转向比特币之后回报完全不同。',by:'Jordi Visser'}],
+    kd:['持币超过 80 万枚','储备现金约 22.5 亿美元，约够付 18 个月股息'],cat:['新的优先股发行','比特币价格','债市波动率（影响增发能力）'],
+    risk:['比特币多年回撤会压缩资产基础','资本市场关闭，飞轮停转','极端情况下优先股股息可以暂停','除了比特币没有经营护城河']},
+  BTC:{lay:'独立赛道：和 AI 产业链并行的宏观资产',lt:'极度恐惧，但转向还没确认',
+    th:'不属于 AI 产业链的任何一层，是和它并行的宏观资产。供应固定，对全球流动性和美元最敏感。',
+    tl:[{d:'2026-11-24',k:'r',x:'恐惧贪婪指数到 11，这种低位只在 2022 年和今年早些时候出现过。估值偏便宜，流动性中性并在抬头，但研究作者明确说还没有确认转向，要看 12 月 9 日议息和之后的通胀。极度恐惧说明坏消息已经在价格里，不说明哪天见底。',by:'Raoul Pal'},
+        {d:'2026-11-22',k:'r',x:'另一份研究的读法：流动性冲洗之后价格收回 200 日均线。真正的催化剂是两年期实际利率转头向下，并由美元走弱确认。',by:'Jordi Visser'},
+        {d:'2026-11-19',k:'r',x:'ETH 和 SOL 的周趋势在 11 月 15 日转空，早于比特币。',by:'Jamie Coutts'}],
+    kd:['较高点回撤约 48%（11 月中）'],cat:['12 月 9 日美联储议息','美元指数能否回到 100 以下','现货 ETF 的资金流向'],
+    risk:['200 日均线结构走坏','流动性吃紧时它跟着风险资产跌，不避险','ETF 资金持续流出','资金被 AI 板块吸走']},
+  ETH:{lay:'独立赛道：加密',lt:'周趋势 11 月 15 日转空',
+    th:'稳定币和代币化的主要结算层。争论在于：这些用途能不能变成代币本身的价值。',
+    tl:[{d:'2026-11-19',k:'r',x:'夏季的涨幅已经回吐约 79%，周趋势在 11 月 15 日转空，早于比特币。研究作者的态度是不接下落的刀，等相对强弱出现。另一位受访者认为约 2,500 亿美元的网络估值可能偏贵。',by:'Jamie Coutts、Real Vision'},
+        {d:'2026-11-17',k:'r',x:'价格约 1,800 美元，较高点回撤约 62%。',by:'Raoul Pal'}],
+    kd:[],cat:['能否守住 6 月低点','相对比特币的强弱'],
+    risk:['一层网络代币的价值捕获还没被证明','周趋势向下']},
+  SOL:{lay:'独立赛道：加密',lt:'周趋势 11 月 15 日转空',
+    th:'高性能公链，应用活跃，波动比比特币和以太坊都大。',
+    tl:[{d:'2026-11-19',k:'r',x:'夏季的涨幅回吐约 78%，周趋势在 11 月 15 日转空。研究作者没有给买点，只找能守住 6 月低点、并且相对比特币先转强的品种。',by:'Jamie Coutts'},
+        {d:'2026-11-17',k:'r',x:'价格约 70 美元，较高点回撤约 71%。',by:'Raoul Pal'}],
+    kd:[],cat:['能否守住 6 月低点','相对比特币的强弱'],
+    risk:['高波动','一层网络代币的价值捕获还没被证明']},
+};
+const KB = [
+  {id:'k_cycle',t:'AI 商业周期',k:'概念',src:'r',x:'把半导体周期拆成四步：大家都下单；订单被建出来；信用市场喊停；潮水回来后再下单。有研究认为眼下在第三步，并把这轮下跌类比 1998 年而不是 2000 年：当年费城半导体指数先跌 53%，随后十七个月涨了 602%。和 2000 年最大的不同在第四步的钱从哪来：当年靠设备商给客户融资，这次靠云厂商的现金流和已经签下的合同。',rel:['NVDA','CRWV','MSFT','TSM'],by:'Andreas Steno'},
+  {id:'k_rent',t:'GPU 租金与卖方模型背离',k:'概念',src:'r',x:'10 月中到 11 月初，五个来源给出同一幅图：GPU 租金在涨，卖方模型仍然假设租金下跌，算力租赁商的股价却大跌。三件事同时成立，说明市场在给融资风险定价，而不是给需求不足定价。',rel:['CRWV','NVDA'],by:'Andreas Steno 等'},
+  {id:'k_gpudebt',t:'GPU 债务融资',k:'概念',src:'r',x:'显卡抵押贷款为什么能评到投资级：把芯片、客户合同和机房租约装进一个独立实体，放贷方是对合同放贷，不是对运营商放贷。同样的资产，评级能高出六档。站点运转之后，可以借到设备成本的约 102%。',rel:['CRWV'],by:'James Lavish'},
+  {id:'k_lucent',t:'供应商融资的 Lucent 先例',k:'概念',src:'r',x:'"借钱给客户来买自己的产品"，上一次做到极致是 1998 到 2001 年的 Lucent。知识库从这个案例里提炼了三条可以每季度核对的判据，用来判断今天什么时候会变成当年。',rel:['NVDA','CRWV'],by:'James Lavish、Andreas Steno'},
+  {id:'k_layers',t:'AI 五层蛋糕',k:'概念',src:'p',x:'把 AI 经济分成五层：能源电网、芯片、算力基建、模型、应用。同一时间各层捕获价值的速度不同，所以它被当作配置工具，而不只是一张产业图谱。知识库里每只个股都标了自己在哪一层。',rel:['VST','NVDA','TSM','CRWV','MSFT','HIMS'],by:'Jordi Visser'},
+  {id:'k_liq',t:'流动性投资周期',k:'概念',src:'r',x:'把投资周期和全球流动性周期对应起来。11 月下旬的最新一条：价格变了很多，宏观没变。经济还在增长，伤害主要来自美元走强，按美元计的全球流动性过去六个月停止了增长。如果美元继续涨、流动性创造又放慢，这就不再是周期内的修正。',rel:['BTC','ETH','SOL','MSTR'],by:'Raoul Pal、Capital Wars'},
+  {id:'k_stable',t:'稳定币',k:'概念',src:'r',x:'锚定法币的链上资产，相当于"加密轨道上的美元"。它已经从加密圈内部的资产变成结算基础设施，在地缘上同时是美元国际化的工具，和绕开美元体系的工具。',rel:['COIN','ETH','SOL']},
+  {id:'k_credit',t:'数字信贷',k:'概念',src:'r',x:'一个一年前还不存在的固定收益品类：背后有比特币储备的永续优先股，按面值每月派现金股息。截至 2026 年 5 月，全球只有两个标的。',rel:['MSTR','BTC'],by:'James Lavish'},
+  {id:'k_pjm',t:'PJM 容量市场失灵',k:'主题',src:'r',x:'美国最大电力市场的可靠性模型有两个方向一致的建模错误，把 3 到 4 GW 已有的可靠电力算成了不存在。研究估算，2025 到 2027 三年因此多花了约 120 亿美元。它提出的问题是：电力成为 AI 的瓶颈之后，市场制度会不会变成比物理约束更硬的约束。',rel:['VST'],by:'SemiAnalysis'},
+  {id:'k_mem',t:'AI 内存超级周期',k:'主题',src:'r',x:'2025 到 2028 年由 AI 推理和 agent 应用驱动的内存短缺。推理要把更大的上下文放进内存，高带宽内存又贴着每一种 AI 芯片，而供给被先进制程和厂商主动转产卡住。',rel:['NVDA','TSM'],by:'SemiAnalysis'},
+];
+const SOURCES = [
+  {n:'我订阅的 Substack（3 个）',k:'RSS',on:true,vis:'仅你可见'},
+  {n:'邮件转发地址',k:'Newsletter',on:true,vis:'仅你可见'},
+  {n:'上传的 PDF 研报（12 份）',k:'文件',on:true,vis:'仅你可见'},
+  {n:'付费研究订阅（用你自己的账号）',k:'付费来源',on:false,vis:'仅你可见，不进公共知识库'},
+  {n:'YouTube 频道字幕',k:'视频',on:false,vis:'仅你可见'},
+  {n:'个人笔记（Obsidian / Notion）',k:'笔记',on:false,vis:'仅你可见'},
+];
+const DIALN = {a:'Jordi Visser',b:'Andreas Steno'};
+
+/* ---------- 计算 ---------- */
+const val = h => h.q*h.p;
+const live = () => H.filter(h=>ACCTS[h.a].on);
+const total = () => live().reduce((s,h)=>s+val(h),0)+CASH;
+const w = h => val(h)/total()*100;
+const usd = x => '$'+(x<100?x.toFixed(2):Math.round(x).toLocaleString('en-US'));
+const pc = (x,d=1) => x.toFixed(d)+'%';
+const delta = x => `<span class="${x>=0?'up':'down'}">${x>=0?'▲':'▼'} ${Math.abs(x).toFixed(1)}%</span>`;
+const sumBy = key => { const m={}; live().forEach(h=>m[h[key]]=(m[h[key]]||0)+val(h)); return m; };
+const tk = s => `<a href="#/t/${s}">${s}</a>`;
+const dn = s => Date.parse(s)/864e5;
+const md = s => `${+s.slice(5,7)} 月 ${+s.slice(8,10)} 日`;
+const age = s => Math.round(dn(ZNOW.as_of)-dn(s));
+const stale = s => age(s)>60 ? ` <span class="chip w">⚠ ${age(s)} 天未更新</span>` : '';
+const riskShare = () => (1-CASH/total())*100;
+
+function note(shows,fake,decide){
+  return `<details class="note"><summary>这一屏在原型里的说明</summary><dl>
+  <dt>展示的能力</dt><dd>${shows}</dd><dt>哪些是假的</dt><dd>${fake}</dd><dt>待你决定</dt><dd>${decide}</dd></dl></details>`;
+}
+
+/* ---------- 宏观 Zone ---------- */
+const ZC={A:'var(--zA)',B:'var(--zB)',C:'var(--zC)',D:'var(--zD)',Break:'var(--zX)'};
+const ZL={A:'黄金击球区',B:'趋势持有',C:'震荡防御',D:'衰退风险',Break:'熔断'};
+const ZB={A:[80,100],B:[50,80],C:[20,50],D:[0,20],Break:[0,0]};
+const zn = z => z==='Break'?'熔断':z;
+const AX=[['周期',3],['流动性',4],['估值',5],['拥挤',6]];
+const sg = v => v>0?'+'+v:''+v;
+// 每个快照覆盖 [当天, 下一个快照)；下一个快照隔了 4 天以上就只算当天，中间按无数据处理
+const ZSEG = ZH.map((r,i)=>{ const a=dn(r[0]), nx=i+1<ZH.length?dn(ZH[i+1][0]):a+1; return {r,a,b:nx-a>4?a+1:nx}; });
+function runs(f){ const out=[]; ZSEG.forEach(s=>{ const v=f(s.r), l=out[out.length-1]; if(l&&l.v===v&&l.b===s.a) l.b=s.b; else out.push({v,a:s.a,b:s.b}); }); return out; }
+const zoneSince = () => { let i=ZH.length-1; while(i>0&&ZH[i-1][1]===ZNOW.zone&&ZSEG[i-1].b===ZSEG[i].a) i--; return ZH[i][0]; };
+const CHG_WHY = {
+  '2026-06-16':'高收益债利差收窄到 2.71%，拥挤度升到近 5 年的 93 分位，市场过于乐观。估值轴同时是 −1，两个都不利时不留在 B。',
+  '2026-06-23':'这次变化来自算法升级，不是市场变化：拥挤轴从只看信用利差，改成信用利差、期货投机持仓、期权看跌看涨比三个指标里至少两个拥挤才算。当天只有利差一项拥挤。',
+  '2026-09-18':'流动性轴转为 +1（净流动性变化转正，金融条件宽松），加上周期轴 +1、估值和拥挤中性，四个条件同时满足。',
+  '2026-09-25':'净流动性变化转负，流动性轴回到 0。A 区只维持了 7 天。',
+  '2026-10-31':'结论没变，但底下变了两处：领先指标扩散从 +0.33 降到 +0.17，周期轴回到 0；高收益债利差走阔到 3.26%，市场从乐观转为恐慌，拥挤轴变成 +1。',
+  '2026-11-03':'资金面雷达触发：SOFR 高出 IORB 0.05 个百分点，5 日均值连续两天高于近年的 95 分位。规则是雷达一旦熔断，不看其他轴，风险预算归零。',
+  '2026-11-11':'利差回落，雷达从熔断降为警报。但 20 日均值仍高于 90 分位，警报没解除时最高只到 C。',
+};
+function zchanges(){
+  const out=[];
+  for(let i=1;i<ZH.length;i++){ const p=ZH[i-1], c=ZH[i], ds=[];
+    AX.forEach(([n,k])=>{ if(p[k]!==c[k]) ds.push(`${n}轴 ${sg(p[k])} → ${sg(c[k])}`); });
+    if(p[7]!==c[7]) ds.push(`资金面 ${RL[p[7]]} → ${RL[c[7]]}`);
+    if(ds.length) out.push({d:c[0],from:p[1],to:c[1],ds,gap:ZSEG[i-1].b!==ZSEG[i].a});
+  }
+  return out.reverse();
+}
+const RL={Safe:'正常',Alert:'警报',Break:'熔断'};
+
+function zoneChart(){
+  const W=760,L=58,R=30,PW=W-L-R, d0=ZSEG[0].a, d1=ZSEG[ZSEG.length-1].b, x=d=>L+(d-d0)/(d1-d0)*PW;
+  const eT=22,eH=52, ey=p=>eT+eH*(1-p/100), zT=86,zH=22, aT=122,aS=22, rT=aT+4*aS+2, HT=rT+16;
+  let s='';
+  // 月份刻度
+  for(let t=new Date(ZH[0][0].slice(0,7)+'-01T00:00:00Z');t/864e5<d1;t.setUTCMonth(t.getUTCMonth()+1)){ const d=t/864e5; if(d<d0) continue;
+    s+=`<line x1="${x(d)}" x2="${x(d)}" y1="${eT-6}" y2="${HT}" stroke="var(--line)"/><text x="${x(d)+4}" y="11">${t.getUTCMonth()+1} 月</text>`; }
+  // 无数据区间
+  ZSEG.forEach((g,i)=>{ const nx=ZSEG[i+1]; if(nx&&nx.a>g.b) s+=`<rect x="${x(g.b)}" y="${eT-6}" width="${x(nx.a)-x(g.b)}" height="${HT-eT+6}" fill="url(#hatch)"/><text x="${(x(g.b)+x(nx.a))/2}" y="${eT+eH/2}" text-anchor="middle">无数据（${Math.round(nx.a-g.b)} 天）</text>`; });
+  // 风险预算上限：阶梯线
+  [0,50,100].forEach(p=>{ s+=`<line x1="${L}" x2="${W-R}" y1="${ey(p)}" y2="${ey(p)}" stroke="var(--line)"/><text x="${L-6}" y="${ey(p)+4}" text-anchor="end">${p}%</text>`; });
+  const zr=runs(r=>r[1]); let path='', area='';
+  zr.forEach((u,i)=>{ const y=ey(ZB[u.v][1]), cont=i&&zr[i-1].b===u.a;
+    path+=`${cont?'L':'M'}${x(u.a).toFixed(1)},${y.toFixed(1)}H${x(u.b).toFixed(1)}`;
+    area+=`<rect x="${x(u.a)}" y="${y}" width="${x(u.b)-x(u.a)}" height="${ey(0)-y}" fill="var(--fg)" opacity=".07"/>`; });
+  s+=area+`<path d="${path}" fill="none" stroke="var(--fg)" stroke-width="2" stroke-linejoin="round"/>`;
+  s+=`<text x="${W-R+4}" y="${ey(ZB[ZNOW.zone][1])+4}" style="fill:var(--fg)">${ZB[ZNOW.zone][1]}%</text>`;
+  // 结论色带
+  s+=`<text x="${L-6}" y="${zT+15}" text-anchor="end" style="fill:var(--fg)">结论</text>`;
+  zr.forEach(u=>{ const xa=x(u.a)+1, ww=Math.max(1,x(u.b)-x(u.a)-2);
+    s+=`<rect x="${xa}" y="${zT}" width="${ww}" height="${zH}" rx="3" fill="${ZC[u.v]}"/>`;
+    if(ww>16) s+=`<text x="${xa+ww/2}" y="${zT+15}" text-anchor="middle" style="fill:${u.v==='C'?'#0b0b0b':'#fff'};font-weight:600">${u.v==='Break'?(ww>30?'熔断':'断'):u.v}</text>`; });
+  // 四个轴：三档阶梯线，上 +1 / 中 0 / 下 −1
+  AX.forEach(([n,k],j)=>{ const mid=aT+j*aS+8, y=v=>mid-v*6; let p='';
+    s+=`<text x="${L-6}" y="${mid+4}" text-anchor="end">${n}</text><line x1="${L}" x2="${W-R}" y1="${mid}" y2="${mid}" stroke="var(--line)" stroke-dasharray="2 3"/>`;
+    const ar=runs(r=>r[k]); ar.forEach((u,i)=>{ p+=`${i&&ar[i-1].b===u.a?'L':'M'}${x(u.a).toFixed(1)},${y(u.v)}H${x(u.b).toFixed(1)}`; });
+    s+=`<path d="${p}" fill="none" stroke="var(--fg2)" stroke-width="2" stroke-linejoin="round"/><text x="${W-R+4}" y="${y(ZNOW.axes[['eps','liq','val','crowd'][j]])+4}" style="fill:var(--fg)">${sg(ZH[ZH.length-1][k])}</text>`; });
+  // 资金面雷达
+  s+=`<text x="${L-6}" y="${rT+9}" text-anchor="end">资金面</text>`;
+  runs(r=>r[7]).forEach(u=>{ s+=`<rect x="${x(u.a)+(u.v==='Safe'?0:1)}" y="${rT}" width="${Math.max(1,x(u.b)-x(u.a)-(u.v==='Safe'?0:2))}" height="10" rx="2" fill="${u.v==='Safe'?'var(--line)':u.v==='Alert'?'var(--zC)':'var(--zX)'}"/>`; });
+  return `<div class="chart scroll"><svg viewBox="0 0 ${W} ${HT+4}" role="img" aria-label="宏观结论随时间的变化" onmousemove="zHover(event,${L},${PW},${W})" onmouseleave="tipOff()">
+  <defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="var(--line)" stroke-width="2"/></pattern></defs>
+  ${s}<line id="zx" y1="${eT-6}" y2="${HT}" stroke="var(--fg)" stroke-width="1" visibility="hidden"/></svg></div>`;
+}
+function svgX(ev,W){ const b=ev.currentTarget.getBoundingClientRect(); return (ev.clientX-b.left)/b.width*W; }
+function tipAt(ev,html){ const t=document.getElementById('tip'); t.innerHTML=html; t.style.display='block';
+  const r=t.getBoundingClientRect(); t.style.left=Math.min(ev.clientX+14,innerWidth-r.width-8)+'px'; t.style.top=Math.max(8,ev.clientY-r.height-12)+'px'; }
+function tipOff(){ document.getElementById('tip').style.display='none'; document.querySelectorAll('#zx,#dx').forEach(e=>e.setAttribute('visibility','hidden')); }
+function zHover(ev,L,PW,W){
+  const px=svgX(ev,W), d0=ZSEG[0].a, d1=ZSEG[ZSEG.length-1].b, d=d0+(px-L)/PW*(d1-d0), line=document.getElementById('zx');
+  if(px<L||px>L+PW){ tipOff(); return; }
+  line.setAttribute('x1',px); line.setAttribute('x2',px); line.setAttribute('visibility','visible');
+  const g=ZSEG.find(g=>d>=g.a&&d<g.b);
+  if(!g){ tipAt(ev,'这段时间没有快照'); return; }
+  const r=g.r;
+  tipAt(ev,`<strong>${r[0]}</strong><br>结论：${zn(r[1])}（${ZL[r[1]]}）<br>风险预算上限：${ZB[r[1]][1]}%<br>${AX.map(([n,k])=>`${n} ${sg(r[k])}`).join('　')}<br>资金面：${RL[r[7]]}`);
+}
+
+/* ---------- 来源打分 ---------- */
+function dialChart(){
+  const W=760,L=58,R=30,T=10,Hh=110, all=[...DIAL.a,...DIAL.b].map(p=>dn(p[0])), d0=Math.min(...all), d1=Math.max(...all);
+  const x=d=>L+(d-d0)/(d1-d0)*(W-L-R), y=v=>T+Hh*(1-v/10); let s='';
+  [0,5,10].forEach(v=>{ s+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${v}</text>`; });
+  for(let t=new Date(DIAL.a[0][0].slice(0,7)+'-01T00:00:00Z');t/864e5<d1;t.setUTCMonth(t.getUTCMonth()+1)){ const d=t/864e5; if(d>=d0) s+=`<text x="${x(d)}" y="${T+Hh+14}" text-anchor="middle">${t.getUTCMonth()+1} 月</text>`; }
+  [['a','var(--s1)'],['b','var(--s2)']].forEach(([k,c])=>{ let p='';
+    DIAL[k].forEach((q,i)=>{ const gap=i&&dn(q[0])-dn(DIAL[k][i-1][0])>21; p+=`${i&&!gap?'L':'M'}${x(dn(q[0])).toFixed(1)},${y(q[1]).toFixed(1)}`; });
+    const e=DIAL[k][DIAL[k].length-1];
+    s+=`<path d="${p}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round"/><circle cx="${x(dn(e[0]))}" cy="${y(e[1])}" r="4" fill="${c}" stroke="var(--cardbg)" stroke-width="2"/>`; });
+  const e=DIAL.a[DIAL.a.length-1];
+  s+=`<text x="${W-R+6}" y="${y(e[1])+4}" style="fill:var(--fg)">${e[1]}</text>`;
+  return `<div class="legend" style="margin-bottom:6px"><span><i style="background:var(--s1)"></i>${DIALN.a}</span><span><i style="background:var(--s2)"></i>${DIALN.b}</span></div>
+  <div class="chart scroll"><svg viewBox="0 0 ${W} ${T+Hh+20}" role="img" aria-label="两个来源每周的风险回报打分" onmousemove="dHover(event,${L},${W-L-R},${W},${d0},${d1})" onmouseleave="tipOff()">${s}
+  <line id="dx" y1="${T}" y2="${T+Hh}" stroke="var(--fg)" stroke-width="1" visibility="hidden"/></svg></div>`;
+}
+function dHover(ev,L,PW,W,d0,d1){
+  const px=svgX(ev,W); if(px<L||px>L+PW){ tipOff(); return; }
+  const d=d0+(px-L)/PW*(d1-d0), wk=[...new Set([...DIAL.a,...DIAL.b].map(p=>p[0]))].sort((p,q)=>Math.abs(dn(p)-d)-Math.abs(dn(q)-d))[0];
+  const xx=L+(dn(wk)-d0)/(d1-d0)*PW, line=document.getElementById('dx'), get=k=>(DIAL[k].find(p=>p[0]===wk)||[0,'没有打分'])[1];
+  line.setAttribute('x1',xx); line.setAttribute('x2',xx); line.setAttribute('visibility','visible');
+  tipAt(ev,`<strong>${wk} 这一周</strong><br>${DIALN.a}：${get('a')}<br>${DIALN.b}：${get('b')}`);
+}
+
+function spark(i){
+  const mn=Math.min(...i.pts), mx=Math.max(...i.pts), n=i.pts.length-1;
+  const xy=(v,j)=>[(2+j*96/n).toFixed(1),(22-(v-mn)/(mx-mn||1)*20).toFixed(1)], e=xy(i.pts[n],n);
+  return `<svg width="104" height="24" viewBox="0 0 104 24" role="img" aria-label="${i.n}近 12 个月"><title>近 12 个月：最低 ${mn}，最高 ${mx}，最新 ${i.v}</title>
+  <polyline points="${i.pts.map((v,j)=>xy(v,j).join(',')).join(' ')}" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round"/><circle cx="${e[0]}" cy="${e[1]}" r="2.5" fill="var(--s1)"/></svg>`;
+}
+
+/* ---------- 各屏 ---------- */
+const V = {};
+const zoneKpi = () => `${zn(ZNOW.zone)} <span class="small mut">${ZL[ZNOW.zone]}</span>`;
+const lastZoneChange = () => zchanges().find(c=>c.from!==c.to);
+
+V.home = () => {
+  const t=total(), day=live().reduce((s,h)=>s+val(h)*h.d/100,0), n=Object.values(ACCTS).filter(a=>a.on).length;
+  const lc=lastZoneChange(), rs=riskShare(), cap=ZB[ZNOW.zone][1], cr=H[4];
+  return `<h1>今日</h1><div class="sub">每天早上一页：今天哪些事和你的持仓有关。数据截至 ${ZNOW.as_of}。</div>
+  ${note('每日简报。只讲和用户持仓有关的内容，其余不出现。','持仓、价格和「今日变动」是示例。宏观 Zone、知识库更新条数和内容是真实的。','每天推送一次，还是有事才推？推到哪里（邮件、Telegram、App 通知）？')}
+  <div class="grid">
+    <div class="card kpi"><div class="l">总资产（示例）</div><div class="v">${usd(t)}</div></div>
+    <div class="card kpi"><div class="l">今日变动（示例）</div><div class="v">${delta(day/t*100)}</div><div class="small mut">${usd(Math.abs(day))}</div></div>
+    <div class="card kpi"><div class="l">宏观 Zone</div><div class="v">${zoneKpi()}</div><div class="small mut"><a href="#/macro">风险预算 ${ZB[ZNOW.zone][0]}% 到 ${cap}%</a></div></div>
+    <div class="card kpi"><div class="l">已连接账户</div><div class="v">${n}</div><div class="small mut"><a href="#/connect">管理连接</a></div></div>
+  </div>
+  <div class="card"><h2>今天和你有关的 3 件事</h2>
+    <div class="item"><span class="chip w">宏观</span>宏观结论在 ${md(lc.d)}从${zn(lc.from)}回到 ${zn(lc.to)}（${ZL[lc.to]}），已维持 ${age(lc.d)} 天。${ZNOW.radar1==='Safe'?'':'资金面的警报还没解除。'}<a href="#/macro">看它是怎么变的</a></div>
+    <div class="item"><span class="chip w">仓位</span>你的风险资产占 ${pc(rs,0)}，${rs>cap?`高于 ${zn(ZNOW.zone)} 区的风险预算上限 ${cap}%`:`在 ${zn(ZNOW.zone)} 区的风险预算以内`}。<a href="#/portfolio">看持仓评价</a></div>
+    <div class="item"><span class="chip">个股</span>${tk('CRWV')} 今天跌 ${Math.abs(cr.d)}%（示例价格），占你总资产 ${pc(w(cr))}。知识库最新一条：${T.CRWV.lt}。<a href="#/t/CRWV">看详情</a></div>
+  </div>
+  <div class="cols">
+    <div class="card"><h2>知识库最近更新</h2><p class="mut small">${md(KBS.asof)}：新增 5 篇来源，更新 13 个个股页、13 个概念页</p>
+      <div class="item"><a href="#/kb">AI 商业周期</a>：这轮下跌更像 1998 年，还是 2000 年</div>
+      <div class="item"><a href="#/kb">GPU 租金与卖方模型背离</a>：补充了最新的成交租金</div></div>
+    <div class="card"><h2>每日学习</h2><p class="mut small">按你的持仓挑主题</p>
+      <p><strong>数字信贷</strong></p><p>你持有 ${tk('MSTR')}。它发行的永续优先股属于一个一年前还不存在的品类。<a href="#/kb">读 3 分钟</a></p></div>
+  </div>`;
+};
+
+V.connect = () => {
+  const row = ([id,a]) => `<tr><td><strong>${a.name}</strong></td><td>${a.kind}</td>
+    <td>${a.on?'<span class="up">● 已连接</span> <span class="chip">只读</span>':'<span class="mut">○ 未连接</span>'}</td>
+    <td class="n">${a.on?`<a onclick="toggle('${id}')">断开</a>`:`<button class="btn" onclick="flow('${id}',1)">连接</button>`}</td></tr>`;
+  return `<h1>连接</h1><div class="sub">你接进来的东西都在这里：券商和交易所账户，以及你自己在读的来源。</div>
+  ${note('两类连接放在一起。一是通过聚合服务连接券商和交易所，合并成一份持仓。二是接入用户自己的来源，这些内容只对该用户可见，不进公共知识库。','连接流程和开关都是演示，没有真的访问任何账户，也没有抓取任何东西。','① 只读、不下单，是否确认？② 用聚合服务（例如 SnapTrade）还是逐家对接？它对这五家的覆盖来自文档，还没实测。③ 要不要支持手动输入或上传截图，作为连不上时的备选？④ 付费研究只能由用户用自己的订阅接入，我们不转发，是否确认？⑤ 用用户的账号去抓付费站点，可能违反对方的服务条款，要不要只支持用户自己上传和转发？')}
+  <div class="card"><h2>券商和交易所</h2><p class="small mut">连上之后，我们只读取持仓。</p>
+    <div class="scroll"><table><tr><th>机构</th><th>类型</th><th>状态</th><th></th></tr>
+    ${Object.entries(ACCTS).map(row).join('')}</table></div>
+    <p class="small" style="margin-top:10px">我们能看到：持仓和数量、成本价、历史成交（用来算盈亏）。</p>
+    <p class="small">我们看不到也做不了：下单、转账、你的券商密码（登录在聚合服务的页面上完成）。</p></div>
+  <div class="card"><h2>我的来源</h2><p class="small mut">接入你自己在读的东西，分析会把它们和我们的知识库一起用。</p>
+    <div class="scroll"><table><tr><th>来源</th><th>类型</th><th>可见范围</th><th>状态</th></tr>
+    ${SOURCES.map((s,i)=>`<tr><td>${s.n}</td><td>${s.k}</td><td class="small mut">${s.vis}</td>
+      <td>${s.on?'<span class="up">● 已接入</span>':`<button class="btn" onclick="SOURCES[${i}].on=true;render()">接入</button>`}</td></tr>`).join('')}</table></div></div>`;
+};
+
+V.portfolio = () => {
+  const top=[...live()].sort((a,b)=>val(b)-val(a));
+  if(!top.length) return `<h1>持仓</h1><div class="card"><p>还没有已连接的账户。<a href="#/connect">去连接</a></p></div>`;
+  const t=total(), cls=sumBy('cls'), th=sumBy('th'); cls['现金']=CASH; th['现金']=CASH;
+  const col={'美股':'var(--s1)','加密':'var(--s2)','现金':'var(--s3)'};
+  const top3=top.slice(0,3).reduce((s,h)=>s+w(h),0), cr=(th['加密相关']||0)/t*100, rs=riskShare(), cap=ZB[ZNOW.zone][1];
+  const rows=top.map(h=>`<tr><td>${tk(h.s)} <span class="mut small">${h.n}</span></td><td>${ACCTS[h.a].name}</td>
+    <td class="n">${usd(val(h))}</td><td class="n">${pc(w(h))}</td><td class="n">${delta(h.d)}</td><td class="n">${delta((h.p/h.c-1)*100)}</td>
+    <td class="small wrap">${T[h.s].lt}</td><td class="small">${META[h.s].upd}${stale(META[h.s].upd)}</td></tr>`).join('');
+  return `<h1>持仓</h1><div class="sub">所有账户合并后的一份持仓，共 ${usd(t)}。上面是明细，下面是对整个组合的评价。</div>
+  ${note('跨账户合并持仓，再对整个组合做评价：集中度、主题敞口、隐藏的相关性、宏观敏感度，以及每个持仓在知识库里最新的一条。','持仓、成本和价格是示例。「知识库最新一条」和更新日期是真实的；评价里的比例按示例持仓真实计算，宏观结论是真实的。','①「知识库最新一条」和宏观对照这两处最接近"建议"，合规上最敏感，要不要有？② 措辞用"观察"还是"建议"？③ 要不要给出具体操作（减仓、对冲）？')}
+  <div class="card"><h2>资产类别</h2>
+    <div class="stack">${Object.entries(cls).map(([k,v])=>`<div style="flex:${v};background:${col[k]}" title="${k} ${usd(v)}（${pc(v/t*100)}）"></div>`).join('')}</div>
+    <div class="legend">${Object.entries(cls).map(([k,v])=>`<span><i style="background:${col[k]}"></i>${k} ${pc(v/t*100)}</span>`).join('')}</div></div>
+  <div class="card"><h2>明细</h2><div class="scroll"><table><tr><th>标的</th><th>账户</th><th class="n">市值</th><th class="n">权重</th><th class="n">今日</th><th class="n">盈亏</th><th>知识库最新一条</th><th>页面更新</th></tr>
+  ${rows}<tr><td>现金</td><td class="mut">合计</td><td class="n">${usd(CASH)}</td><td class="n">${pc(CASH/t*100)}</td><td></td><td></td><td></td><td></td></tr></table></div>
+  <p class="small mut" style="margin-top:8px">持仓、成本和价格是示例。右边两列来自知识库。</p></div>
+  <h1 id="review" style="margin-top:26px">评价</h1><div class="sub">把整个组合放在一起看，指出你可能没注意到的地方。</div>
+  <div class="card"><h2>和宏观结论对照</h2>
+    <p>宏观结论是 ${zn(ZNOW.zone)}（${ZL[ZNOW.zone]}），风险预算 ${ZB[ZNOW.zone][0]}% 到 ${cap}%。你的风险资产占 ${pc(rs,0)}，${rs>cap?`比上限高 ${pc(rs-cap,0).replace('%',' 个百分点')}`:'在预算以内'}。${rs>cap?'<span class="chip w">⚠ 高于预算</span>':''}</p>
+    <p class="small mut">风险预算是按规则算出来的参考区间，不是指令。<a href="#/macro">看它是怎么算的</a></p></div>
+  <div class="card"><h2>集中度</h2>
+    <p>最大持仓 ${tk(top[0].s)} 占 ${pc(w(top[0]))}，前三大合计 ${pc(top3)}。${top3>40?'<span class="chip w">⚠ 偏集中</span>':''}</p></div>
+  <div class="card"><h2>主题敞口</h2>
+    ${Object.entries(th).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<div class="bar" title="${k} ${usd(v)}"><div>${k}</div><div><div class="t" style="width:${v/t*100}%"></div></div><div class="n">${pc(v/t*100)}</div></div>`).join('')}</div>
+  ${cr>0?`<div class="card"><h2>看起来分散，其实是同一个赌注</h2>
+    <p>${tk('COIN')} 和 ${tk('MSTR')} 在券商账户里是股票，但它们跟着比特币走。把所有账户里和加密有关的仓位加在一起，你有 ${pc(cr,0)} 的资产押在加密上。只看单个账户看不出这一点。</p>
+    <p class="small mut">知识库里，${tk('ETH')} 和 ${tk('SOL')} 的周趋势已在 11 月 15 日转空，早于比特币。</p></div>`:''}
+  <p class="small mut">以上是基于公开信息的观察，不构成投资建议。</p>`;
+};
+
+V.t = sym => {
+  const h=H.find(x=>x.s===sym); if(!h) return V.portfolio();
+  const i=T[sym], m=META[sym], rank=[...live()].sort((a,b)=>val(b)-val(a)).findIndex(x=>x.s===sym)+1;
+  const news = h.cls==='加密'
+    ? [['现货 ETF 资金流向更新','支持'],['链上活跃度和交易所余额变化','中性']]
+    : [['公司公布季度业绩和下季指引','支持'],['一家大客户更新了资本开支计划','中性']];
+  return `<p class="small"><a href="#/portfolio">← 持仓</a></p><h1>${h.n}（${sym}）</h1>
+  <div class="sub">${usd(h.p)}　${delta(h.d)}　<span class="small">（示例价格）</span>　·　${i.lay}</div>
+  ${note('个股页：知识库对这个标的的论点，以及论点随时间怎么变，每条带日期和来源类型。新闻按"对你的论点有什么影响"来整理。','价格、仓位和新闻是示例。论点、观点时间线、关键数据、催化剂、风险取自真实知识库，摘要是重写的；页面引用的来源数和更新日期是真实的。','新闻从哪里来（要买新闻数据授权）？分析多久更新一次？时间线上的条目来自付费研究，公开版只显示来源类型，不显示作者。')}
+  <div class="card"><h2>你的仓位（示例）</h2><p>${h.q} ${h.cls==='加密'?'枚':'股'}，市值 ${usd(val(h))}，占总资产 ${pc(w(h))}，是你的第 ${rank} 大持仓。成本 ${usd(h.c)}，浮动盈亏 ${delta((h.p/h.c-1)*100)}。</p></div>
+  <div class="card"><h2>核心论点</h2><p>${i.th}</p>
+    ${i.kd.length?`<p><strong>关键数据</strong></p><ul>${i.kd.map(x=>`<li>${x}</li>`).join('')}</ul>`:''}
+    <div class="cols"><div><strong>催化剂</strong><ul>${i.cat.map(x=>`<li>${x}</li>`).join('')}</ul></div>
+    <div><strong>风险</strong><ul>${i.risk.map(x=>`<li>${x}</li>`).join('')}</ul></div></div>
+    <p class="small mut">知识库页面引用 ${m.nsrc} 篇来源，最近更新 ${m.upd}。${stale(m.upd)}</p></div>
+  <div class="card"><h2>观点怎么变的</h2><p class="small mut">最新的在上面。不同来源说法不一致时并列展示，不合并成一个结论。</p>
+    ${i.tl.map(e=>`<div class="item"><span class="chip">${e.d}</span><span class="chip">${KIND[e.k]}</span><div style="margin-top:4px">${e.x}</div>${e.by?`<div class="small mut">${e.by}</div>`:''}</div>`).join('')}</div>
+  <div class="card"><h2>新闻</h2>${news.map(([x,e])=>`<div class="item"><span class="chip">示例</span>${x}<div class="small mut">对论点：${e}　·　来源：公开新闻</div></div>`).join('')}</div>`;
+};
+
+const DATA = [
+  {c:'宏观',x:'流动性、利率、通胀、就业、景气、信用、估值、持仓',src:'FRED、ISM、CFTC、CBOE、美联储、各国央行',st:'已接入'},
+  {c:'公司基本面',x:'财报、公告、内部人交易',src:'SEC EDGAR',st:'计划中'},
+  {c:'行情',x:'美股和加密的价格、成交量',src:'行情供应商（待选）',st:'计划中'},
+  {c:'新闻',x:'公司和行业新闻',src:'新闻供应商（待选，要买授权）',st:'计划中'},
+  {c:'期权',x:'期权成交、隐含波动率',src:'期权数据供应商（待选，要买授权）',st:'计划中'},
+  {c:'链上数据',x:'交易所余额、稳定币发行量、链上活跃度',src:'公链节点或供应商（待选）',st:'计划中'},
+  {c:'资金流',x:'ETF 申购赎回、资金费率',src:'发行方披露、交易所公开数据',st:'计划中'},
+];
+const MYDATA = [
+  {n:'你自己的数据服务',x:'填入你已付费的数据服务的 API key，数据只用于你的账户',on:false},
+  {n:'表格上传',x:'上传 CSV 或 Excel，例如你自己维护的估值表',on:false},
+  {n:'自定义指标',x:'通过接口定期推送你自己算的指标',on:false},
+];
+V.data = () => `<h1>数据源</h1><div class="sub">分析用到的结构化数据从哪里来。宏观只是其中一类。</div>
+  ${note('两部分：我们接好的数据（按类别列出来源和状态），以及用户接入自己的数据。它和「连接」里「我的来源」的区别是，这里是数字，那里是文章和研报。','宏观这一类是真实的：下面的来源、指标数和最新日期直接读自现有流水线。其他类别都还没接，供应商一个都没选。','① 先接哪几类？② 新闻、期权、行情要买授权，而且授权要允许我们展示给用户，成本要先问清。③ 让用户填自己的 API key，能绕开一部分授权问题，要不要做？')}
+  <div class="card"><h2>我们提供的数据</h2><div class="scroll"><table><tr><th>类别</th><th>内容</th><th>来源</th><th>状态</th></tr>
+  ${DATA.map(d=>`<tr><td><strong>${d.c}</strong></td><td>${d.x}</td><td class="small mut">${d.src}</td><td>${d.st==='已接入'?'<span class="up">● 已接入</span>':'<span class="mut">○ 计划中</span>'}</td></tr>`).join('')}</table></div></div>
+  <div class="card"><h2>宏观：已接入 ${REG.reduce((s,g)=>s+g.n,0)} 个指标</h2><p class="small mut">每天更新，全部来自公开数据。它们进 <a href="#/macro">宏观看板</a>，并决定宏观结论。</p>
+  <div class="scroll"><table><tr><th>来源</th><th class="n">指标数</th><th>包括</th><th>最新数据</th></tr>
+  ${REG.map(g=>`<tr><td><strong>${g.src}</strong></td><td class="n">${g.n}</td><td class="small wrap">${g.names.slice(0,5).join('、')}${g.n>5?' 等':''}</td><td class="small">${g.d}</td></tr>`).join('')}</table></div></div>
+  <div class="card"><h2>接入你自己的数据</h2>
+  ${MYDATA.map((d,i)=>`<div class="item"><strong>${d.n}</strong>　${d.on?'<span class="up">● 已接入</span>':`<button class="btn" onclick="MYDATA[${i}].on=true;render()">接入</button>`}<div class="small mut">${d.x}　·　仅你可见</div></div>`).join('')}</div>`;
+
+const READ = {
+  net_liquidity:'上行是放水，利好风险资产；下行是抽水',bank_reserves:'降到充裕下限附近时，资金面会变紧',
+  sofr_iorb:'转正并走阔说明市场缺钱。它决定资金面雷达',hy_oas:'走阔是避险升温；过窄是市场过于乐观',
+  vix:'高是恐慌，低是自满',move_index:'长期均值约 80，高于 120 要警惕',nfci:'负值表示金融条件偏松，上行是在收紧',
+  ism_mfg_pmi:'50 以上是扩张',fwd_pe_sp500:'分位低于 40% 算便宜，高于 70% 算贵',
+  cot_sp500_net:'深度净空说明投机者已经悲观，不拥挤',cpi_core:'决定美联储能不能放松',unemployment_rate:'快速上行是衰退信号',
+};
+let zAll=false;
+V.macro = () => {
+  const z=ZNOW, D=z.details, zs=Object.keys(ZL), since=zoneSince(), chg=zchanges(), zc=chg.filter(c=>c.from!==c.to||CHG_WHY[c.d]);
+  const days={}; ZSEG.forEach(g=>days[g.r[1]]=(days[g.r[1]]||0)+g.b-g.a);
+  const ax=[
+    ['周期',z.axes.eps,`12 国领先指标里 ${D.axis1_eps.up} 个上行、${D.axis1_eps.down} 个下行；ISM 制造业 PMI ${D.axis1_eps.ism_pmi}`],
+    ['流动性',z.axes.liq,`净流动性变化的 z 值 ${D.axis2_liq.z_netliq_chg}，金融条件的 z 值 ${D.axis2_liq.z_neg_nfci}，合成分 ${D.axis2_liq.pe_score}`],
+    ['估值',z.axes.val,`标普 500 远期市盈率 ${D.axis3_val.fwd_pe} 倍，处在 10 年的 ${Math.round(D.axis3_val.pe_pctl*100)} 分位`],
+    ['拥挤',z.axes.crowd,`高收益债利差 ${D.axis4_crowd.hy_oas}%，期货投机净空 ${Math.abs(Math.round(D.axis4_crowd.cot_net/1e4*10)/10)} 万张。${z.axes.crowd>0?'市场在恐慌，不拥挤':z.axes.crowd<0?'市场过于乐观，拥挤':'不算拥挤'}`],
+  ];
+  const dl=DIAL.a[DIAL.a.length-1], sl=DIAL.b[DIAL.b.length-1];
+  return `<h1>宏观</h1><div class="sub">我们的 house view：周期走到哪了，该承担多少风险，以及这个结论是怎么一步步变过来的。数据截至 ${z.as_of}。</div>
+  ${note('宏观结论（Zone）、风险预算、四个轴和资金面雷达的当前读数；结论随时间的变化，每次变化的原因；真实指标；用户接入的来源每周的风险偏好打分。','这一屏没有假数据。Zone 历史是从现有流水线每天的输出里重建的（6 月 10 日起，中间有 31 天没有快照）。指标全部来自公开数据。来源打分是对两位付费作者的每周内容打的分，公开版隐去了名字。','① Zone 的算法移植自开源项目 MAPS，商用前要确认它的许可。② 算法要不要对用户公开？免费用户能看到多少？③ 来源打分在商用版里只能对用户自己接入的来源做。④ 历史只有 5 个多月，要不要回算更长？')}
+  <div class="card"><h2>当前结论</h2>
+    <div class="zone">${zs.map(k=>`<div class="${k===z.zone?'cur':''}"><i style="background:${ZC[k]}"></i>${zn(k)}${k===z.zone?' ◀':''}<br><span class="small">${ZL[k]}</span><br><span class="small">${ZB[k][1]?ZB[k][0]+'–'+ZB[k][1]+'%':'0%'}</span></div>`).join('')}</div>
+    <p><strong>${zn(z.zone)}（${ZL[z.zone]}）</strong>，风险预算 ${ZB[z.zone][0]}% 到 ${ZB[z.zone][1]}%，不加杠杆。从 ${md(since)}起，已维持 ${age(since)} 天。</p>
+    <div class="scroll"><table><tr><th>依据</th><th class="n">打分</th><th>读数</th></tr>
+    ${ax.map(([n,v,x])=>`<tr><td><strong>${n}</strong></td><td class="n">${sg(v)}</td><td class="wrap">${x}</td></tr>`).join('')}
+    <tr><td><strong>资金面雷达</strong></td><td class="n">${z.radar1==='Safe'?'正常':'⚠ '+RL[z.radar1]}</td><td class="wrap">SOFR 减 IORB 的利差 ${D.radar1.spread}，20 日均值 ${D.radar1.ma20}${z.radar1==='Alert'?'，高于近年的 90 分位。警报期间结论最高只到 C':''}</td></tr></table></div>
+    <p class="small mut" style="margin-top:8px">打分 +1 有利，0 中性，−1 不利。四个轴加权成综合分，资金面雷达可以一票否决。方法参考开源项目 MAPS，用公开数据每天重算。</p></div>
+  <div class="card"><h2>结论是怎么变的</h2>
+    <p class="small mut">${ZH[0][0]} 到 ${z.as_of}，每天一个快照。把鼠标移到图上看当天的读数。</p>
+    ${zoneChart()}
+    <div class="legend" style="margin-top:8px">${zs.map(k=>`<span><i style="background:${ZC[k]}"></i>${zn(k)} ${ZL[k]}：${Math.round(days[k]||0)} 天</span>`).join('')}</div>
+    <p class="small mut" style="margin-top:6px">最上面的线是风险预算上限。四个轴的折线在上是 +1，居中是 0，在下是 −1。资金面一行：灰色正常，黄色警报，红色熔断。</p>
+    <div class="scroll" style="margin-top:10px"><table><tr><th>日期</th><th>结论</th><th>变了什么</th><th>为什么</th></tr>
+    ${(zAll?chg:zc).map(c=>`<tr><td>${c.d}</td><td>${c.from===c.to?`${zn(c.to)}（没变）`:`${zn(c.from)} → <strong>${zn(c.to)}</strong>`}</td><td class="small">${c.ds.join('<br>')}</td><td class="small wrap">${CHG_WHY[c.d]||(c.gap?'中间有一段没有快照。':'单个轴的变化，没有改变结论。')}</td></tr>`).join('')}</table></div>
+    <p class="small" style="margin-top:8px">${zAll?`显示全部 ${chg.length} 次变化。`:`显示改变了结论的变化。另有 ${chg.length-zc.length} 次单个轴的变化没有改变结论。`}<a onclick="zAll=!zAll;render()">${zAll?'只看改变结论的':'看全部'}</a></p></div>
+  <div class="card"><h2>指标</h2><div class="scroll"><table><tr><th>指标</th><th class="n">最新</th><th>日期</th><th>近 5 年分位</th><th>近 12 个月</th><th>怎么读</th></tr>
+    ${IND.map(i=>`<tr><td>${i.n}</td><td class="n">${i.v}${i.u&&i.u.length<2?i.u:' '+i.u}</td><td class="small mut">${i.d}</td><td><span class="meter"><b style="width:${i.pct}%"></b></span><span class="small">${i.pct}%</span></td><td>${spark(i)}</td><td class="small wrap">${READ[i.id]}</td></tr>`).join('')}</table></div>
+    <p class="small mut" style="margin-top:8px">数据来源：FRED、ISM、CFTC、美联储、公开行情。<a href="#/data">看全部数据源</a></p></div>
+  <div class="card"><h2>你接入的来源怎么看</h2>
+    <p class="small mut">每周给你接入的研究来源打一个风险回报分，0 最防守，10 最进攻。打分只用来看方向和变化。</p>
+    ${dialChart()}
+    <p style="margin-top:8px">最近一周（${dl[0]} 起）两个来源分别是 ${dl[1]} 分和 ${sl[1]} 分，都偏进攻；宏观结论却是 ${zn(z.zone)}（${ZL[z.zone]}）。规则算出来的结论和研究来源的看法不一致时，这里把两者并列，不替你选边。</p></div>`;
+};
+
+let kbQ='', kbOpen=null;
+V.kb = () => {
+  const list=KB.filter(p=>!kbQ||(p.t+p.x).toLowerCase().includes(kbQ.toLowerCase()));
+  const pg=kbOpen!=null?KB[kbOpen]:null, n=KBS.concepts+KBS.stocks+KBS.topics+KBS.entities, f=x=>x.toLocaleString('en-US');
+  return `<h1>知识库</h1><div class="sub">我们维护的概念、个股、主题页面，是所有分析的底座。</div>
+  ${note('可搜索、可浏览的知识库，每页标明来源类型、引用的来源数和更新日期，并关联到用户持仓。','页数和来源数是真实的。下面 10 页取自真实知识库，摘要是重写的，不是原文。','现有的页面大部分编译自付费来源（Andreas Steno 127 篇、Raoul Pal 121 篇、Jordi Visser 100 篇、Capital Wars 55 篇、SemiAnalysis 31 篇等），不能直接商用。公开版只展示重写的摘要和来源类型，不显示作者、不引用原文。重建范围多大？先覆盖哪些标的？')}
+  <div class="grid">
+    <div class="card kpi"><div class="l">页面</div><div class="v">${f(n)}</div><div class="small mut">最近更新 ${KBS.asof}</div></div>
+    <div class="card kpi"><div class="l">概念</div><div class="v">${KBS.concepts}</div></div>
+    <div class="card kpi"><div class="l">个股和资产</div><div class="v">${KBS.stocks}</div></div>
+    <div class="card kpi"><div class="l">主题</div><div class="v">${KBS.topics}</div></div>
+    <div class="card kpi"><div class="l">机构与人物</div><div class="v">${KBS.entities}</div></div>
+    <div class="card kpi"><div class="l">编译自</div><div class="v">${KBS.src}</div><div class="small mut">篇来源</div></div>
+  </div>
+  <div class="card"><input type="text" placeholder="搜索，例如：流动性" value="${kbQ}" oninput="kbQ=this.value;kbOpen=null;render(true)">
+    <p class="small mut" style="margin-top:10px">演示里可以打开下面 10 页。</p></div>
+  ${pg?`<div class="card"><p class="small"><a onclick="kbOpen=null;render()">← 返回列表</a></p><h2>${pg.t} <span class="chip">${pg.k}</span></h2><p>${pg.x}</p>
+    <p><strong>和你的持仓：</strong>${pg.rel.map(tk).join('、')}</p>
+    <p class="small mut">来源类型：${KIND[pg.src]}　·　引用 ${META[pg.id].nsrc} 篇来源　·　最近更新 ${META[pg.id].upd}${pg.by?`　·　${pg.by}`:''}</p></div>`
+  :`<div class="card">${list.map(p=>`<div class="item"><a onclick="kbOpen=${KB.indexOf(p)};render()">${p.t}</a> <span class="chip">${p.k}</span><span class="small mut">更新 ${META[p.id].upd}</span><div class="small mut">${p.x.slice(0,46)}…</div></div>`).join('')||'<p class="mut">没有匹配的页面。</p>'}</div>`}`;
+};
+
+let askI=null;
+V.ask = () => {
+  const cr=pc((sumBy('th')['加密相关']||0)/total()*100,0), rs=pc(riskShare(),0), cap=ZB[ZNOW.zone][1], dl=DIAL.a[DIAL.a.length-1][1];
+  const QA=[
+    ['我的持仓里，哪些其实是同一个赌注？',`BTC、ETH、SOL、COIN、MSTR 这五个都跟着加密市场走，合计占你总资产 ${cr}。其中 COIN 和 MSTR 在券商账户里是股票，容易被漏算。知识库里，ETH 和 SOL 的周趋势已在 11 月 15 日转空。`,['持仓','知识库：Strategy','知识库：Ethereum']],
+    [`宏观结论是 ${zn(ZNOW.zone)}，对我的持仓意味着什么？`,`${zn(ZNOW.zone)}（${ZL[ZNOW.zone]}）对应的风险预算是 ${ZB[ZNOW.zone][0]}% 到 ${cap}%。你的风险资产占 ${rs}。结论停在 ${zn(ZNOW.zone)} 的原因是资金面雷达还在警报，四个轴本身是中性到略偏正。雷达解除后，按规则可以回到 B。`,['宏观看板','持仓']],
+    ['CRWV 今天跌了，知识库怎么看？','知识库最新一条（11 月 24 日）把两件事并列：信用很紧，10 月部分算力租赁商的债券收益率到过 15%；但存量算力在涨价，旧卡续约价高于原合同。它的结论是市场在给融资风险定价，而不是给需求不足定价。风险一节里，高杠杆和负的自由现金流排在前面。',['知识库：CoreWeave','知识库：GPU 租金与卖方模型背离']],
+    ['我订阅的研究这周怎么看风险？',`你接入的两个来源最近一周的风险回报分都是 ${dl} 分（满分 10），偏进攻。这和宏观结论 ${zn(ZNOW.zone)} 不一致：研究来源在看底部，规则还在等资金面警报解除。`,['我的来源（仅你可见）','宏观看板']],
+  ];
+  return `<h1>问答</h1><div class="sub">针对你的持仓提问，回答会标出依据。</div>
+  ${note('基于持仓、知识库、宏观数据和用户自己的来源来回答，每句有出处。','只有 4 个写好的问答，不能自由提问。回答里的宏观和知识库内容是真实的，持仓比例按示例持仓计算。','问答按次数限制还是包含在订阅里？这是成本最高的功能。')}
+  <div class="card">${QA.map((q,i)=>`<p><button class="btn" onclick="askI=${i};render()">${q[0]}</button></p>`).join('')}</div>
+  ${askI!=null?`<div class="card"><h2>${QA[askI][0]}</h2><p>${QA[askI][1]}</p><p>${QA[askI][2].map(c=>`<span class="chip">${c}</span>`).join('')}</p></div>`:''}`;
+};
+
+V.alerts = () => {
+  const zc=zchanges().filter(c=>c.from!==c.to).slice(0,2), cr=H[4];
+  return `<h1>提醒</h1><div class="sub">只在和你的持仓有关时才提醒。</div>
+  ${note('暴跌问诊、财报日、期权异动、宏观结论变化。','宏观结论变化的两条是真实的。个股下跌和期权异动是示例。期权异动监控目前有一个只记录、不交易的版本在跑。','期权数据要买授权。先做哪几类提醒？')}
+  <div class="card">
+    ${zc.map(c=>`<div class="item"><span class="chip w">宏观</span>${c.d}　宏观结论从 ${zn(c.from)} 变为 <strong>${zn(c.to)}</strong>（${ZL[c.to]}），风险预算上限 ${ZB[c.from][1]}% → ${ZB[c.to][1]}%。
+      <p class="small" style="margin-top:6px">${CHG_WHY[c.d]||c.ds.join('；')} <a href="#/macro">看完整变化</a></p></div>`).join('')}
+    <div class="item"><span class="chip w">暴跌问诊</span>${tk('CRWV')} 今天跌 ${Math.abs(cr.d)}%（示例价格）。
+      <p style="margin-top:6px">你的仓位占 ${pc(w(cr))}，目前浮亏。知识库最新一条：${T.CRWV.lt}。<a href="#/t/CRWV">看完整分析</a></p></div>
+    <div class="item"><span class="chip">期权异动</span>${tk('CRWV')} 出现大量短期看跌期权成交（示例）。</div>
+  </div>`;
+};
+
+V.plans = () => `<h1>订阅</h1><div class="sub">价格和分档都还没定，这里只是一种摆法。</div>
+  ${note('收费方式的一种设想。','价格是占位。','订阅还是按份收费？ff-service 用的是按份收费（持仓体检 ¥39 等）。免费档给到哪一步？')}
+  <div class="cols">
+    <div class="card"><h2>免费</h2><p class="kpi"><span class="v">$0</span></p><ul><li>连接 1 个账户</li><li>宏观 Zone</li><li>持仓总览</li></ul></div>
+    <div class="card"><h2>Pro</h2><p class="kpi"><span class="v">$?? / 月</span></p><ul><li>不限账户</li><li>每日简报和提醒</li><li>持仓评价</li><li>个股分析</li><li>问答</li></ul></div>
+    <div class="card"><h2>Pro + 自有来源</h2><p class="kpi"><span class="v">$?? / 月</span></p><ul><li>Pro 全部功能</li><li>接入自己的来源</li><li>对自己的来源做问答</li></ul></div>
+  </div>`;
+
+/* ---------- 连接流程（演示） ---------- */
+function flow(id,step){
+  const a=ACCTS[id], m=document.getElementById('modal');
+  if(!step){ m.innerHTML=''; return; }
+  const body={
+    1:`<h2>连接 ${a.name}</h2><p>接下来会跳到聚合服务托管的登录页。你的密码不会经过我们。</p><button class="btn p" onclick="flow('${id}',2)">继续</button>`,
+    2:`<h2>${a.name} 登录（演示）</h2><p class="mut">真实版本里，这一步在 ${a.name} 或聚合服务的页面上完成。</p><button class="btn p" onclick="flow('${id}',3)">模拟登录成功</button>`,
+    3:`<h2>确认权限</h2><p>✓ 读取持仓和成交记录</p><p>✗ 下单、转账</p><button class="btn p" onclick="ACCTS['${id}'].on=true;flow('${id}',4);render()">授权（只读）</button>`,
+    4:`<h2>已连接 ${a.name}</h2><p>持仓会每天同步一次。原型里这个账户没有示例持仓。</p><button class="btn p" onclick="flow('${id}',0)">完成</button>`,
+  }[step];
+  m.innerHTML=`<div class="modal"><div class="card"><p class="small mut">第 ${step} 步，共 4 步</p>${body} <button class="btn" onclick="flow('${id}',0)">关闭</button></div></div>`;
+  window.scrollTo(0,0);
+}
+function toggle(id){ ACCTS[id].on=!ACCTS[id].on; render(); }
+
+/* ---------- 路由 ---------- */
+const NAV=[['home','今日'],['portfolio','持仓'],['macro','宏观'],['data','数据源'],['kb','知识库'],['ask','问答'],['alerts','提醒'],['plans','订阅'],['connect','连接']];
+function render(keepFocus){
+  const [r,arg]=(location.hash.replace(/^#\//,'')||'home').split('/');
+  const cur=r==='t'?'portfolio':(V[r]?r:'home');
+  document.getElementById('banner').innerHTML=`⚠ 原型，只用来定方向。宏观数据和知识库内容取自真实数据（截至 ${ZNOW.as_of}）；持仓、成本和价格是<strong>示例</strong>，不是任何人的账户。都不是投资建议。`;
+  document.getElementById('nav').innerHTML='<div class="brand">Houseview</div>'+NAV.map(([k,l])=>`<a href="#/${k}" class="${k===cur?'on':''}">${l}</a>`).join('');
+  document.getElementById('main').innerHTML=r==='t'?V.t(arg):V[cur]();
+  if(keepFocus){ const i=document.querySelector('input[type=text]'); if(i){ i.focus(); i.setSelectionRange(i.value.length,i.value.length); } }
+}
+window.addEventListener('hashchange',()=>{ window.scrollTo(0,0); tipOff(); render(); });
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>Houseview 架构</title>
+<style>
+  figure{margin:0}
+  svg{display:block;width:100%;height:auto;color:var(--foreground, CanvasText);font-family:var(--font-sans),"PingFang SC","Noto Sans CJK SC",sans-serif}
+  .b{fill:none;stroke:currentColor;stroke-opacity:.45;stroke-width:1.2}
+  .hv{fill:var(--primary, #2f7de1);fill-opacity:.07;stroke:var(--primary, #2f7de1);stroke-width:1.4}
+  .grp{fill:var(--primary, #2f7de1);fill-opacity:.04;stroke:var(--primary, #2f7de1);stroke-width:1.6}
+  .chip{fill:var(--primary, #2f7de1);fill-opacity:.12;stroke:none}
+  .nchip{fill:currentColor;fill-opacity:.07;stroke:none}
+  .later{stroke-dasharray:5 4}
+  .host{fill:none;stroke:currentColor;stroke-opacity:.6;stroke-width:1.4;stroke-dasharray:2 3}
+  .a{stroke:currentColor;stroke-opacity:.75;stroke-width:1.3;fill:none}
+  .t{font-size:13px;font-weight:600;fill:currentColor}
+  .s{font-size:11px;fill:currentColor;fill-opacity:.72}
+  .l{font-size:11px;fill:currentColor;fill-opacity:.9}
+  .h{font-size:12px;font-weight:600;fill:currentColor;fill-opacity:.8}
+  .acc{fill:var(--primary, #2f7de1)}
+  figcaption{font-size:12px;opacity:.75;margin-top:8px;line-height:1.5}
+</style></head><body>
+<figure>
+<svg viewBox="0 0 740 992" role="img" aria-label="Houseview 架构：用户自己的主 agent 拆问题并汇总，并通过对话修改配置（预览、确认、留痕）；Houseview 的编排器按需启动子 agent，每个子 agent 只拿任务说明和限定范围的凭证；MCP 服务按凭证限制工具和数据；所有数据和研究底稿存在本地目录；券商和交易所经 SnapTrade 只读接入，回测由 MCP 工具计算，官方内容单向下发，用户数据不上传到 Houseview。">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor" fill-opacity=".85"/>
+    </marker>
+  </defs>
+
+  <!-- top row -->
+  <rect class="b" x="20" y="10" width="450" height="50" rx="6"/>
+  <text class="t" x="245" y="31" text-anchor="middle">模型厂商</text>
+  <text class="s" x="245" y="49" text-anchor="middle">用户自己的订阅付费，可以不止一家</text>
+
+  <rect class="hv later" x="500" y="10" width="220" height="50" rx="6"/>
+  <text class="t" x="610" y="31" text-anchor="middle">Houseview 客户端（第 3 步）</text>
+  <text class="s" x="610" y="49" text-anchor="middle">桌面 · 手机 · 网页</text>
+
+  <line class="a" x1="180" y1="62" x2="180" y2="118" marker-start="url(#ar)" marker-end="url(#ar)"/>
+  <text class="l" x="188" y="84">推理调用</text>
+  <line class="a" x1="440" y1="62" x2="440" y2="118" marker-start="url(#ar)" marker-end="url(#ar)"/>
+  <text class="l" x="448" y="84">可用另一家</text>
+  <line class="a later" x1="610" y1="62" x2="610" y2="88" marker-start="url(#ar)" marker-end="url(#ar)"/>
+  <text class="l" x="618" y="80">经中继</text>
+
+  <!-- host boundary -->
+  <rect class="host" x="10" y="90" width="720" height="726" rx="10"/>
+  <text class="h" x="200" y="110">用户的电脑或 Linux 主机</text>
+
+  <!-- main agent -->
+  <rect class="b" x="30" y="120" width="300" height="182" rx="6"/>
+  <text class="t" x="180" y="148" text-anchor="middle">用户的主 agent</text>
+  <text class="s" x="180" y="170" text-anchor="middle">Claude Code / Codex / …</text>
+  <text class="s" x="180" y="188" text-anchor="middle">自带订阅；agent 循环不是我们做的</text>
+  <rect class="nchip" x="50" y="208" width="260" height="34" rx="5"/>
+  <text class="t" x="180" y="230" text-anchor="middle">拆问题 · 汇总答案</text>
+  <text class="s" x="180" y="272" text-anchor="middle">其他 agent、脚本也从这里接入 MCP</text>
+
+  <!-- sub agents -->
+  <rect class="b" x="400" y="120" width="310" height="182" rx="6"/>
+  <text class="t" x="414" y="141">子 agent（编排器启动）</text>
+  <text class="s" x="414" y="158">只拿任务说明和限定凭证，不带会话历史</text>
+  <rect class="nchip" x="410" y="170" width="290" height="26" rx="4"/><text class="s" x="420" y="187">宏观：只读宏观数据</text>
+  <rect class="nchip" x="410" y="202" width="290" height="26" rx="4"/><text class="s" x="420" y="219">个股：知识库 · 财务，看不到持仓</text>
+  <rect class="nchip" x="410" y="234" width="290" height="26" rx="4"/><text class="s" x="420" y="251">新闻：看不到持仓，没有对外通道</text>
+  <rect class="nchip" x="410" y="266" width="290" height="26" rx="4"/><text class="s" x="420" y="283">持仓与 IPS：看不到新闻原文</text>
+
+  <line class="a" x1="332" y1="196" x2="398" y2="196" marker-end="url(#ar)"/>
+  <text class="l" x="365" y="189" text-anchor="middle">委派</text>
+  <line class="a" x1="398" y1="248" x2="332" y2="248" marker-end="url(#ar)"/>
+  <text class="l" x="365" y="241" text-anchor="middle">完成通知</text>
+
+  <!-- plugin -->
+  <rect class="grp" x="30" y="360" width="680" height="138" rx="8"/>
+  <text class="t acc" x="44" y="381">Houseview 插件</text>
+
+  <rect class="hv" x="42" y="392" width="124" height="92" rx="6"/>
+  <text class="t" x="104" y="420" text-anchor="middle">分析方法与流程</text>
+  <text class="s" x="104" y="442" text-anchor="middle">简报 · 事件影响</text>
+  <text class="s" x="104" y="460" text-anchor="middle">回测解读 · 体检</text>
+
+  <rect class="hv" x="174" y="392" width="124" height="92" rx="6"/>
+  <text class="t" x="236" y="416" text-anchor="middle">安全配置</text>
+  <text class="s" x="236" y="438" text-anchor="middle">白名单 · 禁止下单</text>
+  <text class="s" x="236" y="455" text-anchor="middle">开工自检 · 只读连接</text>
+  <text class="s" x="236" y="472" text-anchor="middle">连接器沙箱运行</text>
+
+  <rect class="hv" x="306" y="392" width="124" height="92" rx="6"/>
+  <text class="t" x="368" y="416" text-anchor="middle">对话配置</text>
+  <text class="s" x="368" y="438" text-anchor="middle">提议 · 预览 · 确认</text>
+  <text class="s" x="368" y="455" text-anchor="middle">改动留痕 · 可撤销</text>
+  <text class="s" x="368" y="472" text-anchor="middle">密钥不进对话</text>
+
+  <rect class="hv" x="438" y="392" width="124" height="92" rx="6"/>
+  <text class="t" x="500" y="420" text-anchor="middle">MCP 服务</text>
+  <text class="s" x="500" y="442" text-anchor="middle">按凭证限定工具</text>
+  <text class="s" x="500" y="460" text-anchor="middle">回测 · 结论只追加</text>
+
+  <rect class="hv" x="570" y="392" width="124" height="92" rx="6"/>
+  <text class="t" x="632" y="420" text-anchor="middle">调度与编排</text>
+  <text class="s" x="632" y="442" text-anchor="middle">定时 · 事件筛选</text>
+  <text class="s" x="632" y="460" text-anchor="middle">推送 · 委派 · 限额</text>
+
+  <!-- plugin -> agents -->
+  <line class="a" x1="104" y1="360" x2="104" y2="304" marker-end="url(#ar)"/>
+  <text class="l" x="111" y="336">加载</text>
+  <line class="a" x1="236" y1="360" x2="236" y2="304" marker-end="url(#ar)"/>
+  <text class="l" x="229" y="336" text-anchor="end">约束每个动作</text>
+  <line class="a" x1="318" y1="360" x2="318" y2="304" marker-start="url(#ar)" marker-end="url(#ar)"/>
+  <text class="l" x="311" y="336" text-anchor="end">改配置</text>
+  <line class="a" x1="450" y1="392" x2="333" y2="290" marker-start="url(#ar)" marker-end="url(#ar)"/>
+  <text class="l" x="405" y="338">调用</text>
+  <line class="a" x1="520" y1="360" x2="520" y2="304" marker-start="url(#ar)" marker-end="url(#ar)"/>
+  <text class="l" x="527" y="336">按凭证读写</text>
+  <line class="a" x1="640" y1="360" x2="640" y2="304" marker-end="url(#ar)"/>
+  <text class="l" x="647" y="336">启动 · 发凭证</text>
+
+  <!-- MCP <-> data dir -->
+  <line class="a" x1="500" y1="500" x2="500" y2="538" marker-start="url(#ar)" marker-end="url(#ar)"/>
+  <text class="l" x="507" y="523">读 / 只追加写</text>
+
+  <!-- local data dir -->
+  <rect class="hv" x="30" y="540" width="680" height="128" rx="8"/>
+  <text class="t" x="44" y="562">本地数据目录（普通文件，用户能直接读）</text>
+  <rect class="chip" x="42" y="574" width="157" height="34" rx="5"/><text class="s" x="120" y="595" text-anchor="middle">成交记录（同步后只追加）</text>
+  <rect class="chip" x="207" y="574" width="157" height="34" rx="5"/><text class="s" x="285" y="595" text-anchor="middle">持仓（券商同步 · 每日对账）</text>
+  <rect class="chip" x="372" y="574" width="157" height="34" rx="5"/><text class="s" x="450" y="595" text-anchor="middle">配置与 IPS（改动留痕）</text>
+  <rect class="chip" x="537" y="574" width="157" height="34" rx="5"/><text class="s" x="615" y="595" text-anchor="middle">运行与花费记录</text>
+  <rect class="chip" x="42" y="618" width="157" height="34" rx="5"/><text class="s" x="120" y="639" text-anchor="middle">知识库 · 官方层（只读）</text>
+  <rect class="chip" x="207" y="618" width="157" height="34" rx="5"/><text class="s" x="285" y="639" text-anchor="middle">知识库 · 用户层</text>
+  <rect class="chip" x="372" y="618" width="157" height="34" rx="5"/><text class="s" x="450" y="639" text-anchor="middle">结论与事后打分</text>
+  <rect class="chip" x="537" y="618" width="157" height="34" rx="5"/><text class="s" x="615" y="639" text-anchor="middle">研究底稿（只追加）</text>
+
+  <!-- ingestion -->
+  <rect class="hv" x="30" y="724" width="310" height="60" rx="6"/>
+  <text class="t" x="185" y="745" text-anchor="middle">数据接入层</text>
+  <text class="s" x="185" y="762" text-anchor="middle">统一接口：券商 · 交易所 · 行情 · 宏观 · 新闻</text>
+  <text class="s" x="185" y="777" text-anchor="middle">另类数据 · 自带源，agent 现写的连接器进沙箱</text>
+
+  <rect class="hv" x="380" y="724" width="128" height="60" rx="6"/>
+  <text class="t" x="444" y="745" text-anchor="middle">Vault</text>
+  <text class="s" x="444" y="762" text-anchor="middle">本地加密 · 钥匙串解锁</text>
+  <text class="s" x="444" y="777" text-anchor="middle">agent 读不到明文</text>
+  <line class="a" x1="378" y1="760" x2="342" y2="760" marker-end="url(#ar)"/>
+  <text class="l" x="360" y="752" text-anchor="middle">取密钥</text>
+
+  <rect class="hv" x="520" y="724" width="190" height="60" rx="6"/>
+  <text class="t" x="615" y="749" text-anchor="middle">官方内容同步</text>
+  <text class="s" x="615" y="769" text-anchor="middle">只拉取 · 校验版本</text>
+
+  <line class="a" x1="185" y1="722" x2="185" y2="670" marker-end="url(#ar)"/>
+  <text class="l" x="192" y="700">写入</text>
+  <line class="a" x1="615" y1="722" x2="615" y2="670" marker-end="url(#ar)"/>
+  <text class="l" x="622" y="700">写入官方层</text>
+
+  <!-- outside, bottom -->
+  <rect class="b" x="20" y="862" width="112" height="50" rx="6"/>
+  <text class="t" x="76" y="882" text-anchor="middle">SnapTrade</text>
+  <text class="s" x="76" y="900" text-anchor="middle">券商 · 交易所，只读</text>
+  <rect class="b" x="140" y="862" width="112" height="50" rx="6"/>
+  <text class="t" x="196" y="882" text-anchor="middle">行情与宏观</text>
+  <text class="s" x="196" y="900" text-anchor="middle">含复权历史日线</text>
+  <rect class="b" x="260" y="862" width="112" height="50" rx="6"/>
+  <text class="t" x="316" y="882" text-anchor="middle">新闻与公告</text>
+  <text class="s" x="316" y="900" text-anchor="middle">不可信内容</text>
+  <rect class="b" x="380" y="862" width="112" height="50" rx="6"/>
+  <text class="t" x="436" y="882" text-anchor="middle">另类与自带数据</text>
+  <text class="s" x="436" y="900" text-anchor="middle">API · 网页 · 文件</text>
+  <line class="a" x1="76" y1="860" x2="110" y2="786" marker-end="url(#ar)"/>
+  <line class="a" x1="196" y1="860" x2="170" y2="786" marker-end="url(#ar)"/>
+  <line class="a" x1="316" y1="860" x2="240" y2="786" marker-end="url(#ar)"/>
+  <line class="a" x1="436" y1="860" x2="310" y2="786" marker-end="url(#ar)"/>
+  <text class="h" x="20" y="932">外部数据源</text>
+
+  <rect class="hv" x="540" y="862" width="180" height="50" rx="6"/>
+  <text class="t" x="630" y="882" text-anchor="middle">Houseview 云</text>
+  <text class="s" x="630" y="900" text-anchor="middle">官方数据 · 知识库 · 流程更新</text>
+  <line class="a" x1="630" y1="860" x2="630" y2="786" marker-end="url(#ar)"/>
+  <text class="l" x="637" y="836">单向下发</text>
+  <text class="s" x="630" y="932" text-anchor="middle">用户数据不上传到这里</text>
+
+  <!-- legend -->
+  <rect class="hv" x="20" y="962" width="22" height="14" rx="3"/><text class="s" x="50" y="973">Houseview 做的</text>
+  <rect class="b" x="170" y="962" width="22" height="14" rx="3"/><text class="s" x="200" y="973">用户自己的或第三方</text>
+  <rect class="hv later" x="350" y="962" width="22" height="14" rx="3"/><text class="s" x="380" y="973">虚线：第 3 步以后再做</text>
+</svg>
+<figcaption>主 agent 是用户自己的，负责拆问题和汇总。Houseview 的常驻进程跑在用户主机上。需要多个 agent 时，主 agent 通过 MCP 委派，编排器启动子 agent，每个子 agent 只拿任务说明和一张限定范围的凭证，MCP 服务据此限制它能用的工具和数据。子 agent 完成后通知主 agent，过程写进本地的研究底稿。所有配置由用户在场的主 agent 通过对话修改：先预览，用户确认后写入并留痕，可撤销；密钥在本机输入、直接存进本地加密的 Vault，只有数据接入层的连接器能取用，agent 读不到明文；子 agent 和无人值守运行不能改配置。券商和交易所数据经 SnapTrade 只读进入，事件先由程序按规则筛选，命中才唤醒 agent；回测由 MCP 里的确定性工具计算，条件可以是任何时间序列（包括 agent 现找的另类数据，其连接器在沙箱里运行）。官方内容单向下发，用户数据不上传到 Houseview。</figcaption>
+</figure>
+</body></html>
