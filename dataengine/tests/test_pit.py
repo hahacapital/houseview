@@ -94,6 +94,13 @@ def test_asof_equity_dst():
     assert pit.asof(date(2026, 3, 9), "equity") == "2026-03-09T20:00:00Z"
 
 
+@pytest.mark.parametrize(
+    "d,z", [("2026-03-08", "20:00"), ("2026-10-30", "20:00"), ("2026-11-02", "21:00")]
+)
+def test_asof_dst_edges(d, z):
+    assert pit.asof(d, "equity") == f"{d}T{z}:00Z"
+
+
 def test_asof_crypto_next_day():
     assert pit.asof("2026-01-31", "crypto") == "2026-02-01T00:00:00Z"
 
@@ -181,3 +188,60 @@ def test_compounding_splits():
     s = pit.PitSource(Source("close", "Q"), rows)
     assert s.observations_at("2026-01-07T21:00:00Z")["2026-01-05"] == 40.0
     assert s.observations_at("2026-01-08T21:00:00Z")["2026-01-05"] == 8.0
+
+
+def test_split_requires_ex_date_reached():
+    rows = [
+        ("yahoo:Q:close_raw", "2026-01-05", 80.0, "2026-01-05T21:00:00Z", "", "f"),
+        ("yahoo:Q:split", "2026-01-08", 2.0, "2026-01-06T10:00:00Z", "", "f"),  # available early
+    ]
+    s = pit.PitSource(Source("close", "Q"), rows)
+    assert s.observations_at("2026-01-07T12:00:00Z")["2026-01-05"] == 80.0
+    assert s.observations_at("2026-01-08T14:30:00Z")["2026-01-05"] == 40.0
+
+
+@pytest.mark.parametrize("bad", [0.0, -2.0, float("inf"), None])
+def test_bad_split_ratio_ignored(bad):
+    rows = [
+        ("yahoo:Q:close_raw", "2026-01-05", 80.0, "2026-01-05T21:00:00Z", "", "f"),
+        ("yahoo:Q:split", "2026-01-06", bad, "2026-01-06T14:30:00Z", "", "f"),
+    ]
+    s = pit.PitSource(Source("close", "Q"), rows)
+    assert list(s.observations_at("2026-01-07T00:00:00Z").values) == [80.0]
+    assert s.split_factor_between("2026-01-01", "2026-01-31") == 1.0
+    b, _ = s.backadjusted()
+    assert list(b.values) == [80.0] and s.scale_at("2026-01-01T00:00:00Z") == 1.0
+
+
+@pytest.mark.parametrize("fn", ["close", "open"])
+def test_backadjusted_matches_observations_at(fn):
+    import random
+
+    rng = random.Random(7)
+    days = [f"2026-02-{d:02d}" for d in range(2, 28)]
+    rows = []
+    for d in days:
+        v = rng.uniform(10, 100)
+        rows.append(
+            (f"yahoo:Q:{fn}_raw", d, v, f"{d}T{'21:00' if fn == 'close' else '14:30'}:00Z", "", "f")
+        )
+    rows.append(("yahoo:Q:split", "2026-02-10", 4.0, "2026-02-10T14:30:00Z", "", "f"))
+    rows.append(("yahoo:Q:split", "2026-02-20", 2.5, "2026-02-20T14:30:00Z", "", "f"))
+    s = pit.PitSource(Source(fn, "Q"), rows)
+    b, a = s.backadjusted()
+    for _ in range(300):
+        day = rng.randrange(1, 29)
+        inst = f"2026-02-{day:02d}T{rng.randrange(24):02d}:{rng.randrange(60):02d}:00Z"
+        if rng.random() < 0.3:
+            inst = f"2026-02-{rng.choice([10, 20]):02d}T14:{rng.choice([29, 30, 31])}:00Z"
+        got = s.observations_at(inst)
+        exp = b[a <= inst] * s.scale_at(inst)
+        assert list(got.index) == list(exp.index)
+        assert got.to_numpy() == pytest.approx(exp.to_numpy(), rel=1e-12)
+
+
+def test_backadjusted_rejects_revised_and_scale_nonprice(con):
+    s = pit.PitSource(Source("series", "macro:M"), rows_for(con, ["macro:M"]))
+    with pytest.raises(ValueError):
+        s.backadjusted()
+    assert s.scale_at("2026-02-01T00:00:00Z") == 1.0

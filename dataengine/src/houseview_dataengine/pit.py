@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -56,8 +56,11 @@ def _exists(con: sqlite3.Connection, series_id: str) -> bool:
     )
 
 
-def asset_kind(sym: str, con: sqlite3.Connection) -> str:
-    """'crypto' when coinbase:<SYM>-USD:close exists, 'equity' for yahoo:<SYM>:close_raw."""
+def asset_kind(sym: str, con: sqlite3.Connection) -> Literal["equity", "crypto"]:
+    """'crypto' when coinbase:<SYM>-USD:close exists, else 'equity' for yahoo:<SYM>:close_raw.
+
+    Crypto is preferred when both exist. Raises UnknownSource when neither does.
+    """
     if _exists(con, f"coinbase:{sym}-USD:close"):
         return "crypto"
     if _exists(con, f"yahoo:{sym}:close_raw"):
@@ -83,7 +86,10 @@ def _as_date(d: str | date) -> date:
 
 
 def trading_days(kind: str, sym: str, start: str, end: str, rows: Iterable[Row]) -> list[date]:
-    """Dates in [start, end] on which the asset has a close observation (any vintage)."""
+    """Dates in [start, end] on which the asset has a close observation (any vintage).
+
+    A counted date's close value may be NULL; callers (Task 5) carry the last visible value forward.
+    """
     close_id = source_ids("close", sym, kind)[0]
     out = {r[1] for r in rows if r[0] == close_id and start <= r[1] <= end}
     return [date.fromisoformat(d) for d in sorted(out)]
@@ -128,9 +134,23 @@ class PitSource:
             seen.add(key)
         self.revised: bool = revised
 
+    def _all_splits(self) -> list[tuple[str, float]]:
+        return self._splits_from(view_at(self._split_rows, "9999-12-31T23:59:59Z"))
+
+    @staticmethod
+    def _splits_from(view: dict[str, list[tuple[str, float | None]]]) -> list[tuple[str, float]]:
+        # Splits whose ratio is missing, non-finite or <= 0 are ignored (no inf/NaN may leak out).
+        return [
+            (ex, float(v))
+            for pts in view.values()
+            for ex, v in pts
+            if v is not None and np.isfinite(v) and v > 0
+        ]
+
     def _splits_at(self, instant: str) -> list[tuple[str, float]]:
+        """Splits known at instant: available_at <= instant and ex-date <= date(instant)."""
         view = view_at(self._split_rows, instant)
-        return [(ex, float(v)) for pts in view.values() for ex, v in pts if v is not None]
+        return [(ex, r) for ex, r in self._splits_from(view) if ex <= instant[:10]]
 
     def split_factor_between(self, t: str, d: str) -> float:
         return split_factor_between(self._splits_at("9999-12-31T23:59:59Z"), t, d)
@@ -145,3 +165,36 @@ class PitSource:
             for ex, ratio in self._splits_at(instant):
                 values[dates < ex] /= ratio
         return pd.Series(values, index=pd.Index(list(dates), dtype=object), dtype="float64")
+
+    def backadjusted(self) -> tuple[pd.Series, pd.Series]:
+        """(B, A) for non-revised sources: B_t = raw_t / prod(ratios of all splits with ex > t),
+        A_t = available_at of obs_date t. Then observations_at(i) == B[A <= i] * scale_at(i).
+        Split vintages must be single-valued per ex-date (split revisions are unsupported here).
+        """
+        if self.revised:
+            raise ValueError("backadjusted() requires a non-revised source")
+        pts = sorted((r[1], r[3], r[2]) for r in self._rows)
+        dates = np.array([p[0] for p in pts], dtype=object)
+        values = np.array([np.nan if p[2] is None else p[2] for p in pts], dtype="float64")
+        if self.source.fn in ("close", "open") and len(pts):
+            if len({r[1] for r in self._split_rows}) != len(self._split_rows):
+                raise ValueError("revised split rows are not supported by backadjusted()")
+            for ex, ratio in self._all_splits():
+                values[dates < ex] /= ratio
+        idx = pd.Index(list(dates), dtype=object)
+        return (
+            pd.Series(values, index=idx, dtype="float64"),
+            pd.Series([p[1] for p in pts], index=idx, dtype=object),
+        )
+
+    def scale_at(self, instant: str) -> float:
+        """Product of ratios of splits not yet known at instant (ex-date > date(instant), or not
+        yet available), so the as-known adjusted price is B_t * scale_at(instant). 1.0 for non-price."""
+        if self.source.fn not in ("close", "open"):
+            return 1.0
+        known = set(self._splits_at(instant))
+        g = 1.0
+        for sp in self._all_splits():
+            if sp not in known:
+                g *= sp[1]
+        return g
