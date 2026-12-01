@@ -1,0 +1,19 @@
+# Codex 成本估算用的价格表（美元 / 百万 token）。codex 不报告花费，评测按 token 数乘这里的价格估算。
+# 来源：OpenAI API 官方价格页 https://developers.openai.com/api/docs/pricing ，查询日期 2026-12-01。
+# 取 Standard 档、短上下文（输入 ≤ 272K token）的价格；超过 272K 的长上下文加价没有建模。
+#
+# default_model：codex-cli 0.172.0 在 ChatGPT 账号下不指定 -m 时用的模型。
+# 依据（2026-12-01 本机核对）：`codex debug prompt-input` 不带 -m 与带 -c model="gpt-6-luna" 的输出
+# 除 id 和时间戳外完全相同；`codex debug models` 里可见（visibility=list）的模型中它优先级最高。
+default_model: gpt-6-luna
+codex:
+  gpt-6-luna:
+    { input_per_mtok: 0.10, cached_input_per_mtok: 0.01, output_per_mtok: 0.50 }
+  gpt-5.6-terra:
+    {
+      input_per_mtok: 2.00,
+      cached_input_per_mtok: 0.20,
+      output_per_mtok: 12.00,
+    }
+  gpt-5.6-luna:
+    { input_per_mtok: 0.20, cached_input_per_mtok: 0.02, output_per_mtok: 1.20 }

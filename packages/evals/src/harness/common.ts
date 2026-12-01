@@ -1,0 +1,106 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname } from "node:path";
+import { type Captured, spawnCapture, tailLines } from "../spawn.js";
+import type { HarnessName, Transcript } from "./types.js";
+
+export type Parsed = Omit<Transcript, "harness">;
+
+export function emptyParsed(): Parsed {
+	return {
+		status: "error",
+		answer: "",
+		toolCalls: [],
+		shellCalls: 0,
+		costUsd: null,
+		costEstimated: true,
+		tokens: { input: 0, output: 0, cachedInput: 0 },
+		model: null,
+	};
+}
+
+/** One JSON object per line; blank and non-JSON lines are skipped. */
+export function* jsonLines(text: string): Generator<Record<string, unknown>> {
+	for (const line of text.split("\n")) {
+		const s = line.trim();
+		if (!s.startsWith("{")) continue;
+		try {
+			const v: unknown = JSON.parse(s);
+			if (v && typeof v === "object" && !Array.isArray(v)) {
+				yield v as Record<string, unknown>;
+			}
+		} catch {
+			// not JSON: ignore
+		}
+	}
+}
+
+export function rec(v: unknown): Record<string, unknown> {
+	return v && typeof v === "object" && !Array.isArray(v)
+		? (v as Record<string, unknown>)
+		: {};
+}
+
+export function num(v: unknown): number {
+	return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
+/** Writes the raw stdout to `rawOut`, creating its directory. */
+export function saveRaw(rawOut: string, stdout: string): void {
+	mkdirSync(dirname(rawOut), { recursive: true });
+	writeFileSync(rawOut, stdout);
+}
+
+/**
+ * Rules shared by both harnesses: timeout and abort win; a non-zero exit
+ * without a parsed result is an error carrying the last 20 stderr lines.
+ */
+export function finish(
+	harness: HarnessName,
+	cap: Captured,
+	parsed: Parsed,
+	hasResult: boolean,
+): Transcript {
+	const t: Transcript = { harness, ...parsed };
+	if (cap.aborted) {
+		t.status = "aborted";
+		t.error = "aborted";
+	} else if (cap.timedOut) {
+		t.status = "timeout";
+		t.error = "timed out";
+	} else if (cap.code !== 0 && !hasResult) {
+		t.status = "error";
+		t.error = tailLines(cap.stderr) || `exited with code ${cap.code}`;
+	}
+	return t;
+}
+
+export function spawnFailure(harness: HarnessName, e: unknown): Transcript {
+	return {
+		harness,
+		...emptyParsed(),
+		status: "error",
+		error: `failed to start ${harness}: ${(e as Error).message}`,
+	};
+}
+
+/** `<bin> --version`; throws with a readable reason when it does not work. */
+export async function binVersion(bin: string): Promise<string> {
+	let cap: Captured;
+	try {
+		cap = await spawnCapture(bin, ["--version"], {
+			cwd: tmpdir(),
+			env: process.env,
+			timeoutMs: 30_000,
+		});
+	} catch (e) {
+		throw new Error(`cannot run "${bin}": ${(e as Error).message}`);
+	}
+	const v = cap.stdout.trim();
+	if (cap.code !== 0 || !v) {
+		throw new Error(
+			`"${bin} --version" failed (exit ${cap.code}${cap.timedOut ? ", timed out" : ""}): ${tailLines(cap.stderr, 5)}`,
+		);
+	}
+	return v;
+}

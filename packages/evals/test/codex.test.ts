@@ -1,0 +1,200 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+	codexArgs,
+	type HarnessRun,
+	loadPrices,
+	parseCodexEvents,
+	repoRoot,
+} from "../src/index.js";
+
+const FIX = join(import.meta.dirname, "fixtures");
+const events = readFileSync(join(FIX, "codex-events.jsonl"), "utf8");
+const PRICES = join(repoRoot(), "evals", "prices.yaml");
+
+const run: HarnessRun = {
+	prompt: "CPI 最近怎么样？",
+	workdir: "/tmp/w",
+	caseHome: "/tmp/h",
+	model: "gpt-6-luna",
+	budgetUsd: 0.5,
+	maxTurns: 7,
+	timeoutMs: 60_000,
+	shim: { command: "/x/tsx", args: ["/x/main.ts", "--flag"] },
+	rawOut: "/tmp/raw.jsonl",
+};
+
+describe("codexArgs", () => {
+	it("matches the verified flag list item by item", () => {
+		expect(codexArgs(run)).toEqual([
+			"exec",
+			"--json",
+			"--ephemeral",
+			"--skip-git-repo-check",
+			"--ignore-user-config",
+			"--sandbox",
+			"read-only",
+			"-C",
+			"/tmp/w",
+			"-c",
+			'mcp_servers.houseview.command="/x/tsx"',
+			"-c",
+			'mcp_servers.houseview.args=["/x/main.ts","--flag"]',
+			"-c",
+			'mcp_servers.houseview.env={HOUSEVIEW_HOME="/tmp/h"}',
+			"-c",
+			"mcp_servers.houseview.tool_timeout_sec=360",
+			"-c",
+			'mcp_servers.houseview.default_tools_approval_mode="approve"',
+			"-c",
+			'approval_policy="never"',
+			"-m",
+			"gpt-6-luna",
+			"--",
+			"CPI 最近怎么样？",
+		]);
+	});
+
+	it("omits -m when no model is given and escapes TOML strings", () => {
+		const a = codexArgs({
+			...run,
+			model: undefined,
+			caseHome: '/tmp/a "b"\\c',
+		});
+		expect(a).not.toContain("-m");
+		expect(a).toContain(
+			'mcp_servers.houseview.env={HOUSEVIEW_HOME="/tmp/a \\"b\\"\\\\c"}',
+		);
+	});
+});
+
+describe("loadPrices", () => {
+	it("reads the committed price table", () => {
+		const p = loadPrices(PRICES);
+		expect(p.default_model).toBeTruthy();
+		expect(p.codex[p.default_model]).toBeDefined();
+	});
+});
+
+describe("parseCodexEvents", () => {
+	const { codex: prices } = loadPrices(PRICES);
+
+	it("parses the recorded events", () => {
+		const t = parseCodexEvents(events, prices, "gpt-6-luna");
+		expect(t.status).toBe("ok");
+		expect(t.toolCalls).toEqual([
+			{
+				name: "series_search",
+				args: { q: "CPI" },
+				result: "[]",
+				isError: false,
+			},
+		]);
+		expect(t.shellCalls).toBe(0);
+		expect(t.answer).toBe(
+			"Houseview 的 `series_search` 搜索 CPI 后没有返回匹配的数据序列。",
+		);
+		expect(t.tokens).toEqual({
+			input: 54854,
+			output: 123,
+			cachedInput: 39680,
+		});
+		const p = prices["gpt-6-luna"];
+		if (!p) throw new Error("gpt-6-luna missing from prices.yaml");
+		const byHand =
+			((54854 - 39680) * p.input_per_mtok +
+				39680 * p.cached_input_per_mtok +
+				123 * p.output_per_mtok) /
+			1e6;
+		expect(t.costUsd).toBeCloseTo(byHand, 12);
+		expect(t.costEstimated).toBe(true);
+		expect(t.model).toBe("gpt-6-luna");
+	});
+
+	it("unknown model -> costUsd null", () => {
+		const t = parseCodexEvents(events, prices, "gpt-unknown");
+		expect(t.costUsd).toBeNull();
+		expect(t.model).toBe("gpt-unknown");
+		expect(t.status).toBe("ok");
+	});
+
+	it("sums usage over every turn.completed", () => {
+		const two = `${events.trim()}\n{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}\n`;
+		const t = parseCodexEvents(two, prices, "gpt-6-luna");
+		expect(t.tokens).toEqual({
+			input: 54864,
+			output: 126,
+			cachedInput: 39684,
+		});
+	});
+
+	it("shell event -> shellCalls === 1", () => {
+		// Synthetic: codex's command_execution item was not captured by the probe.
+		const lines = events.trim().split("\n");
+		const started = JSON.stringify({
+			type: "item.started",
+			item: {
+				id: "item_9",
+				type: "command_execution",
+				command: "ls",
+				aggregated_output: "",
+				exit_code: null,
+				status: "in_progress",
+			},
+		});
+		const done = JSON.stringify({
+			type: "item.completed",
+			item: {
+				id: "item_9",
+				type: "command_execution",
+				command: "ls",
+				aggregated_output: "a\n",
+				exit_code: 0,
+				status: "completed",
+			},
+		});
+		lines.splice(5, 0, started, done);
+		const t = parseCodexEvents(lines.join("\n"), prices, "gpt-6-luna");
+		expect(t.shellCalls).toBe(1);
+		expect(t.toolCalls).toHaveLength(1);
+	});
+
+	it("failed mcp call -> isError with the error message", () => {
+		const failed = events.replace(
+			/\{"id":"item_1","type":"mcp_tool_call"([^\n]*)"status":"completed"\}/,
+			'{"id":"item_1","type":"mcp_tool_call","server":"houseview","tool":"series_search","arguments":{"q":"CPI"},"result":null,"error":{"message":"MCP tool call requires approval"},"status":"failed"}',
+		);
+		const t = parseCodexEvents(failed, prices, "gpt-6-luna");
+		expect(t.toolCalls).toEqual([
+			{
+				name: "series_search",
+				args: { q: "CPI" },
+				result: "MCP tool call requires approval",
+				isError: true,
+			},
+		]);
+	});
+
+	it("other mcp server -> env_leak", () => {
+		const leak = events.replace(
+			'"server":"houseview","tool":"series_search","arguments":{"q":"CPI"},"result":{',
+			'"server":"github","tool":"search","arguments":{"q":"CPI"},"result":{',
+		);
+		const t = parseCodexEvents(leak, prices, "gpt-6-luna");
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/github/);
+	});
+
+	it("no turn.completed -> error; turn.failed message surfaces", () => {
+		const cut = events
+			.split("\n")
+			.filter((l) => !l.includes("turn.completed"))
+			.join("\n");
+		expect(parseCodexEvents(cut, prices, "gpt-6-luna").status).toBe("error");
+		const failed = `${cut}\n{"type":"turn.failed","error":{"message":"usage limit reached"}}\n`;
+		const t = parseCodexEvents(failed, prices, "gpt-6-luna");
+		expect(t.status).toBe("error");
+		expect(t.error).toMatch(/usage limit reached/);
+	});
+});
