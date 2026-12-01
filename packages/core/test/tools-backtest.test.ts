@@ -11,42 +11,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Num } from "@houseview/protocol";
-import Database from "better-sqlite3";
 import { DateTime } from "luxon";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { DataEngine } from "../src/dataengine/supervisor.js";
 import { ensureLayout } from "../src/paths.js";
-import { findSql } from "../src/store/series.js";
 import { escapeToken, getPointer, monthEnds } from "../src/tools/backtest.js";
 import type { ToolContext } from "../src/tools/context.js";
 import { RefNotFound, resolveRef } from "../src/tools/refs.js";
 import { callTool, listTools, ToolError } from "../src/tools/registry.js";
+import { GOLDEN_RULE, makeFixture } from "./support/golden-series.js";
 
 const hasUv = spawnSync("uv", ["--version"]).status === 0;
 
-// ---- the Task 6 golden case (dataengine/tests/test_backtest.py), re-created here ----
-const DAYS = [
-	"2026-01-05",
-	"2026-01-06",
-	"2026-01-07",
-	"2026-01-08",
-	"2026-01-09",
-	"2026-01-12",
-	"2026-01-13",
-	"2026-01-14",
-	"2026-01-15",
-	"2026-01-16",
-];
-const OPENS = [100, 100, 102, 105, 104, 107, 110, 108, 106, 109];
-const CLOSES = [100, 101, 104, 103, 106, 108, 109, 107, 105, 112];
-const SIG = [0, 1, 1, 1, 1, 0, 0, 1, 1, 1];
 const AS_OF = "2026-01-20T00:00:00Z";
-const RULE = {
-	asset: "TST",
-	signal: 'series("test:sig") > 0.5',
-	costs: { fee_bps: 10, slippage_bps: 10 },
-	period: { start: "2026-01-05", end: "2026-01-16" },
-};
+const RULE = GOLDEN_RULE;
 const SAMPLE_1 = "样本太少：只有 1 笔交易，结论不可靠";
 
 // Hand arithmetic, copied from test_backtest.py (fee 0.001, slippage 0.001).
@@ -73,51 +51,6 @@ function close(actual: unknown, expected: number, tol = 1e-9): void {
 	expect(Math.abs(a - expected)).toBeLessThanOrEqual(
 		tol * Math.max(1, Math.abs(expected)),
 	);
-}
-
-function makeFixture(home: string): void {
-	ensureLayout(home);
-	const db = new Database(join(home, "series", "series.sqlite"));
-	db.exec(readFileSync(findSql("schema_series.sql"), "utf8"));
-	const obs = db.prepare("INSERT INTO observations VALUES (?,?,?,?,?,?)");
-	const fetched = "2026-01-31T00:00:00Z";
-	DAYS.forEach((d, i) => {
-		obs.run("yahoo:TST:open_raw", d, `${d}T14:30:00Z`, OPENS[i], "", fetched);
-		obs.run("yahoo:TST:close_raw", d, `${d}T21:00:00Z`, CLOSES[i], "", fetched);
-		obs.run("test:sig", d, `${d}T20:00:00Z`, SIG[i], "", fetched);
-	});
-	obs.run(
-		"yahoo:TST:close_raw",
-		"2026-01-02",
-		"2026-01-02T21:00:00Z",
-		99,
-		"",
-		fetched,
-	);
-	obs.run("test:sig", "2026-01-02", "2026-01-02T20:00:00Z", 0, "", fetched);
-	const ser = db.prepare("INSERT INTO series VALUES (?,?,?,?,?,?,?,?)");
-	ser.run(
-		"yahoo:TST:open_raw",
-		"TST open",
-		"yahoo",
-		"USD",
-		"daily",
-		null,
-		"h-yahoo",
-		"",
-	);
-	ser.run(
-		"yahoo:TST:close_raw",
-		"TST close",
-		"yahoo",
-		"USD",
-		"daily",
-		null,
-		"h-yahoo",
-		"",
-	);
-	ser.run("test:sig", "signal", "user", "x", "daily", "P0D", "h-sig", "");
-	db.close();
 }
 
 function mkCtx(home: string, engine: DataEngine, asOf = AS_OF): ToolContext {

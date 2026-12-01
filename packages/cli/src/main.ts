@@ -50,6 +50,7 @@ import {
 } from "@houseview/protocol";
 import { Command, CommanderError, Option } from "commander";
 import { DateTime } from "luxon";
+import { parse as parseYaml } from "yaml";
 
 type Env = Record<string, string | undefined>;
 type Out = (text: string) => void;
@@ -503,6 +504,85 @@ export async function run(
 				fail(e);
 			}
 		});
+
+	/** Reads a rule file: YAML whose top level is the rule object itself. */
+	const readRule = (file: string): Record<string, unknown> => {
+		let doc: unknown;
+		try {
+			doc = parseYaml(readFileSync(file, "utf8"));
+		} catch (e) {
+			throw new Error(
+				`cannot read rule ${file}: ${e instanceof Error ? e.message : String(e)}`,
+			);
+		}
+		if (doc === null || typeof doc !== "object" || Array.isArray(doc)) {
+			throw new Error(`rule ${file} must be a YAML mapping (the rule itself)`);
+		}
+		return doc as Record<string, unknown>;
+	};
+	const callBacktest = async (
+		name: string,
+		args: Record<string, unknown>,
+		token: string | undefined,
+	): Promise<void> => {
+		try {
+			const r = (await rpc(home, "tools.call", {
+				name,
+				arguments: args,
+				...(token === undefined ? {} : { token }),
+			})) as { result: unknown };
+			out(json(r.result));
+		} catch (e) {
+			if (e instanceof DaemonNotRunning) {
+				process.stderr.write(`${e.message}\n`);
+				process.exit(1);
+			}
+			fail(e);
+		}
+	};
+	const backtest = program
+		.command("backtest")
+		.description("backtest a rule through the running daemon");
+	backtest
+		.command("run")
+		.description(
+			"run a backtest; the file is the rule itself (not wrapped in a `rule:` key)",
+		)
+		.requiredOption("--rule <file>", "rule YAML file")
+		.option("--token <t>", "scoped token")
+		.action(async (o: { rule: string; token?: string }) => {
+			await callBacktest("backtest_run", { rule: readRule(o.rule) }, o.token);
+		});
+	backtest
+		.command("sweep")
+		.description(
+			"sweep a parameter grid with a train/test split; the file is the rule itself",
+		)
+		.requiredOption("--rule <file>", "rule YAML file")
+		.requiredOption("--grid <json>", 'parameter grid, e.g. {"n":[20,50]}')
+		.requiredOption("--train-end <date>", "last training date (YYYY-MM-DD)")
+		.option("--token <t>", "scoped token")
+		.action(
+			async (o: {
+				rule: string;
+				grid: string;
+				trainEnd: string;
+				token?: string;
+			}) => {
+				const rule = readRule(o.rule);
+				let grid: unknown;
+				try {
+					grid = JSON.parse(o.grid);
+				} catch {
+					throw new Error("--grid is not valid JSON");
+				}
+				await callBacktest(
+					"backtest_sweep",
+					{ rule, grid, split: { train_end: isoDate(o.trainEnd) } },
+					o.token,
+				);
+			},
+		);
 
 	program
 		.command("token")

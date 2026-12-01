@@ -1,0 +1,105 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import {
+	GOLDEN_RULE,
+	GOLDEN_TOTAL_RETURN,
+	makeFixture,
+} from "../../core/test/support/golden-series.js";
+
+const hasUv = spawnSync("uv", ["--version"]).status === 0;
+const main = join(
+	dirname(fileURLToPath(import.meta.url)),
+	"..",
+	"src",
+	"main.ts",
+);
+let home: string;
+
+function hv(...args: string[]) {
+	const r = spawnSync(
+		process.execPath,
+		[...process.execArgv, "--import", "tsx", main, ...args],
+		{
+			env: { ...process.env, HOUSEVIEW_HOME: home },
+			encoding: "utf8",
+			timeout: 90_000,
+		},
+	);
+	return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+// YAML for the golden rule, with a threshold parameter for the sweep.
+const yamlOf = (signal: string, params = "") =>
+	`asset: ${GOLDEN_RULE.asset}
+signal: '${signal}'
+costs: {fee_bps: 10, slippage_bps: 10}
+period: {start: 2026-01-05, end: 2026-01-16}
+${params}`;
+
+describe.skipIf(!hasUv)("backtest CLI on a real daemon", () => {
+	beforeAll(() => {
+		home = mkdtempSync(join(tmpdir(), "hv-btcli-"));
+		makeFixture(home);
+		writeFileSync(join(home, "golden.yaml"), yamlOf(GOLDEN_RULE.signal));
+		writeFileSync(
+			join(home, "sweep.yaml"),
+			yamlOf('series("test:sig") > {t}', "params: {t: 0.5}"),
+		);
+		writeFileSync(join(home, "list.yaml"), "- a\n- b\n");
+		writeFileSync(join(home, "bad.yaml"), "a: [unclosed\n");
+	});
+
+	afterAll(() => {
+		try {
+			const pid = Number(
+				readFileSync(join(home, "run", "houseviewd.lock"), "utf8"),
+			);
+			if (pid > 0) process.kill(pid, "SIGKILL");
+		} catch {
+			/* already stopped */
+		}
+		rmSync(home, { recursive: true, force: true });
+	});
+
+	test("run and sweep through the daemon", { timeout: 240_000 }, () => {
+		const noDaemon = hv("backtest", "run", "--rule", join(home, "golden.yaml"));
+		expect(noDaemon.code).toBe(1);
+		expect(noDaemon.err).not.toBe("");
+
+		const start = hv("daemon", "start");
+		expect(start.code, start.err).toBe(0);
+		try {
+			const run = hv("backtest", "run", "--rule", join(home, "golden.yaml"));
+			expect(run.code, run.err).toBe(0);
+			const r = JSON.parse(run.out);
+			expect(r.metrics.total_return.value).toBe(GOLDEN_TOTAL_RETURN);
+			expect(r.runId).toMatch(/^[0-9a-f]{16}$/);
+
+			const sweep = hv(
+				"backtest",
+				"sweep",
+				"--rule",
+				join(home, "sweep.yaml"),
+				"--grid",
+				'{"t":[0.5,1.5]}',
+				"--train-end",
+				"2026-01-09",
+			);
+			expect(sweep.code, sweep.err).toBe(0);
+			expect(JSON.parse(sweep.out).rows).toHaveLength(2);
+
+			for (const f of ["list.yaml", "bad.yaml"]) {
+				const bad = hv("backtest", "run", "--rule", join(home, f));
+				expect(bad.code).toBe(1);
+				expect(bad.err).toMatch(/^error: /);
+				expect(bad.err).not.toMatch(/\n\s+at /);
+			}
+		} finally {
+			hv("daemon", "stop");
+		}
+	});
+});
