@@ -122,7 +122,7 @@ export class YahooDaily implements Connector {
 			if (e.success && (e.data.chart.error || !e.data.chart.result)) {
 				const err = e.data.chart.error;
 				throw new Error(
-					`Yahoo error for ${sym}: ${err?.code ?? "unknown"} ${err?.description ?? "no result"}`,
+					`Yahoo error for ${sym}: ${err ? `${err.code ?? "unknown"} ${err.description ?? ""}`.trim() : "no result"}`,
 				);
 			}
 			const parsed = zChart.parse(body);

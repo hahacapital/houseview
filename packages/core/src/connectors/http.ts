@@ -27,25 +27,22 @@ export async function getJson(
 	opts: { redact?: string[]; timeoutMs?: number } = {},
 ): Promise<unknown> {
 	const safe = redactUrl(url, opts.redact);
-	let res: Response;
 	try {
-		res = await fetch(url, {
+		const res = await fetch(url, {
 			signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
 			headers: {
 				"user-agent": "Mozilla/5.0 houseview",
 				accept: "application/json",
 			},
 		});
+		if (!res.ok) throw new HttpError(res.status, safe);
+		return await res.json();
 	} catch (e) {
-		if (
-			e instanceof Error &&
-			(e.name === "TimeoutError" || e.name === "AbortError")
-		)
+		if (e instanceof HttpError) throw e;
+		const name = e instanceof Error ? e.name : "Error";
+		if (name === "TimeoutError" || name === "AbortError")
 			throw new Error(`request timed out for ${safe}`);
-		throw new Error(
-			`request failed for ${safe}: ${e instanceof Error ? e.message : String(e)}`,
-		);
+		// never echo e.message: it can embed the raw (unredacted) URL
+		throw new Error(`request failed for ${safe} (${name})`);
 	}
-	if (!res.ok) throw new HttpError(res.status, safe);
-	return res.json();
 }

@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { DateTime } from "luxon";
-import { delay, HttpResponse, http } from "msw";
+import { delay, HttpResponse, http, passthrough } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { runConnector } from "../src/connectors/base.js";
@@ -128,6 +130,40 @@ describe("YahooDaily", () => {
 });
 
 describe("getJson", () => {
+	test("body read timeout maps to the clear error", async () => {
+		// real local server: the headers arrive, the body stalls
+		const srv = createServer((_req, res) => {
+			res.writeHead(200, { "content-type": "application/json" });
+			res.write("{");
+		});
+		await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+		const { port } = srv.address() as AddressInfo;
+		server.use(http.get(/127\.0\.0\.1/, () => passthrough()));
+		try {
+			const err = await getJson(
+				`http://127.0.0.1:${port}/x?api_key=SECRET123`,
+				{
+					redact: ["api_key"],
+					timeoutMs: 100,
+				},
+			).catch((e: unknown) => e);
+			expect((err as Error).message).toBe(
+				`request timed out for http://127.0.0.1:${port}/x?api_key=***`,
+			);
+		} finally {
+			srv.closeAllConnections();
+			srv.close();
+		}
+	});
+
+	test("malformed url does not leak secrets", async () => {
+		const err = await getJson("not a url?api_key=SECRET123", {
+			redact: ["api_key"],
+		}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(Error);
+		expect((err as Error).message).not.toContain("SECRET123");
+	});
+
 	test("timeout throws with redacted url", async () => {
 		server.use(
 			http.get("https://example.test/slow", async () => {
