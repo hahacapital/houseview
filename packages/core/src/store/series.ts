@@ -24,16 +24,15 @@ export interface SeriesStore {
 	): Record<string, Point[]>;
 }
 
-const AS_OF_REL = join("dataengine", "sql", "as_of.sql");
-
-/** Walk up from this module until the repo root (the dir holding as_of.sql). */
-function findAsOfSql(): string {
+/** Walk up from this module until the repo root, then return dataengine/sql/<name>. */
+export function findSql(name: string): string {
+	const rel = join("dataengine", "sql", name);
 	let dir = dirname(fileURLToPath(import.meta.url));
 	for (;;) {
-		const candidate = join(dir, AS_OF_REL);
+		const candidate = join(dir, rel);
 		if (existsSync(candidate)) return candidate;
 		const parent = dirname(dir);
-		if (parent === dir) throw new Error(`cannot locate ${AS_OF_REL}`);
+		if (parent === dir) throw new Error(`cannot locate ${rel}`);
 		dir = parent;
 	}
 }
@@ -101,7 +100,7 @@ export class SqliteSeriesStore implements SeriesStore {
 
 	constructor(path: string, opts?: { readonly?: boolean }) {
 		const readonly = opts?.readonly ?? false;
-		this.asOfSql = readFileSync(findAsOfSql(), "utf8");
+		this.asOfSql = readFileSync(findSql("as_of.sql"), "utf8");
 		this.db = new Database(path, { readonly });
 		if (!readonly) {
 			this.db.pragma("journal_mode = WAL");

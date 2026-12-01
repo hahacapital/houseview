@@ -1,0 +1,218 @@
+[
+	{
+		"name": "earnings date moved: before the change shows old date",
+		"rows": [
+			{
+				"id": "e1",
+				"source": "t",
+				"symbol": "AAPL",
+				"kind": "earnings",
+				"eventDate": "2024-05-02",
+				"timeOfDay": "pre",
+				"fiscalPeriod": "2024Q1",
+				"epsForecast": null,
+				"availableAt": "2024-04-01T00:00:00Z",
+				"fetchedAt": "2024-04-01T00:00:00Z"
+			},
+			{
+				"id": "e2",
+				"source": "t",
+				"symbol": "AAPL",
+				"kind": "earnings",
+				"eventDate": "2024-05-09",
+				"timeOfDay": "pre",
+				"fiscalPeriod": "2024Q1",
+				"epsForecast": null,
+				"availableAt": "2024-04-20T00:00:00Z",
+				"fetchedAt": "2024-04-20T00:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": ["AAPL"],
+			"start": "2024-05-01",
+			"end": "2024-05-31",
+			"asOf": "2024-04-10T00:00:00Z"
+		},
+		"expect": ["e1"]
+	},
+	{
+		"name": "earnings date moved: after the change shows new date only",
+		"rows": [
+			{
+				"id": "e1",
+				"source": "t",
+				"symbol": "AAPL",
+				"kind": "earnings",
+				"eventDate": "2024-05-02",
+				"timeOfDay": "pre",
+				"fiscalPeriod": "2024Q1",
+				"epsForecast": null,
+				"availableAt": "2024-04-01T00:00:00Z",
+				"fetchedAt": "2024-04-01T00:00:00Z"
+			},
+			{
+				"id": "e2",
+				"source": "t",
+				"symbol": "AAPL",
+				"kind": "earnings",
+				"eventDate": "2024-05-09",
+				"timeOfDay": "pre",
+				"fiscalPeriod": "2024Q1",
+				"epsForecast": null,
+				"availableAt": "2024-04-20T00:00:00Z",
+				"fetchedAt": "2024-04-20T00:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": ["AAPL"],
+			"start": "2024-05-01",
+			"end": "2024-05-31",
+			"asOf": "2024-04-20T00:00:00Z"
+		},
+		"expect": ["e2"]
+	},
+	{
+		"name": "moved date outside window yields nothing",
+		"rows": [
+			{
+				"id": "e1",
+				"source": "t",
+				"symbol": "AAPL",
+				"kind": "earnings",
+				"eventDate": "2024-05-02",
+				"timeOfDay": "pre",
+				"fiscalPeriod": "2024Q1",
+				"epsForecast": null,
+				"availableAt": "2024-04-01T00:00:00Z",
+				"fetchedAt": "2024-04-01T00:00:00Z"
+			},
+			{
+				"id": "e2",
+				"source": "t",
+				"symbol": "AAPL",
+				"kind": "earnings",
+				"eventDate": "2024-06-09",
+				"timeOfDay": "pre",
+				"fiscalPeriod": "2024Q1",
+				"epsForecast": null,
+				"availableAt": "2024-04-20T00:00:00Z",
+				"fetchedAt": "2024-04-20T00:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": ["AAPL"],
+			"start": "2024-05-01",
+			"end": "2024-05-31",
+			"asOf": "2024-05-01T00:00:00Z"
+		},
+		"expect": []
+	},
+	{
+		"name": "event first seen after as_of is invisible",
+		"rows": [
+			{
+				"id": "e1",
+				"source": "t",
+				"symbol": "MSFT",
+				"kind": "earnings",
+				"eventDate": "2024-05-02",
+				"timeOfDay": "pre",
+				"fiscalPeriod": "2024Q1",
+				"epsForecast": null,
+				"availableAt": "2024-04-25T00:00:00Z",
+				"fetchedAt": "2024-04-25T00:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": null,
+			"start": "2024-05-01",
+			"end": "2024-05-31",
+			"asOf": "2024-04-24T23:59:59Z"
+		},
+		"expect": []
+	},
+	{
+		"name": "null fiscal period groups by event date",
+		"rows": [
+			{
+				"id": "e1",
+				"source": "t",
+				"symbol": "MSFT",
+				"kind": "earnings",
+				"eventDate": "2024-05-02",
+				"timeOfDay": "pre",
+				"fiscalPeriod": null,
+				"epsForecast": null,
+				"availableAt": "2024-04-01T00:00:00Z",
+				"fetchedAt": "2024-04-01T00:00:00Z"
+			},
+			{
+				"id": "e2",
+				"source": "t",
+				"symbol": "MSFT",
+				"kind": "earnings",
+				"eventDate": "2024-05-09",
+				"timeOfDay": "pre",
+				"fiscalPeriod": null,
+				"epsForecast": null,
+				"availableAt": "2024-04-02T00:00:00Z",
+				"fetchedAt": "2024-04-02T00:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": ["MSFT"],
+			"start": "2024-05-01",
+			"end": "2024-05-31",
+			"asOf": "2024-04-30T00:00:00Z"
+		},
+		"expect": ["e1", "e2"]
+	},
+	{
+		"name": "different periods are independent and sorted by date",
+		"rows": [
+			{
+				"id": "e1",
+				"source": "t",
+				"symbol": "MSFT",
+				"kind": "earnings",
+				"eventDate": "2024-08-02",
+				"timeOfDay": "pre",
+				"fiscalPeriod": "2024Q2",
+				"epsForecast": null,
+				"availableAt": "2024-04-01T00:00:00Z",
+				"fetchedAt": "2024-04-01T00:00:00Z"
+			},
+			{
+				"id": "e2",
+				"source": "t",
+				"symbol": "MSFT",
+				"kind": "earnings",
+				"eventDate": "2024-05-09",
+				"timeOfDay": "pre",
+				"fiscalPeriod": "2024Q1",
+				"epsForecast": null,
+				"availableAt": "2024-04-02T00:00:00Z",
+				"fetchedAt": "2024-04-02T00:00:00Z"
+			},
+			{
+				"id": "e3",
+				"source": "t",
+				"symbol": "GOOG",
+				"kind": "earnings",
+				"eventDate": "2024-05-09",
+				"timeOfDay": "pre",
+				"fiscalPeriod": "2024Q1",
+				"epsForecast": null,
+				"availableAt": "2024-04-02T00:00:00Z",
+				"fetchedAt": "2024-04-02T00:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": ["MSFT"],
+			"start": "2024-05-01",
+			"end": "2024-12-31",
+			"asOf": "2024-04-30T00:00:00Z"
+		},
+		"expect": ["e2", "e1"]
+	}
+]
