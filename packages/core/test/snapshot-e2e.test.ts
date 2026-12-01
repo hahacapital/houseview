@@ -12,16 +12,13 @@ import { join } from "node:path";
 import { type Manifest, type UtcString, zManifest } from "@houseview/protocol";
 import Database from "better-sqlite3";
 import { beforeAll, expect, test } from "vitest";
-import {
-	loadScript,
-	scenarioPath,
-} from "../src/connectors/mock-snaptrade/script.js";
+import { scenarioPath } from "../src/connectors/mock-snaptrade/script.js";
 import { exportSnapshot } from "../src/snapshot.js";
 import { Ledger } from "../src/store/ledger.js";
 import { SqliteSeriesStore } from "../src/store/series.js";
 import { addDays, atEt, etDate, isoUtc, parseUtc } from "../src/time.js";
 
-const BASELINE = loadScript(scenarioPath("baseline"));
+const BASELINE_FILE = scenarioPath("baseline");
 const AS_OF: UtcString = "2026-08-01T12:00:00Z";
 const EQUITIES = ["VTI", "VXUS", "BND", "JNJ", "PG", "KO", "XOM", "JPM", "HD"];
 const CRYPTO = ["BTC", "ETH"];
@@ -109,7 +106,7 @@ beforeAll(async () => {
 	seriesHome = mkdtempSync(join(tmpdir(), "hv-e2e-src-"));
 	writeFixture(seriesHome);
 	out = join(mkdtempSync(join(tmpdir(), "hv-e2e-out-")), "snap");
-	manifest = await exportSnapshot(BASELINE, seriesHome, AS_OF, out);
+	manifest = await exportSnapshot(BASELINE_FILE, seriesHome, AS_OF, out);
 }, 120_000);
 
 test("snapshot has no future data", () => {
@@ -165,6 +162,9 @@ test("manifest hashes match files", () => {
 	expect(m.scenario).toBe("baseline");
 	expect(m.asOf).toBe(AS_OF);
 	expect(m.specCommit).toBe("d3236933aaa0");
+	expect(m.scenarioSha256).toBe(
+		createHash("sha256").update(readFileSync(BASELINE_FILE)).digest("hex"),
+	);
 	expect(m.seriesCount).toBe(EQUITIES.length + CRYPTO.length);
 	expect(Object.keys(m.files)).toContain("home/series/series.sqlite");
 	expect(Object.keys(m.files)).toContain("home/ledger/transactions.jsonl");
@@ -180,12 +180,12 @@ test("manifest hashes match files", () => {
 
 test("refuses to write into a non-empty output directory", async () => {
 	await expect(
-		exportSnapshot(BASELINE, seriesHome, AS_OF, out),
+		exportSnapshot(BASELINE_FILE, seriesHome, AS_OF, out),
 	).rejects.toThrow(/non-empty/);
 	const empty = mkdtempSync(join(tmpdir(), "hv-e2e-empty-"));
 	writeFileSync(join(empty, "x"), "1");
 	await expect(
-		exportSnapshot(BASELINE, seriesHome, AS_OF, empty),
+		exportSnapshot(BASELINE_FILE, seriesHome, AS_OF, empty),
 	).rejects.toThrow(/non-empty/);
 	expect(existsSync(join(empty, "home"))).toBe(false);
 });
@@ -213,7 +213,7 @@ test("a later revision never leaks into earlier days", async () => {
 		availableAt: REVISED_AT,
 	});
 	const out2 = join(mkdtempSync(join(tmpdir(), "hv-e2e-out2-")), "snap");
-	await exportSnapshot(BASELINE, home2, AS_OF, out2);
+	await exportSnapshot(BASELINE_FILE, home2, AS_OF, out2);
 
 	const dates = (h: string) => new Ledger(h).snapshotDates();
 	const before = (h: string) => dates(h).filter((d) => d < "2026-06-09");
@@ -241,4 +241,76 @@ test("only the scripted position fault produces unit mismatches", () => {
 				.map((i) => `${r.target}:${i.symbol}:${i.delta?.toString()}`),
 		);
 	expect(mismatches).toEqual(["2026-03-10:KO:-5", "2026-03-21:KO:5"]);
+});
+
+const SHORT: UtcString = "2025-12-10T12:00:00Z";
+const srcHash = (home: string) =>
+	readdirSync(join(home, "series"))
+		.sort()
+		.map(
+			(f) =>
+				`${f}:${createHash("sha256")
+					.update(readFileSync(join(home, "series", f)))
+					.digest("hex")}`,
+		);
+
+test("the source store is only read", async () => {
+	const before = srcHash(seriesHome);
+	const o = join(mkdtempSync(join(tmpdir(), "hv-e2e-ro-")), "snap");
+	await exportSnapshot(BASELINE_FILE, seriesHome, SHORT, o);
+	expect(srcHash(seriesHome)).toEqual(before);
+});
+
+test("bad inputs fail before anything is written", async () => {
+	const parent = mkdtempSync(join(tmpdir(), "hv-e2e-bad-"));
+	const o = join(parent, "snap");
+	const noStore = mkdtempSync(join(tmpdir(), "hv-e2e-nostore-"));
+	await expect(
+		exportSnapshot(BASELINE_FILE, noStore, SHORT, o),
+	).rejects.toThrow(/no series store at .*series\.sqlite/);
+	await expect(
+		exportSnapshot(BASELINE_FILE, seriesHome, "2025-12-10", o),
+	).rejects.toThrow(/invalid UTC/);
+	await expect(
+		exportSnapshot(join(parent, "nope.yaml"), seriesHome, SHORT, o),
+	).rejects.toThrow(/nope\.yaml/);
+	expect(existsSync(o)).toBe(false);
+	expect(existsSync(join(noStore, "series"))).toBe(false);
+});
+
+test("a store that is not a database is rejected before anything is written", async () => {
+	const bad = mkdtempSync(join(tmpdir(), "hv-e2e-corrupt-"));
+	mkdirSync(join(bad, "series"));
+	writeFileSync(join(bad, "series", "series.sqlite"), "not a database at all");
+	const o = join(mkdtempSync(join(tmpdir(), "hv-e2e-part-")), "snap");
+	await expect(exportSnapshot(BASELINE_FILE, bad, SHORT, o)).rejects.toThrow(
+		/series\.sqlite/,
+	);
+	expect(existsSync(o)).toBe(false);
+});
+
+test("a failure part-way removes the partial output", async () => {
+	// valid tables, but duplicate series ids violate the snapshot's primary key mid-copy
+	const bad = mkdtempSync(join(tmpdir(), "hv-e2e-dup-"));
+	mkdirSync(join(bad, "series"));
+	const db = new Database(join(bad, "series", "series.sqlite"));
+	db.exec(`
+		CREATE TABLE series (id TEXT, name TEXT, source TEXT, unit TEXT, freq TEXT,
+		  release_lag TEXT, connector_hash TEXT, license TEXT);
+		CREATE TABLE observations (series_id TEXT, obs_date TEXT, available_at TEXT,
+		  value REAL, vintage TEXT, fetched_at TEXT);
+		INSERT INTO series VALUES ('x','x','t','u','D',NULL,'',''), ('x','x','t','u','D',NULL,'','');
+	`);
+	db.close();
+	const o = join(mkdtempSync(join(tmpdir(), "hv-e2e-part-")), "snap");
+	await expect(exportSnapshot(BASELINE_FILE, bad, SHORT, o)).rejects.toThrow(
+		/UNIQUE/,
+	);
+	expect(existsSync(o)).toBe(false);
+	// an empty directory that already existed is left empty, not deleted
+	const pre = mkdtempSync(join(tmpdir(), "hv-e2e-pre-"));
+	await expect(exportSnapshot(BASELINE_FILE, bad, SHORT, pre)).rejects.toThrow(
+		/UNIQUE/,
+	);
+	expect(readdirSync(pre)).toEqual([]);
 });

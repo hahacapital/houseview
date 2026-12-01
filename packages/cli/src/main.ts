@@ -33,6 +33,11 @@ type Out = (text: string) => void;
 const seriesDb = (home: string) => join(home, "series", "series.sqlite");
 const mockScenario = (home: string) => join(home, "mock", "scenario.yaml");
 const json = (x: unknown) => JSON.stringify(x, null, 2);
+/** The scenario commands default to: the mock copy if present, else the built-in baseline. */
+const defaultScenario = (home: string) =>
+	existsSync(mockScenario(home))
+		? mockScenario(home)
+		: scenarioPath("baseline");
 
 function isoDate(s: string): string {
 	return zIsoDate.parse(s);
@@ -78,12 +83,9 @@ export async function run(
 			const since = isoDate(o.since);
 			const until = o.until === undefined ? undefined : isoDate(o.until);
 			ensureLayout(home);
-			const scriptFile = existsSync(mockScenario(home))
-				? mockScenario(home)
-				: scenarioPath("baseline");
 			const now = () => DateTime.utc();
 			const connectors = (deps.connectors ?? defaultConnectors)(
-				loadScript(scriptFile),
+				loadScript(defaultScenario(home)),
 				new EnvSecretProvider(),
 				now,
 			);
@@ -195,11 +197,17 @@ export async function run(
 		.description("export a frozen scenario snapshot")
 		.requiredOption("--as-of <iso>", "UTC time the snapshot is frozen at")
 		.requiredOption("--out <dir>", "output directory (must be empty or new)")
-		.option("--scenario <path>", "scenario yaml, default: built-in baseline")
+		.option(
+			"--scenario <path>",
+			"scenario yaml, default: $HOUSEVIEW_HOME/mock/scenario.yaml if present, else built-in baseline",
+		)
 		.action(async (o: { asOf: string; out: string; scenario?: string }) => {
-			parseUtc(o.asOf);
-			const script = loadScript(o.scenario ?? scenarioPath("baseline"));
-			const m = await exportSnapshot(script, home, o.asOf, o.out);
+			const m = await exportSnapshot(
+				o.scenario ?? defaultScenario(home),
+				home,
+				o.asOf,
+				o.out,
+			);
 			out(json(m));
 		});
 

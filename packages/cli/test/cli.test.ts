@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -145,6 +146,32 @@ test("snapshot export writes a manifest and refuses a second run", async () => {
 	await expect(
 		cli("snapshot", "export", "--as-of", "2025-12-06T12:00:00Z", "--out", out),
 	).rejects.toThrow(/non-empty/);
+});
+
+test("snapshot export defaults to the mock scenario copy", async () => {
+	await cli("init");
+	await cli("mock", "init", "--scenario", "baseline");
+	const file = join(home, "mock", "scenario.yaml");
+	writeFileSync(
+		file,
+		readFileSync(file, "utf8").replace("name: baseline", "name: my_trial"),
+	);
+	seedCloses();
+	const out = join(mkdtempSync(join(tmpdir(), "hv-cli-snap-")), "snap");
+	lines = [];
+	await cli(
+		"snapshot",
+		"export",
+		"--as-of",
+		"2025-12-06T12:00:00Z",
+		"--out",
+		out,
+	);
+	const m = JSON.parse(lines.join("\n"));
+	expect(m.scenario).toBe("my_trial");
+	expect(m.scenarioSha256).toBe(
+		createHash("sha256").update(readFileSync(file)).digest("hex"),
+	);
 });
 
 test("series fetch reports a failing connector and fails", async () => {

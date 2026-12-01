@@ -97,8 +97,12 @@ export function scriptSymbols(script: ScenarioScript): {
 	return { equities: [...equities].sort(), crypto: [...crypto].sort() };
 }
 
+export function parseScript(yamlText: string): ScenarioScript {
+	return zScenarioScript.parse(parse(yamlText));
+}
+
 export function loadScript(path: string): ScenarioScript {
-	return zScenarioScript.parse(parse(readFileSync(path, "utf8")));
+	return parseScript(readFileSync(path, "utf8"));
 }
 
 export type ScenarioName = "baseline" | "split_2024";
