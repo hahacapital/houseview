@@ -18,6 +18,13 @@ export class ScopeError extends Error {
 	}
 }
 
+export class JobStateError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "JobStateError";
+	}
+}
+
 export type JobStatus =
 	| "queued"
 	| "running"
@@ -54,6 +61,7 @@ export interface TokenInfo {
 	scopes: Scope[];
 	depth: number;
 	attemptId: string | null;
+	expiresAt: string;
 }
 
 const MAX_DEPTH = 2;
@@ -228,6 +236,9 @@ export class StateStore {
 		},
 	): { attempt: Attempt; token: string } {
 		return this.db.transaction(() => {
+			const j = this.getJob(jobId);
+			if (j && j.status !== "queued")
+				throw new JobStateError(`job ${jobId} is ${j.status}, not queued`);
 			const now = this.now();
 			const attemptId = randomUUID();
 			const n =
@@ -296,6 +307,7 @@ export class StateStore {
 				)
 				.run(now, id);
 			const job = this.getJob(a.jobId) as Job;
+			if (job.status === "cancelled") return true;
 			const next: JobStatus =
 				r.status === "succeeded"
 					? "succeeded"
@@ -315,8 +327,18 @@ export class StateStore {
 		parentToken?: string;
 		attemptId?: string;
 	}): string {
+		return this.issueTokenRow(o).token;
+	}
+
+	private issueTokenRow(o: {
+		scopes: Scope[];
+		ttlSec: number;
+		parentToken?: string;
+		attemptId?: string;
+	}): { id: string; token: string } {
 		let depth = 1;
 		let parentId: string | null = null;
+		let parentExpires: string | null = null;
 		if (o.parentToken !== undefined) {
 			const p = this.verifyToken(o.parentToken);
 			if (!p) throw new ScopeError("parent token is invalid");
@@ -324,11 +346,15 @@ export class StateStore {
 				throw new ScopeError("scopes exceed parent token");
 			depth = p.depth + 1;
 			parentId = p.id;
+			parentExpires = p.expiresAt;
 			if (depth > MAX_DEPTH) throw new ScopeError("token depth exceeded");
 		}
 		const id = randomUUID();
 		const secret = randomBytes(32).toString("base64url");
 		const now = this.clock();
+		let expires = isoUtc(now.plus({ seconds: o.ttlSec }));
+		if (parentExpires !== null && parentExpires < expires)
+			expires = parentExpires;
 		this.db
 			.prepare(
 				"INSERT INTO tokens(id,secret_hash,scopes,depth,parent_id,attempt_id,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
@@ -340,10 +366,10 @@ export class StateStore {
 				depth,
 				parentId,
 				o.attemptId ?? null,
-				isoUtc(now.plus({ seconds: o.ttlSec })),
+				expires,
 				isoUtc(now),
 			);
-		return `hvt_${id}.${secret}`;
+		return { id, token: `hvt_${id}.${secret}` };
 	}
 
 	verifyToken(token: string): TokenInfo | null {
@@ -369,6 +395,7 @@ export class StateStore {
 			scopes: JSON.parse(r.scopes as string) as Scope[],
 			depth: r.depth as number,
 			attemptId,
+			expiresAt: r.expires_at as string,
 		};
 	}
 

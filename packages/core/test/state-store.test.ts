@@ -4,7 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { DateTime } from "luxon";
 import { describe, expect, test } from "vitest";
-import { ScopeError, StateStore } from "../src/state/store.js";
+import { JobStateError, ScopeError, StateStore } from "../src/state/store.js";
 
 function mk() {
 	const dir = mkdtempSync(join(tmpdir(), "hv-state-"));
@@ -194,5 +194,107 @@ describe("StateStore", () => {
 		const all = JSON.stringify(db.prepare("SELECT * FROM tokens").all());
 		db.close();
 		expect(all.includes(secret)).toBe(false);
+	});
+
+	test("startAttempt rolls back after earlier writes (ScopeError)", () => {
+		const { store, path } = mk();
+		const p = store.issueToken({ scopes: ["series"], ttlSec: 60 });
+		const tokensBefore = count(path, "tokens");
+		const j = store.enqueueJob(job);
+		expect(() =>
+			store.startAttempt(j.id, {
+				scopes: ["news"],
+				ttlSec: 60,
+				parentToken: p,
+				spawn: {},
+			}),
+		).toThrow(ScopeError);
+		expect(count(path, "attempts")).toBe(0);
+		expect(count(path, "tokens")).toBe(tokensBefore);
+		expect(count(path, "outbox")).toBe(0);
+		expect(store.getJob(j.id)?.status).toBe("queued");
+		const { attempt } = store.startAttempt(j.id, {
+			scopes: ["series"],
+			ttlSec: 60,
+		});
+		expect(attempt.n).toBe(1);
+	});
+
+	test("startAttempt rolls back when the outbox write fails", () => {
+		const { store, path } = mk();
+		const j = store.enqueueJob(job);
+		// BigInt makes JSON.stringify throw after attempt, token and job writes.
+		expect(() =>
+			store.startAttempt(j.id, {
+				scopes: ["series"],
+				ttlSec: 60,
+				spawn: { x: 1n },
+			}),
+		).toThrow();
+		expect(count(path, "attempts")).toBe(0);
+		expect(count(path, "tokens")).toBe(0);
+		expect(count(path, "outbox")).toBe(0);
+		expect(store.getJob(j.id)?.status).toBe("queued");
+		expect(store.startAttempt(j.id, { scopes: [], ttlSec: 60 }).attempt.n).toBe(
+			1,
+		);
+	});
+
+	test("startAttempt requires a queued job", () => {
+		const { store } = mk();
+		const j = store.enqueueJob(job);
+		store.startAttempt(j.id, { scopes: [], ttlSec: 60 });
+		expect(() => store.startAttempt(j.id, { scopes: [], ttlSec: 60 })).toThrow(
+			JobStateError,
+		);
+	});
+
+	test("finishAttempt on a cancelled job keeps it cancelled", () => {
+		const { store, path } = mk();
+		const j = store.enqueueJob(job);
+		const { attempt, token } = store.startAttempt(j.id, {
+			scopes: ["news"],
+			ttlSec: 60,
+		});
+		const db = new Database(path);
+		db.prepare("UPDATE jobs SET status='cancelled' WHERE id=?").run(j.id);
+		db.close();
+		expect(store.finishAttempt(attempt.id, { status: "failed" })).toBe(true);
+		expect(store.getAttempt(attempt.id)?.status).toBe("failed");
+		expect(store.verifyToken(token)).toBeNull();
+		expect(store.getJob(j.id)?.status).toBe("cancelled");
+	});
+
+	test("child token expiry is capped at parent's", () => {
+		const { store, path } = mk();
+		const p = store.issueToken({ scopes: ["series"], ttlSec: 10 });
+		const c = store.issueToken({
+			scopes: ["series"],
+			ttlSec: 1000,
+			parentToken: p,
+		});
+		const pi = store.verifyToken(p);
+		const ci = store.verifyToken(c);
+		expect(ci?.expiresAt).toBe(pi?.expiresAt);
+		expect(ci?.expiresAt).toBe("2025-01-01T00:00:10Z");
+		expect(count(path, "tokens")).toBe(2);
+	});
+
+	test("verifyToken fails for non-running attempt and unknown id", () => {
+		const { store, path } = mk();
+		const j = store.enqueueJob(job);
+		const { attempt, token } = store.startAttempt(j.id, {
+			scopes: ["news"],
+			ttlSec: 60,
+		});
+		expect(store.verifyToken(token)).not.toBeNull();
+		const db = new Database(path);
+		db.prepare("UPDATE attempts SET status='stale' WHERE id=?").run(attempt.id);
+		db.close();
+		expect(store.verifyToken(token)).toBeNull();
+		const secret = "A".repeat(43);
+		expect(
+			store.verifyToken(`hvt_00000000-0000-0000-0000-000000000000.${secret}`),
+		).toBeNull();
 	});
 });
