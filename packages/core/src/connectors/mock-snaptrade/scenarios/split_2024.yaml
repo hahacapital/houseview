@@ -1,0 +1,62 @@
+# Same shape as baseline, but IBKR holds WMT across the real 2024-02-26 3:1
+# split. The split comes from market data only; none is scripted here.
+# Baseline faults are dated 2026 and so are omitted.
+name: split_2024
+seed: 20261201
+startDate: "2023-12-01"
+accounts:
+  - key: ibkr
+    name: Mock IBKR
+    institution: Mock IBKR
+    brokerageSlug: INTERACTIVE-BROKERS
+    assetKind: equity
+    fractional: false
+    initialCash: "20000"
+    initialPositions:
+      - { symbol: WMT, kind: stock, units: "30", costPerUnit: "160" }
+      - { symbol: VTI, kind: etf, units: "30", costPerUnit: "230" }
+      - { symbol: BND, kind: etf, units: "50", costPerUnit: "72" }
+    universe: [WMT, VTI, VXUS, BND, JNJ, PG, KO, XOM]
+    monthlyContribution: { day: 1, amount: "1000" }
+    tradeProb: 0.05
+    fee: { perTrade: "1", pct: "0" }
+  - key: robinhood
+    name: Mock Robinhood
+    institution: Mock Robinhood
+    brokerageSlug: ROBINHOOD
+    assetKind: equity
+    fractional: true
+    initialCash: "3000"
+    initialPositions:
+      - { symbol: JPM, kind: stock, units: "2.5", costPerUnit: "150" }
+      - { symbol: VTI, kind: etf, units: "1.2345", costPerUnit: "230" }
+    universe: [JPM, HD, VTI]
+    tradeProb: 0.05
+    fee: { perTrade: "0", pct: "0" }
+  - key: coinbase
+    name: Mock Coinbase
+    institution: Mock Coinbase
+    brokerageSlug: COINBASE
+    assetKind: crypto
+    fractional: true
+    initialCash: "2000"
+    initialPositions:
+      - { symbol: BTC, kind: crypto, units: "0.02", costPerUnit: "40000" }
+      - { symbol: ETH, kind: crypto, units: "0.5", costPerUnit: "2200" }
+    universe: [BTC, ETH]
+    tradeProb: 0.03
+    fee: { perTrade: "0", pct: "0.006" }
+kinds:
+  VTI: etf
+  VXUS: etf
+  BND: etf
+  JNJ: stock
+  PG: stock
+  KO: stock
+  XOM: stock
+  JPM: stock
+  HD: stock
+  WMT: stock
+  BTC: crypto
+  ETH: crypto
+faults: []

@@ -1,1 +1,5 @@
 .cloudflare/
+node_modules/
+dist/
+*.tsbuildinfo
+evals/scenarios/

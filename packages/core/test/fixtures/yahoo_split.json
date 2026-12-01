@@ -1,0 +1,40 @@
+{
+	"chart": {
+		"result": [
+			{
+				"meta": {
+					"symbol": "WMT",
+					"exchangeTimezoneName": "America/New_York"
+				},
+				"timestamp": [
+					1717421400, 1717507800, 1717594200, 1717680600, 1717767000
+				],
+				"indicators": {
+					"quote": [
+						{
+							"open": [20.1, 20.3, 60.5, 60.8, 61.2],
+							"close": [20, 20.4, 61, 61.5, null]
+						}
+					]
+				},
+				"events": {
+					"splits": {
+						"1717594200": {
+							"date": 1717594200,
+							"numerator": 3,
+							"denominator": 1,
+							"splitRatio": "3:1"
+						}
+					},
+					"dividends": {
+						"1717507800": {
+							"date": 1717507800,
+							"amount": 0.2
+						}
+					}
+				}
+			}
+		],
+		"error": null
+	}
+}
