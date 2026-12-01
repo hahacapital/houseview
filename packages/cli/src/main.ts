@@ -12,6 +12,7 @@ import {
 	Ledger,
 	loadScript,
 	MockSnapTradeClient,
+	PartialFetchError,
 	parseUtc,
 	runConnector,
 	runDailyReconcile,
@@ -99,6 +100,9 @@ export async function run(
 					} catch (e) {
 						results.push({
 							connector: c.id,
+							...(e instanceof PartialFetchError && e.added !== undefined
+								? { added: e.added }
+								: {}),
 							error: e instanceof Error ? e.message : String(e),
 						});
 					}

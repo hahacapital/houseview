@@ -6,7 +6,7 @@ import { DateTime } from "luxon";
 import { delay, HttpResponse, http, passthrough } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { runConnector } from "../src/connectors/base.js";
+import { PartialFetchError, runConnector } from "../src/connectors/base.js";
 import { getJson, HttpError } from "../src/connectors/http.js";
 import { YahooDaily } from "../src/connectors/market/yahoo.js";
 import { SqliteSeriesStore } from "../src/store/series.js";
@@ -148,6 +148,28 @@ describe("YahooDaily", () => {
 		setup();
 		const r = await new YahooDaily(["WMT"], () => NOW).test();
 		expect(r.ok).toBe(true);
+	});
+
+	test("one failing symbol does not lose the others", async () => {
+		const store = setup();
+		server.use(
+			http.get(/\/chart\/ZZZ/, () =>
+				HttpResponse.text("boom", { status: 500 }),
+			),
+		);
+		const err = await runConnector(
+			new YahooDaily(["ZZZ", "WMT"], () => NOW),
+			store,
+			D1,
+			undefined,
+			NOW,
+		).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(PartialFetchError);
+		const p = err as PartialFetchError;
+		expect(p.message).toContain("Yahoo error for ZZZ: HTTP 500");
+		expect(p.message).not.toContain("WMT");
+		expect(p.added).toBeGreaterThan(0);
+		expect(q(store, "yahoo:WMT:close_raw")).toHaveLength(4);
 	});
 });
 

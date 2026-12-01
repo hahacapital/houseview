@@ -7,7 +7,7 @@ import type {
 import { DateTime } from "luxon";
 import { z } from "zod";
 import { atEt, type Clock, ET, isoUtc } from "../../time.js";
-import type { Connector, TestResult } from "../base.js";
+import { type Connector, PartialFetchError, type TestResult } from "../base.js";
 import { getJson } from "../http.js";
 
 const zNums = z.array(z.number().nullable());
@@ -114,70 +114,98 @@ export class YahooDaily implements Connector {
 		return `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?period1=${p1}&period2=${p2}&interval=1d&events=div,split`;
 	}
 
+	/**
+	 * Fetches every symbol; a failing symbol does not lose the others. If any
+	 * failed, throws a PartialFetchError carrying the good symbols' rows.
+	 */
 	async fetch(since: IsoDate, until?: IsoDate): Promise<unknown[]> {
 		const out: Row[] = [];
+		const failures: string[] = [];
 		for (const sym of this.symbols) {
-			const body = await getJson(this.url(sym, since));
-			const e = zErr.safeParse(body);
-			if (e.success && (e.data.chart.error || !e.data.chart.result)) {
-				const err = e.data.chart.error;
-				throw new Error(
-					`Yahoo error for ${sym}: ${err ? `${err.code ?? "unknown"} ${err.description ?? ""}`.trim() : "no result"}`,
-				);
+			try {
+				out.push(...(await this.fetchSymbol(sym, since, until)));
+			} catch (e) {
+				const why = e instanceof Error ? e.message : String(e);
+				failures.push(`Yahoo error for ${sym}: ${why}`);
 			}
-			const parsed = zChart.parse(body);
-			const r = parsed.chart.result[0];
-			if (!r) continue;
-			const splits = Object.entries(r.events.splits).map(([k, s]) => ({
-				date: etDay(s.date ?? Number(k)),
-				ratio: s.numerator / s.denominator,
-			}));
-			// product of split ratios strictly after `d`
-			const factor = (d: IsoDate): number =>
-				splits.reduce((f, s) => (s.date > d ? f * s.ratio : f), 1);
-			const keep = (d: IsoDate): boolean =>
-				d >= since && (until === undefined || d <= until);
-			const q = r.indicators.quote[0];
-			r.timestamp.forEach((ts, i) => {
-				const d = etDay(ts);
-				if (!keep(d)) return;
-				const f = factor(d);
-				const open = q?.open[i];
-				const close = q?.close[i];
-				if (open != null)
-					out.push({
-						symbol: sym,
-						kind: "open_raw",
-						date: d,
-						value: round6(open * f),
-					});
-				if (close != null)
-					out.push({
-						symbol: sym,
-						kind: "close_raw",
-						date: d,
-						value: round6(close * f),
-					});
-			});
-			for (const s of splits) {
-				if (keep(s.date))
-					out.push({
-						symbol: sym,
-						kind: "split",
-						date: s.date,
-						value: round6(s.ratio),
-					});
-			}
-			for (const [k, dv] of Object.entries(r.events.dividends)) {
-				const d = etDay(dv.date ?? Number(k));
-				if (keep(d))
-					out.push({
-						symbol: sym,
-						kind: "dividend_raw",
-						date: d,
-						value: round6(dv.amount * factor(d)),
-					});
-			}
+		}
+		if (failures.length > 0) {
+			throw new PartialFetchError(
+				`${failures.length} of ${this.symbols.length} symbols failed: ${failures.join("; ")}`,
+				out,
+			);
+		}
+		return out;
+	}
+
+	private async fetchSymbol(
+		sym: string,
+		since: IsoDate,
+		until: IsoDate | undefined,
+	): Promise<Row[]> {
+		const out: Row[] = [];
+		const body = await getJson(this.url(sym, since));
+		const e = zErr.safeParse(body);
+		if (e.success && (e.data.chart.error || !e.data.chart.result)) {
+			const err = e.data.chart.error;
+			throw new Error(
+				err
+					? `${err.code ?? "unknown"} ${err.description ?? ""}`.trim()
+					: "no result",
+			);
+		}
+		const parsed = zChart.parse(body);
+		const r = parsed.chart.result[0];
+		if (!r) return out;
+		const splits = Object.entries(r.events.splits).map(([k, s]) => ({
+			date: etDay(s.date ?? Number(k)),
+			ratio: s.numerator / s.denominator,
+		}));
+		// product of split ratios strictly after `d`
+		const factor = (d: IsoDate): number =>
+			splits.reduce((f, s) => (s.date > d ? f * s.ratio : f), 1);
+		const keep = (d: IsoDate): boolean =>
+			d >= since && (until === undefined || d <= until);
+		const q = r.indicators.quote[0];
+		r.timestamp.forEach((ts, i) => {
+			const d = etDay(ts);
+			if (!keep(d)) return;
+			const f = factor(d);
+			const open = q?.open[i];
+			const close = q?.close[i];
+			if (open != null)
+				out.push({
+					symbol: sym,
+					kind: "open_raw",
+					date: d,
+					value: round6(open * f),
+				});
+			if (close != null)
+				out.push({
+					symbol: sym,
+					kind: "close_raw",
+					date: d,
+					value: round6(close * f),
+				});
+		});
+		for (const s of splits) {
+			if (keep(s.date))
+				out.push({
+					symbol: sym,
+					kind: "split",
+					date: s.date,
+					value: round6(s.ratio),
+				});
+		}
+		for (const [k, dv] of Object.entries(r.events.dividends)) {
+			const d = etDay(dv.date ?? Number(k));
+			if (keep(d))
+				out.push({
+					symbol: sym,
+					kind: "dividend_raw",
+					date: d,
+					value: round6(dv.amount * factor(d)),
+				});
 		}
 		return out;
 	}

@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SqliteSeriesStore } from "@houseview/core";
+import { PartialFetchError, SqliteSeriesStore } from "@houseview/core";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { run } from "../src/main.js";
 
@@ -171,6 +171,50 @@ test("series fetch reports a failing connector and fails", async () => {
 	).rejects.toThrow(/boom \(network down\)/);
 	expect(JSON.parse(lines.join("\n"))).toEqual([
 		{ connector: "boom", error: "network down" },
+	]);
+});
+
+test("series fetch keeps a partial connector's rows and still fails", async () => {
+	const partial = () => [
+		{
+			id: "part",
+			series: () => [
+				{
+					id: "s",
+					name: "s",
+					source: "t",
+					unit: "",
+					freq: "D" as const,
+					connectorHash: "",
+					license: "",
+				},
+			],
+			fetch: async () => {
+				throw new PartialFetchError("BAD: down", [{}]);
+			},
+			normalize: () => [
+				{
+					seriesId: "s",
+					obsDate: "2025-12-01",
+					availableAt: "2025-12-01T21:00:00Z",
+					value: 1,
+					vintage: "",
+					fetchedAt: "2025-12-02T00:00:00Z",
+				},
+			],
+			test: async () => ({ ok: false, detail: "" }),
+		},
+	];
+	await expect(
+		run(
+			["series", "fetch", "--since", "2025-12-01"],
+			env(),
+			(s) => lines.push(s),
+			{ connectors: partial },
+		),
+	).rejects.toThrow(/part \(BAD: down\)/);
+	expect(JSON.parse(lines.join("\n"))).toEqual([
+		{ connector: "part", added: 1, error: "BAD: down" },
 	]);
 });
 
