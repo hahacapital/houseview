@@ -31,14 +31,32 @@ export const zAccountScript = z.object({
 	fee: z.object({ perTrade: zDecimal, pct: zDecimal }),
 });
 
-export const zFault = z.object({
-	kind: z.enum(["position_mismatch", "missing_cost_basis", "auth_disabled"]),
-	account: zAccountKey,
-	symbol: z.string().optional(),
-	start: zIsoDate,
-	end: zIsoDate.optional(),
-	delta: zDecimal.optional(),
-});
+export const zFault = z
+	.object({
+		kind: z.enum(["position_mismatch", "missing_cost_basis", "auth_disabled"]),
+		account: zAccountKey,
+		symbol: z.string().optional(),
+		start: zIsoDate,
+		end: zIsoDate.optional(),
+		delta: zDecimal.optional(),
+	})
+	.superRefine((f, ctx) => {
+		const need =
+			f.kind === "position_mismatch"
+				? (["symbol", "delta"] as const)
+				: f.kind === "missing_cost_basis"
+					? (["symbol"] as const)
+					: [];
+		for (const k of need) {
+			if (f[k] === undefined) {
+				ctx.addIssue({
+					code: "custom",
+					path: [k],
+					message: `${f.kind} requires ${k}`,
+				});
+			}
+		}
+	});
 
 export const zScenarioScript = z.object({
 	name: z.string(),

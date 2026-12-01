@@ -10,7 +10,7 @@ import {
 } from "../../time.js";
 import type { SnapTradeClient } from "../brokerage/client.js";
 import type { ScenarioState } from "./generator.js";
-import { type Holding, type MockEvent, mockId, uuidv5 } from "./generator.js";
+import { type MockEvent, mockId, uuidv5 } from "./generator.js";
 import type { PriceSource } from "./prices.js";
 import type { AccountScript, Fault } from "./script.js";
 
@@ -80,24 +80,26 @@ export class MockSnapTradeClient implements SnapTradeClient {
 		return f ? addDays(f.start, -1) : stateDate(this.now());
 	}
 
-	/** Holdings after fault injection, with each symbol's price. */
-	private effective(a: AccountScript): Map<string, Holding> {
+	/** Holdings after fault injection: units plus per-unit cost (null = unknown). */
+	private effective(
+		a: AccountScript,
+	): Map<string, { units: Decimal; costPerUnit: Decimal | null }> {
 		const sd = stateDate(this.now());
-		const h = new Map<string, Holding>(
+		const h = new Map<string, { units: Decimal; costPerUnit: Decimal | null }>(
 			[...this.state.holdings(a.key, this.holdingsDate(a))].map(([k, v]) => [
 				k,
-				{ ...v },
+				{
+					units: v.units,
+					costPerUnit: v.units.isZero() ? null : v.totalCost.dividedBy(v.units),
+				},
 			]),
 		);
 		for (const f of this.faults(a, "position_mismatch", sd)) {
 			if (f.symbol === undefined || f.delta === undefined) continue;
-			const cur = h.get(f.symbol) ?? {
-				units: new Decimal(0),
-				totalCost: new Decimal(0),
-			};
-			const units = cur.units.plus(f.delta);
+			const cur = h.get(f.symbol);
+			const units = (cur?.units ?? new Decimal(0)).plus(f.delta);
 			if (units.isZero()) h.delete(f.symbol);
-			else h.set(f.symbol, { units, totalCost: cur.totalCost });
+			else h.set(f.symbol, { units, costPerUnit: cur?.costPerUnit ?? null });
 		}
 		return h;
 	}
@@ -178,9 +180,9 @@ export class MockSnapTradeClient implements SnapTradeClient {
 					units: h.units.toFixed(),
 					price: price === null ? null : price.toFixed(),
 					cost_basis:
-						missing.has(sym) || h.units.isZero()
+						missing.has(sym) || h.costPerUnit === null
 							? null
-							: h.totalCost.dividedBy(h.units).toDecimalPlaces(8).toFixed(),
+							: h.costPerUnit.toDecimalPlaces(8).toFixed(),
 					currency: USD.code,
 				};
 			});

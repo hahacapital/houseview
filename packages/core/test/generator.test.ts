@@ -4,6 +4,7 @@ import { generate } from "../src/connectors/mock-snaptrade/generator.js";
 import {
 	loadScript,
 	scenarioPath,
+	zFault,
 } from "../src/connectors/mock-snaptrade/script.js";
 import { addDays } from "../src/time.js";
 import { DictPrices } from "./support/dict-prices.js";
@@ -244,4 +245,25 @@ test("baseline universe is fixed", () => {
 		"missing_cost_basis",
 		"auth_disabled",
 	]);
+});
+
+test("fault schema requires symbol/delta where needed", () => {
+	const base = { account: "ibkr", start: "2026-03-10" };
+	const bad = [
+		{ ...base, kind: "position_mismatch", symbol: "KO" },
+		{ ...base, kind: "position_mismatch", delta: "-5" },
+		{ ...base, kind: "missing_cost_basis" },
+	];
+	for (const f of bad) expect(zFault.safeParse(f).success).toBe(false);
+	expect(zFault.safeParse({ ...base, kind: "auth_disabled" }).success).toBe(
+		true,
+	);
+	expect(
+		zFault.safeParse({
+			...base,
+			kind: "position_mismatch",
+			symbol: "KO",
+			delta: "-5",
+		}).success,
+	).toBe(true);
 });
