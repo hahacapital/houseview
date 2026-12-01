@@ -20,3 +20,7 @@ test("rngFor values in [0,1) and sequence is stable", () => {
 test("choice picks an element", () => {
 	expect(choice(rngFor("c"), ["x", "y", "z"])).toMatch(/^[xyz]$/);
 });
+
+test("rngFor output is pinned (seed = first 4 bytes of sha256('a') = 0xca978112)", () => {
+	expect(rngFor("a")()).toBe(0.02747359243221581);
+});

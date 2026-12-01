@@ -1,6 +1,9 @@
 import type { Decimal } from "decimal.js";
 import { expect, test } from "vitest";
-import { generate } from "../src/connectors/mock-snaptrade/generator.js";
+import {
+	generate,
+	uuidv5,
+} from "../src/connectors/mock-snaptrade/generator.js";
 import {
 	loadScript,
 	scenarioPath,
@@ -266,4 +269,10 @@ test("fault schema requires symbol/delta where needed", () => {
 			delta: "-5",
 		}).success,
 	).toBe(true);
+});
+
+test("uuidv5 matches the RFC 4122 test vector", () => {
+	expect(
+		uuidv5("www.example.com", "6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
+	).toBe("2ed6657d-e927-568b-95e1-2665a8aea6a2");
 });
