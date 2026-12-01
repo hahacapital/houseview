@@ -12,6 +12,7 @@ export * from "./connectors/mock-snaptrade/script.js";
 export * from "./connectors/news/sec-edgar.js";
 export * from "./connectors/news/yahoo-rss.js";
 export * from "./connectors/registry.js";
+export * from "./daemon/client.js";
 export * from "./daemon/lock.js";
 export * from "./daemon/server.js";
 export * from "./ledger/reconcile.js";

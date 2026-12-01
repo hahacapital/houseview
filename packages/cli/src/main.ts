@@ -1,8 +1,17 @@
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+	AlreadyRunning,
 	addDays,
+	DaemonNotRunning,
 	defaultConnectors,
 	defaultEventConnectors,
 	EnvSecretProvider,
@@ -19,6 +28,8 @@ import {
 	PartialFetchError,
 	type PriceSource,
 	parseUtc,
+	RpcError,
+	rpc,
 	runConnector,
 	runDailyReconcile,
 	runEventConnector,
@@ -28,6 +39,7 @@ import {
 	SqliteSeriesStore,
 	scenarioPath,
 	scriptSymbols,
+	startDaemon,
 	stateDate,
 	syncBrokerage,
 } from "@houseview/core";
@@ -335,6 +347,168 @@ export async function run(
 				o.out,
 			);
 			out(json(m));
+		});
+
+	const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+	const logPath = join(home, "logs", "houseviewd.log");
+	const fail = (e: unknown): never => {
+		if (e instanceof RpcError) {
+			process.stderr.write(`error ${e.code}: ${e.message}\n`);
+			process.exit(1);
+		}
+		throw e;
+	};
+
+	const daemon = program.command("daemon").description("houseviewd");
+	daemon
+		.command("run")
+		.description("run the daemon in the foreground")
+		.action(async () => {
+			ensureLayout(home);
+			let d: Awaited<ReturnType<typeof startDaemon>>;
+			try {
+				d = await startDaemon({ home });
+			} catch (e) {
+				if (e instanceof AlreadyRunning) {
+					process.stderr.write(`already running (pid ${e.pid})\n`);
+					process.exit(1);
+				}
+				throw e;
+			}
+			const stop = () => void d.close().catch(() => undefined);
+			process.on("SIGINT", stop);
+			process.on("SIGTERM", stop);
+			await d.closed;
+			process.exit(0);
+		});
+	daemon
+		.command("start")
+		.description("start the daemon in the background")
+		.action(async () => {
+			ensureLayout(home);
+			try {
+				const st = (await rpc(home, "daemon.status")) as { pid: number };
+				out(`already running (pid ${st.pid})`);
+				return;
+			} catch (e) {
+				if (!(e instanceof DaemonNotRunning)) throw e;
+			}
+			const log = openSync(logPath, "a");
+			const child = spawn(
+				process.execPath,
+				[...process.execArgv, fileURLToPath(import.meta.url), "daemon", "run"],
+				{
+					detached: true,
+					stdio: ["ignore", log, log],
+					env: { ...process.env, ...env } as NodeJS.ProcessEnv,
+				},
+			);
+			let exited: number | null | undefined;
+			child.on("exit", (c) => {
+				exited = c;
+			});
+			child.unref();
+			const deadline = Date.now() + 10_000;
+			while (Date.now() < deadline) {
+				try {
+					const st = (await rpc(home, "daemon.status")) as { pid: number };
+					out(String(st.pid));
+					return;
+				} catch (e) {
+					if (!(e instanceof DaemonNotRunning)) throw e;
+				}
+				if (exited !== undefined) {
+					const tail = readFileSync(logPath, "utf8")
+						.split("\n")
+						.slice(-20)
+						.join("\n");
+					throw new Error(`daemon exited early (code ${exited}):\n${tail}`);
+				}
+				await sleep(100);
+			}
+			throw new Error(`daemon did not become ready within 10s; see ${logPath}`);
+		});
+	daemon
+		.command("stop")
+		.description("stop the daemon")
+		.action(async () => {
+			try {
+				await rpc(home, "daemon.stop");
+			} catch (e) {
+				fail(e);
+			}
+			const deadline = Date.now() + 10_000;
+			const sock = join(home, "run", "houseviewd.sock");
+			while (existsSync(sock)) {
+				if (Date.now() > deadline)
+					throw new Error("daemon did not stop within 10s");
+				await sleep(100);
+			}
+			out("stopped");
+		});
+	daemon
+		.command("status")
+		.description("print daemon status")
+		.action(async () => {
+			try {
+				out(json(await rpc(home, "daemon.status")));
+			} catch (e) {
+				if (e instanceof DaemonNotRunning) {
+					process.stderr.write(`${e.message}\n`);
+					process.exit(1);
+				}
+				fail(e);
+			}
+		});
+
+	program
+		.command("tool")
+		.description("call daemon tools")
+		.command("call")
+		.argument("<name>", "tool name")
+		.option("--args <json>", "tool arguments as JSON", "{}")
+		.option("--token <t>", "scoped token")
+		.action(async (name: string, o: { args: string; token?: string }) => {
+			let args: unknown;
+			try {
+				args = JSON.parse(o.args);
+			} catch {
+				throw new Error("--args is not valid JSON");
+			}
+			try {
+				const r = (await rpc(home, "tools.call", {
+					name,
+					arguments: args,
+					...(o.token === undefined ? {} : { token: o.token }),
+				})) as { result: unknown };
+				out(json(r.result));
+			} catch (e) {
+				fail(e);
+			}
+		});
+
+	program
+		.command("token")
+		.description("scoped tokens")
+		.command("issue")
+		.requiredOption("--scopes <list>", "comma-separated scopes")
+		.option("--ttl <sec>", "lifetime in seconds", "600")
+		.option("--parent <token>", "parent token")
+		.action(async (o: { scopes: string; ttl: string; parent?: string }) => {
+			if (!/^\d+$/.test(o.ttl)) throw new Error("--ttl must be an integer");
+			try {
+				const r = (await rpc(home, "token.issue", {
+					scopes: o.scopes
+						.split(",")
+						.map((s) => s.trim())
+						.filter(Boolean),
+					ttl_sec: Number(o.ttl),
+					...(o.parent === undefined ? {} : { parent_token: o.parent }),
+				})) as { token: string };
+				out(r.token);
+			} catch (e) {
+				fail(e);
+			}
 		});
 
 	await program.parseAsync(argv, { from: "user" });
