@@ -1,4 +1,5 @@
 export * from "./connectors/base.js";
+export * from "./connectors/events.js";
 export * from "./connectors/http.js";
 export * from "./connectors/macro/fred.js";
 export * from "./connectors/market/coinbase.js";
@@ -7,6 +8,8 @@ export * from "./connectors/mock-snaptrade/client.js";
 export * from "./connectors/mock-snaptrade/generator.js";
 export * from "./connectors/mock-snaptrade/prices.js";
 export * from "./connectors/mock-snaptrade/script.js";
+export * from "./connectors/news/sec-edgar.js";
+export * from "./connectors/news/yahoo-rss.js";
 export * from "./connectors/registry.js";
 export * from "./ledger/reconcile.js";
 export * from "./ledger/sync.js";

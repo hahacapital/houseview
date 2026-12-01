@@ -22,21 +22,30 @@ export function redactUrl(url: string, redact: string[] = []): string {
 	return u.toString().replace(/%2A%2A%2A/g, "***");
 }
 
-export async function getJson(
+type GetOpts = {
+	redact?: string[];
+	timeoutMs?: number;
+	headers?: Record<string, string>;
+};
+
+async function getBody<T>(
 	url: string,
-	opts: { redact?: string[]; timeoutMs?: number } = {},
-): Promise<unknown> {
+	opts: GetOpts,
+	accept: string,
+	read: (res: Response) => Promise<T>,
+): Promise<T> {
 	const safe = redactUrl(url, opts.redact);
 	try {
 		const res = await fetch(url, {
 			signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
 			headers: {
 				"user-agent": "Mozilla/5.0 houseview",
-				accept: "application/json",
+				accept,
+				...opts.headers,
 			},
 		});
 		if (!res.ok) throw new HttpError(res.status, safe);
-		return await res.json();
+		return await read(res);
 	} catch (e) {
 		if (e instanceof HttpError) throw e;
 		const name = e instanceof Error ? e.name : "Error";
@@ -45,4 +54,12 @@ export async function getJson(
 		// never echo e.message: it can embed the raw (unredacted) URL
 		throw new Error(`request failed for ${safe} (${name})`);
 	}
+}
+
+export function getJson(url: string, opts: GetOpts = {}): Promise<unknown> {
+	return getBody(url, opts, "application/json", (r) => r.json());
+}
+
+export function getText(url: string, opts: GetOpts = {}): Promise<string> {
+	return getBody(url, opts, "*/*", (r) => r.text());
 }
