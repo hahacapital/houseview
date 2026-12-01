@@ -131,7 +131,7 @@ tests/
 - **DataEngine**：所有用 pandas 的数值分析都在这里，常驻进程第一次用到时启动它并复用，走 stdio JSON-RPC。
   - 接口：`backtest_run`、`backtest_sweep`、`signals_eval`、`event_study`、`portfolio_stats`，入参带 `as_of`，结果里的数字带 `ref`。
   - 只读打开 `series.sqlite`，不联网、不碰 Vault、不写数据；常驻进程仍是唯一写入方。账本对账只是十进制加减，留在 TS（decimal.js）。
-  - 开发时用 `uv run --project dataengine` 启动；回测结果写进 `runs/backtests/<编号>.json`，只写一次，数字的 ref 指向这份记录；参数扫描超时 300 秒，其他 120 秒；正式安装见计划 6。
+  - 开发时用 `uv run --project dataengine` 启动；回测结果写进 `runs/backtests/<编号>.json`，只写一次，数字的 ref 指向这份记录；参数扫描超时 300 秒，其他 120 秒；正式安装见下面的"分发"。
   - "当时能看到什么"只在 `sql/as_of.sql` 定义一次，两边共用，加一组两边都要通过的一致性用例。
   - 分发：安装包带 `uv`，首次启动用 `uv sync --frozen` 把 Python 和依赖装进 `$HOUSEVIEW_HOME/runtime/`，不依赖系统 Python；首次启动要联网。
   - 挂了：同步、对账、推送照常；回测类工具返回明确错误；规则提醒停了就推送告警，常驻进程自动重启它。
