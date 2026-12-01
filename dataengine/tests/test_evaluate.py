@@ -53,10 +53,6 @@ def run_rows(text, rows, days, kind="equity", **kw):
     return ev.evaluate(node, pits(node, rows), days, kind, **kw)
 
 
-def approx_list(xs):
-    return [None if x is None else pytest.approx(x, rel=1e-12) for x in xs]
-
-
 # --- split handling -----------------------------------------------------------------------------
 
 
@@ -64,7 +60,7 @@ def approx_list(xs):
 def test_sma_across_split(con, force_slow):
     r = run(con, 'close("ABC") > sma(close("ABC"), 3)', D, force_slow=force_slow)
     # before split: (104+106+108)/3; on ex-date: (106/4+108/4+27.5)/3; after: (27+27.5+28)/3
-    assert r.values["0.rhs"] == approx_list([NAN, NAN, 102.0, 104.0, 106.0, 27.0, 27.5])
+    assert r.values["0.rhs"] == [NAN, NAN, 102.0, 104.0, 106.0, 27.0, 27.5]
     assert r.values["0.lhs"] == [100.0, 102.0, 104.0, 106.0, 108.0, 27.5, 28.0]
     # no spurious cross on the ex-date: unadjusted sma would be 80.5 > 27.5
     assert r.signal == [False, False, True, True, True, True, True]
@@ -74,7 +70,7 @@ def test_sma_across_split(con, force_slow):
 def test_split_not_visible_before_ex_date(con):
     # on 01-09 the series is unadjusted; sma(close,5) at 01-09 = mean(100..108) = 104
     r = run(con, 'sma(close("ABC"), 5) > 0', D)
-    assert r.values["0.lhs"] == approx_list([NAN, NAN, NAN, NAN, 104.0, 26.5, 27.0])
+    assert r.values["0.lhs"] == [NAN, NAN, NAN, NAN, 104.0, 26.5, 27.0]
 
 
 def test_open_source_split(con):
@@ -127,7 +123,7 @@ S5_DAYS = [date(2026, 1, 5) + timedelta(days=i) for i in range(5)]
         # nested on the same observation index: pct_change(S,1) = nan,1,.5,1/3,.25
         (
             'sma(pct_change(series("S"), 1), 2)',
-            [NAN, NAN, 0.75, (0.5 + 1 / 3) / 2, (1 / 3 + 0.25) / 2],
+            [NAN, NAN, 0.75, (0.5 + (4 / 3 - 1)) / 2, ((4 / 3 - 1) + 0.25) / 2],
         ),
         ('lag(lag(series("S"), 1), 1)', [NAN, NAN, 1.0, 2.0, 3.0]),
     ],
@@ -135,7 +131,7 @@ S5_DAYS = [date(2026, 1, 5) + timedelta(days=i) for i in range(5)]
 @pytest.mark.parametrize("force_slow", [False, True])
 def test_window_hand_cases(text, expected, force_slow):
     r = run_rows(f"{text} > -100", S5, S5_DAYS, force_slow=force_slow)
-    assert r.values["0.lhs"] == approx_list(expected)
+    assert r.values["0.lhs"] == expected
     first = next(i for i, v in enumerate(expected) if v is not None)
     assert r.warmup_end == S5_DAYS[first]
     assert r.signal == [v is not None for v in expected]
@@ -146,7 +142,7 @@ def test_rank_pct_hand_case(force_slow):
     rows = daily_rows("S", [3.0, 1.0, 2.0, 2.0, 5.0])
     r = run_rows('rank_pct(series("S"), 3) > 0.9', rows, S5_DAYS, force_slow=force_slow)
     # windows [3,1,2] -> 2/3; [1,2,2] -> avg rank 2.5/3; [2,2,5] -> 3/3
-    assert r.values["0.lhs"] == approx_list([NAN, NAN, 2 / 3, 2.5 / 3, 1.0])
+    assert r.values["0.lhs"] == [NAN, NAN, 2 / 3, 2.5 / 3, 1.0]
     assert r.signal == [False, False, False, False, True]
 
 
@@ -227,8 +223,33 @@ def test_mid_series_nan_leaf_masks_day(force_slow):
     # pct_change: nan, 1, -1, 3/0 -> NaN (mid-series), 1/3
     rows = daily_rows("S", [1.0, 2.0, 0.0, 3.0, 4.0])
     r = run_rows('not (pct_change(series("S"), 1) > 5)', rows, S5_DAYS, force_slow=force_slow)
-    assert r.values["0.lhs"] == approx_list([NAN, 1.0, -1.0, NAN, 1 / 3])
+    assert r.values["0.lhs"] == [NAN, 1.0, -1.0, NAN, 4 / 3 - 1]
     assert r.signal == [False, True, True, False, True]
+
+
+@pytest.mark.parametrize("force_slow", [False, True])
+def test_inner_window_nan_masks_day(force_slow):
+    # pct_change(S,1): nan, 1, -1, NaN (3/0), 4/3-1; ema carries over the inner NaN on day 3, but the
+    # inner pct_change node is NaN there, so the day is False
+    rows = daily_rows("S", [1.0, 2.0, 0.0, 3.0, 4.0])
+    text = 'not (ema(pct_change(series("S"), 1), 2) > 5)'
+    r = run_rows(text, rows, S5_DAYS, force_slow=force_slow)
+    assert r.values["0.lhs"][3] is not None
+    assert r.signal == [False, False, True, False, True]
+    assert r.warmup_end == S5_DAYS[2]
+
+
+@pytest.mark.parametrize("force_slow", [False, True])
+def test_unseen_split_does_not_perturb_close(force_slow):
+    rows = [
+        ("yahoo:X:close_raw", "2026-01-05", 100.01, "2026-01-05T21:00:00Z", "", "f"),
+        ("yahoo:X:close_raw", "2026-01-06", 33.34, "2026-01-06T21:00:00Z", "", "f"),
+        ("yahoo:X:split", "2026-01-06", 3.0, "2026-01-06T14:30:00Z", "", "f"),
+    ]
+    r = run_rows('close("X") >= 100.01', rows, [date(2026, 1, 5)], force_slow=force_slow)
+    assert r.values["0.lhs"] == [100.01] and r.signal == [True]
+    r = run_rows('sma(close("X"), 2) > 0', rows, [date(2026, 1, 6)], force_slow=force_slow)
+    assert r.values["0.lhs"] == [(100.01 / 3 + 33.34) / 2]
 
 
 def test_division_by_zero_is_nan_and_no_inf_leaks():
@@ -332,7 +353,8 @@ def _walk_rows(seed: int, n_days: int, late: bool):
         if d.weekday() < 5:
             days.append(d)
         d += timedelta(days=1)
-    splits = {days[100].isoformat(): 4.0, days[210].isoformat(): 3.0}
+    # non-power-of-2 ratios 4 days apart, so windows span both and division order shows in low bits
+    splits = {days[150].isoformat(): 3.0, days[154].isoformat(): 7.0}
     rows = []
     adj = 50.0
     for i, day in enumerate(days):
@@ -397,11 +419,7 @@ def test_fast_path_matches_slow_path_random_walk(late, fn):
         f, s = fast.values[f"{i}.lhs"], slow.values[f"{i}.lhs"]
         assert [x is None for x in f] == [x is None for x in s], text
         assert sum(x is not None for x in f) > 200, text
-        for a, b in zip(f, s, strict=True):
-            # 1e-12 relative; ratio outputs (pct_change ~ x/y - 1) near 0 get a 1e-12 absolute floor,
-            # since a 1-ulp change in x/y (inputs divided by split ratios in another order) is 2e-16
-            if a is not None:
-                assert a == b or abs(a - b) <= 1e-12 * max(abs(a), abs(b), 1.0), (text, a, b)
+        assert f == s, text  # bit-exact (None == None for NaN)
 
 
 def test_fast_path_matches_slow_whole_expression():
@@ -417,4 +435,4 @@ def test_fast_path_matches_slow_whole_expression():
     assert fast.signal == slow.signal and fast.warmup_end == slow.warmup_end
     assert fast.values.keys() == slow.values.keys()
     for k in fast.values:
-        assert approx_list(fast.values[k]) == slow.values[k]
+        assert fast.values[k] == slow.values[k]  # exact; None == None

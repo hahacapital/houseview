@@ -1,6 +1,7 @@
 import sqlite3
 from datetime import date, datetime
 
+import numpy as np
 import pytest
 from conftest import DAYS, rows_for
 
@@ -293,7 +294,7 @@ def test_fast_path_randomized_identity():
                 av = datetime.fromisoformat(f"{ex}T14:30:00") + timedelta(
                     hours=rng.choice([0, 0, 0, -30, -1, 1, 24]) + vi * 24
                 )
-                r = rng.choice([4.0, 2.0, 0.5, 0.0, -1.0, None, float("inf")])
+                r = rng.choice([4.0, 3.0, 7.0, 2.0, 0.5, 0.0, -1.0, None, float("inf")])
                 rows.append(
                     ("yahoo:Q:split", ex, r, av.strftime("%Y-%m-%dT%H:%M:%SZ"), f"v{vi}", f"f{vi}")
                 )
@@ -302,10 +303,14 @@ def test_fast_path_randomized_identity():
             continue
         n_ok += 1
         b, a = s.backadjusted()
+        ea, epochs = s.epoch_views()
         for _ in range(20):
             d = rng.choice(days)
             i = f"{d}T{rng.randrange(24):02d}:{rng.choice([0, 29, 30, 31, 59]):02d}:00Z"
             got = s.observations_at(i)
+            vals = [v for st, v in epochs if st <= i][-1]  # epochs[0] starts at ""
+            ep = [x for x, av in zip(vals, ea, strict=True) if av <= i]
+            assert got.to_numpy().tobytes() == np.array(ep, dtype="float64").tobytes(), (rows, i)
             exp = b[a <= i] * s.scale_at(i)
             assert list(got.index) == list(exp.index), (rows, i)
             assert got.to_numpy() == pytest.approx(exp.to_numpy(), rel=1e-12, nan_ok=True), (
@@ -313,3 +318,20 @@ def test_fast_path_randomized_identity():
                 i,
             )
     assert n_ok > 30
+
+
+def test_epoch_views_unseen_split_does_not_touch_values():
+    rows = [
+        ("yahoo:X:close_raw", "2026-01-05", 100.01, "2026-01-05T21:00:00Z", "", "f"),
+        ("yahoo:X:close_raw", "2026-01-06", 33.0, "2026-01-06T21:00:00Z", "", "f"),
+        ("yahoo:X:split", "2026-01-06", 3.0, "2026-01-06T14:30:00Z", "", "f"),
+    ]
+    s = pit.PitSource(Source("close", "X"), rows)
+    a, epochs = s.epoch_views()
+    assert a == ["2026-01-05T21:00:00Z", "2026-01-06T21:00:00Z"]
+    assert [st for st, _ in epochs] == ["", "2026-01-06T14:30:00Z"]
+    assert epochs[0][1][0] == 100.01  # bit-exact, unlike B * scale_at
+    assert epochs[1][1][0] == 100.01 / 3
+    assert s.observations_at("2026-01-05T21:00:00Z").iloc[0] == 100.01
+    with pytest.raises(ValueError):
+        pit.PitSource(Source("series", "M"), [*rows[:1], rows[0]]).epoch_views()

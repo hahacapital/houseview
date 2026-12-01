@@ -209,6 +209,36 @@ class PitSource:
             pd.Series([p[1] for p in pts], index=idx, dtype=object),
         )
 
+    def epoch_views(self) -> tuple[list[str], list[tuple[str, np.ndarray]]]:
+        """Exact fast-path decomposition of observations_at() (requires fast_path_ok()).
+
+        Returns (A, epochs). A[k] is the available_at of the k-th observation in obs_date order;
+        epochs is [(start, values)] ordered by start, the first starting at "" (no split known). A split
+        becomes known at max(its available_at, <ex-date>T00:00:00Z), so the known split set changes
+        at most once per split. For any instant i, with (start, values) the last epoch whose
+        start <= i, observations_at(i) is bit-identical to values[A <= i]: values is raw divided by
+        each known split ratio in ex-date order, exactly the operations observations_at performs.
+        """
+        if not self.fast_path_ok():
+            raise ValueError("epoch_views() not valid for this source; use observations_at()")
+        pts = sorted((r[1], r[3], r[2]) for r in self._rows)
+        dates = np.array([p[0] for p in pts], dtype=object)
+        raw = np.array([np.nan if p[2] is None else p[2] for p in pts], dtype="float64")
+        splits: list[tuple[str, str, float]] = []
+        if self.source.fn in ("close", "open"):
+            splits = [
+                (max(r[3], f"{r[1]}T00:00:00Z"), r[1], float(r[2]))
+                for r in self._valid_split_rows()
+            ]
+        epochs: list[tuple[str, np.ndarray]] = []
+        for start in ["", *sorted({s[0] for s in splits})]:
+            values = raw.copy()
+            if len(pts):
+                for ex, ratio in sorted((ex, r) for eff, ex, r in splits if eff <= start):
+                    values[dates < ex] /= ratio
+            epochs.append((start, values))
+        return [p[1] for p in pts], epochs
+
     def scale_at(self, instant: str) -> float:
         """Product of ratios of splits not yet known at instant (row not available, or ex-date
         after date(instant)). Splits are matched by row identity (obs_date, vintage).
