@@ -37,10 +37,35 @@ CREATE TABLE IF NOT EXISTS calendar (
   fiscal_period TEXT NOT NULL DEFAULT '',
   eps_forecast REAL,
   available_at TEXT NOT NULL,
-  fetched_at TEXT NOT NULL,
-  UNIQUE (source, symbol, kind, fiscal_period, event_date)
+  fetched_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS calendar_symbol_available ON calendar (symbol, available_at);
+CREATE INDEX IF NOT EXISTS calendar_partition
+  ON calendar (source, symbol, kind, fiscal_period, available_at);
+`;
+
+/**
+ * Earlier builds had UNIQUE (source, symbol, kind, fiscal_period, event_date),
+ * which dropped later observations (time/eps updates, A->B->A date flips).
+ * Rebuild such a table without it, keeping every row.
+ */
+const CALENDAR_MIGRATE = `
+CREATE TABLE calendar_v2 (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  event_date TEXT NOT NULL,
+  time_of_day TEXT NOT NULL,
+  fiscal_period TEXT NOT NULL DEFAULT '',
+  eps_forecast REAL,
+  available_at TEXT NOT NULL,
+  fetched_at TEXT NOT NULL
+);
+INSERT INTO calendar_v2 SELECT id, source, symbol, kind, event_date, time_of_day,
+  fiscal_period, eps_forecast, available_at, fetched_at FROM calendar;
+DROP TABLE calendar;
+ALTER TABLE calendar_v2 RENAME TO calendar;
 `;
 
 interface NewsRow {
@@ -78,7 +103,18 @@ export class EventStore {
 		this.calendarSql = readFileSync(findSql("calendar_as_of.sql"), "utf8");
 		this.db = new Database(path);
 		this.db.pragma("journal_mode = WAL");
+		this.migrateCalendar();
 		this.db.exec(SCHEMA);
+	}
+
+	private migrateCalendar(): void {
+		const r = this.db
+			.prepare(
+				"SELECT sql FROM sqlite_master WHERE type='table' AND name='calendar'",
+			)
+			.get() as { sql: string } | undefined;
+		if (r && /UNIQUE\s*\(\s*source/i.test(r.sql))
+			this.db.transaction(() => this.db.exec(CALENDAR_MIGRATE))();
 	}
 
 	close(): void {
@@ -167,8 +203,24 @@ export class EventStore {
 		return this.hydrateNews([id])[0] ?? null;
 	}
 
+	/**
+	 * Stores each event as a new version unless it repeats the version visible
+	 * at its availableAt for the same partition (source, symbol, kind and
+	 * fiscal period, or event date when the period is unknown). A changed
+	 * date, time of day or EPS forecast always inserts, so A->B->A is kept.
+	 * Returns the number of rows inserted.
+	 */
 	addCalendar(input: CalendarEvent[]): number {
 		const evs = input.map((e) => zCalendarEvent.parse(e));
+		const prev = this.db.prepare(
+			`SELECT event_date, time_of_day, eps_forecast FROM calendar
+			 WHERE source = @source AND symbol = @symbol AND kind = @kind
+			   AND fiscal_period = @fiscalPeriod
+			   AND (@fiscalPeriod <> '' OR event_date = @eventDate)
+			   AND available_at <= @availableAt
+			 ORDER BY available_at DESC, fetched_at DESC, id DESC
+			 LIMIT 1`,
+		);
 		const stmt = this.db.prepare(
 			`INSERT OR IGNORE INTO calendar
 			   (id, source, symbol, kind, event_date, time_of_day, fiscal_period,
@@ -179,7 +231,18 @@ export class EventStore {
 		return this.db.transaction((rows: CalendarEvent[]) => {
 			let n = 0;
 			for (const e of rows) {
-				n += stmt.run({ ...e, fiscalPeriod: e.fiscalPeriod ?? "" }).changes;
+				const row = { ...e, fiscalPeriod: e.fiscalPeriod ?? "" };
+				const p = prev.get(row) as
+					| Pick<CalRow, "event_date" | "time_of_day" | "eps_forecast">
+					| undefined;
+				if (
+					p &&
+					p.event_date === e.eventDate &&
+					p.time_of_day === e.timeOfDay &&
+					p.eps_forecast === e.epsForecast
+				)
+					continue;
+				n += stmt.run(row).changes;
 			}
 			return n;
 		})(evs);

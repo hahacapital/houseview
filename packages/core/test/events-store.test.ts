@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CalendarEvent, NewsItem } from "@houseview/protocol";
+import Database from "better-sqlite3";
 import { describe, expect, test } from "vitest";
 import { EventStore } from "../src/store/events.js";
 import { SqliteSeriesStore } from "../src/store/series.js";
@@ -127,6 +128,75 @@ describe("EventStore", () => {
 		expect(s.getCalendar("c1")).toEqual(cal());
 		expect(s.getCalendar("c3")?.fiscalPeriod).toBe("2024Q1");
 		expect(s.getCalendar("c2")).toBeNull();
+	});
+	test("addCalendar stores a new version when time, eps or date changes", () => {
+		const s = new EventStore(":memory:");
+		const t = (d: string) => `2024-04-0${d}T00:00:00Z`;
+		const v = (id: string, at: string, over: Partial<CalendarEvent> = {}) =>
+			cal({
+				id,
+				fiscalPeriod: "2024Q1",
+				timeOfDay: "unknown",
+				availableAt: at,
+				fetchedAt: at,
+				...over,
+			});
+		expect(s.addCalendar([v("a", t("1"))])).toBe(1);
+		expect(s.addCalendar([v("same", t("2"))])).toBe(0);
+		expect(s.addCalendar([v("post", t("3"), { timeOfDay: "post" })])).toBe(1);
+		expect(
+			s.addCalendar([
+				v("eps", t("4"), { timeOfDay: "post", epsForecast: 1.6 }),
+			]),
+		).toBe(1);
+		expect(
+			s.addCalendar([
+				v("moved", t("5"), {
+					timeOfDay: "post",
+					epsForecast: 1.6,
+					eventDate: "2024-05-09",
+				}),
+			]),
+		).toBe(1);
+		expect(
+			s.addCalendar([
+				v("back", t("6"), { timeOfDay: "post", epsForecast: 1.6 }),
+			]),
+		).toBe(1);
+		const at = (asOf: string) =>
+			s
+				.queryCalendar({ start: "2024-05-01", end: "2024-05-31", asOf })
+				.map((e) => e.id);
+		expect(at(t("2"))).toEqual(["a"]);
+		expect(at(t("3"))).toEqual(["post"]);
+		expect(at(t("4"))).toEqual(["eps"]);
+		expect(at(t("5"))).toEqual(["moved"]);
+		expect(at(t("6"))).toEqual(["back"]);
+		expect(s.getCalendar("back")?.availableAt).toBe(t("6"));
+	});
+	test("addCalendar migrates the old UNIQUE-per-date table", () => {
+		const path = join(mkdtempSync(join(tmpdir(), "hv-")), "s.db");
+		const old = new Database(path);
+		old.exec(`CREATE TABLE calendar (
+  id TEXT PRIMARY KEY, source TEXT NOT NULL, symbol TEXT NOT NULL, kind TEXT NOT NULL,
+  event_date TEXT NOT NULL, time_of_day TEXT NOT NULL, fiscal_period TEXT NOT NULL DEFAULT '',
+  eps_forecast REAL, available_at TEXT NOT NULL, fetched_at TEXT NOT NULL,
+  UNIQUE (source, symbol, kind, fiscal_period, event_date))`);
+		old.close();
+		const s = new EventStore(path);
+		expect(s.addCalendar([cal()])).toBe(1);
+		expect(
+			s.addCalendar([
+				cal({
+					id: "c2",
+					timeOfDay: "post",
+					availableAt: "2024-04-02T00:00:00Z",
+					fetchedAt: "2024-04-02T00:00:00Z",
+				}),
+			]),
+		).toBe(1);
+		expect(s.getCalendar("c1")).toEqual(cal());
+		s.close();
 	});
 	test("shares a file with SqliteSeriesStore", () => {
 		const path = join(mkdtempSync(join(tmpdir(), "hv-")), "s.db");

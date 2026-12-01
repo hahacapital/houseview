@@ -36,6 +36,23 @@ describe("NasdaqEarnings", () => {
 		for (const x of ["N/A", "-", "--", "$", "()"])
 			expect(parseEps(x)).toBeNull();
 		expect(parseEps("-$0.12")).toBe(-0.12);
+		expect(parseEps("$-0.12")).toBe(-0.12);
+		expect(parseEps(" - $0.12 ")).toBe(-0.12);
+		expect(parseEps("(0.12)")).toBe(-0.12);
+		expect(parseEps("$1,234.50")).toBe(1234.5);
+		for (const x of [
+			"1-2",
+			"0.12-",
+			"1.2.3",
+			"0.12abc",
+			"$0.12 est",
+			"(0.12",
+			"0.12)",
+			"--0.12",
+			"-$-0.12",
+			"$0.1e3",
+		])
+			expect(parseEps(x), x).toBeNull();
 	});
 
 	test("parses 3 rows: time of day, eps, fiscal period, id", async () => {
@@ -48,7 +65,7 @@ describe("NasdaqEarnings", () => {
 		expect(calendar).toHaveLength(3);
 		const by = Object.fromEntries(calendar.map((e) => [e.symbol, e]));
 		expect(by.JNJ).toMatchObject({
-			id: "nasdaq:JNJ:Sep/2026:2026-10-14",
+			id: `nasdaq:JNJ:Sep/2026:2026-10-14:${FETCHED.replace(/[-:]/g, "")}`,
 			timeOfDay: "pre",
 			epsForecast: 2.41,
 			fiscalPeriod: "Sep/2026",
@@ -150,11 +167,30 @@ describe("NasdaqEarnings", () => {
 			expect(q("2026-10-03T00:00:00Z")).toEqual(["2026-10-14"]);
 			expect(q("2026-10-06T00:00:00Z")).toEqual(["2026-10-16"]);
 			expect(
-				store.getCalendar("nasdaq:JNJ:Sep/2026:2026-10-14"),
+				store.getCalendar("nasdaq:JNJ:Sep/2026:2026-10-14:20261001T120000Z"),
 			).not.toBeNull();
 			expect(
-				store.getCalendar("nasdaq:JNJ:Sep/2026:2026-10-16"),
+				store.getCalendar("nasdaq:JNJ:Sep/2026:2026-10-16:20261005T120000Z"),
 			).not.toBeNull();
+			// Back to the first date: a new version, visible from t3 on.
+			const t3 = DateTime.fromISO("2026-10-08T12:00:00Z", { zone: "utc" });
+			await runEventConnector(c, store, "2026-10-14", "2026-10-14", t3);
+			expect(q("2026-10-06T00:00:00Z")).toEqual(["2026-10-16"]);
+			expect(q("2026-10-09T00:00:00Z")).toEqual(["2026-10-14"]);
+			const [v3] = store.queryCalendar({
+				symbols: ["JNJ"],
+				start: "2026-10-01",
+				end: "2026-10-31",
+				asOf: "2026-10-09T00:00:00Z",
+			});
+			expect(v3?.id).toBe("nasdaq:JNJ:Sep/2026:2026-10-14:20261008T120000Z");
+			expect(v3?.availableAt).toBe("2026-10-08T12:00:00Z");
+			// Same content seen again later: no new version.
+			const t4 = DateTime.fromISO("2026-10-09T12:00:00Z", { zone: "utc" });
+			await runEventConnector(c, store, "2026-10-14", "2026-10-14", t4);
+			expect(
+				store.getCalendar("nasdaq:JNJ:Sep/2026:2026-10-14:20261009T120000Z"),
+			).toBeNull();
 		} finally {
 			store.close();
 		}

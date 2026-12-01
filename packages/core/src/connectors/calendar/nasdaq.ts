@@ -31,15 +31,23 @@ interface Row {
 	fiscal: string;
 }
 
-/** "$2.41" -> 2.41, "($0.12)" -> -0.12, "" -> null. */
+const EPS_RE =
+	/^\s*(\()?\s*(-)?\s*\$?\s*(-)?\s*(\d[\d,]*(?:\.\d+)?|\.\d+)\s*(\))?\s*$/;
+
+/**
+ * "$2.41" -> 2.41; "($0.12)", "-$0.12", "$-0.12" -> -0.12; "" -> null.
+ * Anything else (stray characters, a '-' after the digits, unbalanced
+ * parentheses, two signs) is null rather than a guess.
+ */
 export function parseEps(s: string): number | null {
-	const t = s.trim();
-	const neg = /^\(.*\)$/.test(t) || t.startsWith("-");
-	const digits = t.replace(/[()$,\s-]/g, "");
-	if (digits === "") return null;
-	const n = Number(digits);
+	const m = EPS_RE.exec(s);
+	if (!m) return null;
+	const [, open, minusA, minusB, digits, close] = m;
+	if (Boolean(open) !== Boolean(close)) return null;
+	if (minusA && minusB) return null;
+	const n = Number((digits as string).replace(/,/g, ""));
 	if (!Number.isFinite(n)) return null;
-	return neg ? -n : n;
+	return open || minusA || minusB ? -n : n;
 }
 
 const timeOfDay = (t: string): CalendarEvent["timeOfDay"] =>
@@ -124,7 +132,8 @@ export class NasdaqEarnings implements EventConnector {
 
 	normalize(rows: unknown[], fetchedAt: UtcString) {
 		const calendar: CalendarEvent[] = (rows as Row[]).map((r) => ({
-			id: `nasdaq:${r.symbol}:${r.fiscal}:${r.eventDate}`,
+			// One id per observed version, so a `cal` ref names exactly this one.
+			id: `nasdaq:${r.symbol}:${r.fiscal}:${r.eventDate}:${fetchedAt.replace(/[-:]/g, "")}`,
 			source: "nasdaq",
 			symbol: r.symbol,
 			kind: "earnings",
