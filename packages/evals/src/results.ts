@@ -86,6 +86,7 @@ export function readResults(file: string): {
 	header: RunHeader;
 	cases: CaseResult[];
 	end: RunEnd | null;
+	truncated: boolean;
 } {
 	const lines = readFileSync(file, "utf8")
 		.split("\n")
@@ -95,12 +96,23 @@ export function readResults(file: string): {
 	const header = zRunHeader.parse(JSON.parse(first));
 	const cases: CaseResult[] = [];
 	let end: RunEnd | null = null;
-	for (const l of lines.slice(1)) {
-		const v = JSON.parse(l) as { type?: string };
+	let truncated = false;
+	for (const [i, l] of lines.slice(1).entries()) {
+		let v: { type?: string };
+		try {
+			v = JSON.parse(l) as { type?: string };
+		} catch {
+			// a crash mid-append may truncate the last line only
+			if (i === lines.length - 2) {
+				truncated = true;
+				break;
+			}
+			throw new Error(`${file}: 第 ${i + 2} 行不是合法 JSON`);
+		}
 		if (v.type === "case") cases.push(zCaseResult.parse(v));
 		else if (v.type === "end") end = zRunEnd.parse(v);
 	}
-	return { header, cases, end };
+	return { header, cases, end, truncated };
 }
 
 /** header.model, or else the first case's model (codex without -m). */
@@ -178,6 +190,8 @@ export interface Comparison {
 	removed: string[];
 	snapshotChanged: string[];
 	judgeChanged: boolean;
+	/** either file had an unparseable last line that was skipped */
+	truncated: boolean;
 	summary: { a: RunStats; b: RunStats };
 }
 
@@ -197,6 +211,7 @@ export function compareRuns(aFile: string, bFile: string): Comparison {
 		removed: [...am.keys()].filter((i) => !bm.has(i)),
 		snapshotChanged: [],
 		judgeChanged: a.header.judgePromptSha !== b.header.judgePromptSha,
+		truncated: a.truncated || b.truncated,
 		summary: { a: runStats(a.cases), b: runStats(b.cases) },
 	};
 	for (const [id, ca] of am) {
@@ -210,13 +225,15 @@ export function compareRuns(aFile: string, bFile: string): Comparison {
 			passFrom: ca.scores.pass === true,
 			passTo: cb.scores.pass === true,
 		};
-		if ((!row.passFrom && row.passTo) || row.to - row.from >= 0.1 - EPS)
-			out.improved.push(row);
-		else if ((row.passFrom && !row.passTo) || row.from - row.to >= 0.1 - EPS)
-			out.regressed.push(row);
+		if (row.passFrom !== row.passTo) {
+			(row.passTo ? out.improved : out.regressed).push(row);
+		} else if (row.to - row.from >= 0.1 - EPS) out.improved.push(row);
+		else if (row.from - row.to >= 0.1 - EPS) out.regressed.push(row);
 	}
 	return out;
 }
+
+export const TRUNCATED_NOTE = "（结果文件最后一行不完整，已跳过）";
 
 const f2 = (n: number) => n.toFixed(2);
 
@@ -245,5 +262,6 @@ export function formatComparison(c: Comparison): string {
 	if (c.snapshotChanged.length > 0)
 		lines.push(`快照不同（结果不可直接比）：${c.snapshotChanged.join("，")}`);
 	if (c.judgeChanged) lines.push("评分提示词不同：分数不可直接比");
+	if (c.truncated) lines.push(TRUNCATED_NOTE);
 	return lines.join("\n");
 }

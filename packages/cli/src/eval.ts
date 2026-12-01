@@ -24,6 +24,7 @@ import {
 	runStats,
 	selectCases,
 	snapshotId,
+	TRUNCATED_NOTE,
 } from "@houseview/evals";
 import type { Command } from "commander";
 
@@ -364,6 +365,7 @@ export function registerEval(
 			} catch {
 				// case files may have changed since the run
 			}
+			if (r.truncated) out(TRUNCATED_NOTE);
 			for (const c of picked) printCase(out, c, prompts.get(c.id));
 		});
 }

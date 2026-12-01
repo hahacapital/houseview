@@ -1,4 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -167,5 +173,44 @@ describe("readResults / stats", () => {
 		expect(s.meanProvenance).toBe(0.5);
 		expect(s.passed).toBe(1);
 		expect(formatSummary(s)).toContain("及格");
+	});
+});
+
+describe("R12 fixes", () => {
+	const pair = (a: ReturnType<typeof kase>[], b: ReturnType<typeof kase>[]) =>
+		compareRuns(
+			write("20260810T000000Z-claude.jsonl", [header("a"), ...a, END]),
+			write("20260811T000000Z-claude.jsonl", [header("b"), ...b, END]),
+		);
+	it("pass true->false with score up is regressed only", () => {
+		const c = pair([kase("x", 0.5, true)], [kase("x", 0.7, false)]);
+		expect(c.regressed.map((r) => r.id)).toEqual(["x"]);
+		expect(c.improved).toEqual([]);
+	});
+	it("pass false->true with score down is improved only", () => {
+		const c = pair([kase("x", 0.7, false)], [kase("x", 0.5, true)]);
+		expect(c.improved.map((r) => r.id)).toEqual(["x"]);
+		expect(c.regressed).toEqual([]);
+	});
+	it("unchanged pass, delta exactly 0.1 is improved", () => {
+		const c = pair([kase("x", 0.5, true)], [kase("x", 0.6, true)]);
+		expect(c.improved.map((r) => r.id)).toEqual(["x"]);
+	});
+	it("skips a truncated last line and flags it", () => {
+		const f = write("20260812T000000Z-claude.jsonl", [
+			header("a"),
+			kase("x", 1, true),
+		]);
+		appendFileSync(f, '{"type":"case","id":"y');
+		const r = readResults(f);
+		expect(r.truncated).toBe(true);
+		expect(r.cases).toHaveLength(1);
+		const c = compareRuns(f, f);
+		expect(formatComparison(c)).toContain("最后一行不完整");
+	});
+	it("throws with the line number on a bad middle line", () => {
+		const f = write("20260813T000000Z-claude.jsonl", [header("a")]);
+		appendFileSync(f, `not json\n${JSON.stringify(kase("x", 1, true))}\n`);
+		expect(() => readResults(f)).toThrow(/第 2 行/);
 	});
 });
