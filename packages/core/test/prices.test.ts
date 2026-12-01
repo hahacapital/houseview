@@ -1,5 +1,9 @@
 import { expect, test } from "vitest";
 import { SeriesPriceSource } from "../src/connectors/mock-snaptrade/prices.js";
+import {
+	loadScript,
+	scenarioPath,
+} from "../src/connectors/mock-snaptrade/script.js";
 import type { SeriesStore } from "../src/store/series.js";
 
 test("SeriesPriceSource maps ids, caches per series, handles lastClose", () => {
@@ -25,7 +29,11 @@ test("SeriesPriceSource maps ids, caches per series, handles lastClose", () => {
 			);
 		},
 	} as unknown as SeriesStore;
-	const ps = new SeriesPriceSource(store, "2026-12-01T00:00:00Z");
+	const ps = new SeriesPriceSource(
+		store,
+		"2026-12-01T00:00:00Z",
+		loadScript(scenarioPath("baseline")),
+	);
 	expect(ps.rawClose("VTI", "2026-01-02")?.toString()).toBe("300.5");
 	expect(ps.rawClose("VTI", "2026-01-03")).toBeNull();
 	expect(ps.rawClose("VTI", "2026-01-06")).toBeNull();

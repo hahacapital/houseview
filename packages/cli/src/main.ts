@@ -170,7 +170,7 @@ export async function run(
 			const script = loadScript(file);
 			const store = new SqliteSeriesStore(seriesDb(home));
 			try {
-				const prices = new SeriesPriceSource(store, isoUtc(now));
+				const prices = new SeriesPriceSource(store, isoUtc(now), script);
 				const state = generate(script, prices, stateDate(now));
 				const ledger = new Ledger(home);
 				const sync = await syncBrokerage(

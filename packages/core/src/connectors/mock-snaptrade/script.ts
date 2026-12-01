@@ -72,6 +72,31 @@ export type AccountScript = z.infer<typeof zAccountScript>;
 export type Fault = z.infer<typeof zFault>;
 export type ScenarioScript = z.infer<typeof zScenarioScript>;
 
+/**
+ * Symbols the scenario trades or holds, split into equities and crypto. The
+ * single classification used both for fetching (registry) and for pricing.
+ * Kind comes from `kinds`, else the account's initial position, else the
+ * account's assetKind.
+ */
+export function scriptSymbols(script: ScenarioScript): {
+	equities: string[];
+	crypto: string[];
+} {
+	const equities = new Set<string>();
+	const crypto = new Set<string>();
+	for (const a of script.accounts) {
+		const syms = [...a.universe, ...a.initialPositions.map((p) => p.symbol)];
+		for (const s of syms) {
+			const kind =
+				script.kinds?.[s] ??
+				a.initialPositions.find((p) => p.symbol === s)?.kind;
+			const isCrypto = kind ? kind === "crypto" : a.assetKind === "crypto";
+			(isCrypto ? crypto : equities).add(s);
+		}
+	}
+	return { equities: [...equities].sort(), crypto: [...crypto].sort() };
+}
+
 export function loadScript(path: string): ScenarioScript {
 	return zScenarioScript.parse(parse(readFileSync(path, "utf8")));
 }

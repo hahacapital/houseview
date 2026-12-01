@@ -5,7 +5,7 @@ import type { Connector } from "./base.js";
 import { FredAlfred } from "./macro/fred.js";
 import { CoinbaseDaily } from "./market/coinbase.js";
 import { YahooDaily } from "./market/yahoo.js";
-import type { ScenarioScript } from "./mock-snaptrade/script.js";
+import { type ScenarioScript, scriptSymbols } from "./mock-snaptrade/script.js";
 
 export const DEFAULT_MACRO: {
 	id: string;
@@ -39,28 +39,6 @@ export const DEFAULT_MACRO: {
 		freq: "D",
 	},
 ];
-
-const CRYPTO_KINDS = new Set(["crypto"]);
-
-/** Symbols the scenario trades or holds, split into equities and crypto. */
-function scriptSymbols(script: ScenarioScript): {
-	equities: string[];
-	crypto: string[];
-} {
-	const equities = new Set<string>();
-	const crypto = new Set<string>();
-	for (const a of script.accounts) {
-		const syms = [...a.universe, ...a.initialPositions.map((p) => p.symbol)];
-		for (const s of syms) {
-			const kind =
-				script.kinds?.[s] ??
-				a.initialPositions.find((p) => p.symbol === s)?.kind;
-			const isCrypto = kind ? CRYPTO_KINDS.has(kind) : a.assetKind === "crypto";
-			(isCrypto ? crypto : equities).add(s);
-		}
-	}
-	return { equities: [...equities].sort(), crypto: [...crypto].sort() };
-}
 
 export function defaultConnectors(
 	script: ScenarioScript,

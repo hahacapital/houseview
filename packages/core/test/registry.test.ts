@@ -1,11 +1,13 @@
 import { DateTime } from "luxon";
 import { afterEach, expect, test, vi } from "vitest";
+import { SeriesPriceSource } from "../src/connectors/mock-snaptrade/prices.js";
 import {
 	loadScript,
 	scenarioPath,
 } from "../src/connectors/mock-snaptrade/script.js";
 import { defaultConnectors } from "../src/connectors/registry.js";
 import { EnvSecretProvider } from "../src/secrets.js";
+import type { SeriesStore } from "../src/store/series.js";
 
 const script = loadScript(scenarioPath("baseline"));
 const now = () => DateTime.utc();
@@ -41,4 +43,45 @@ test("FRED is skipped with a stderr warning when the key is missing", () => {
 	expect(cs.map((c) => c.id)).toEqual(["yahoo", "coinbase"]);
 	expect(err).toHaveBeenCalledTimes(1);
 	expect(String(err.mock.calls[0]?.[0])).toMatch(/FRED_API_KEY/);
+});
+
+test("a third crypto symbol goes to Coinbase and is priced from Coinbase", () => {
+	vi.stubEnv("FRED_API_KEY", "");
+	vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	const three = {
+		...script,
+		kinds: { ...script.kinds, SOL: "crypto" as const },
+		accounts: script.accounts.map((a) =>
+			a.key === "coinbase"
+				? { ...a, universe: [...a.universe, "SOL", "DOGE"] } // DOGE: kind from assetKind
+				: a,
+		),
+	};
+	const cs = defaultConnectors(three, new EnvSecretProvider(), now);
+	const coinbase = ids(cs, "coinbase");
+	expect(coinbase).toContain("coinbase:SOL-USD:close");
+	expect(coinbase).toContain("coinbase:DOGE-USD:close");
+	expect(ids(cs, "yahoo").some((i) => /SOL|DOGE/.test(i))).toBe(false);
+
+	const asked: string[] = [];
+	const store = {
+		query(q: string[]) {
+			asked.push(...q);
+			return Object.fromEntries(q.map((i) => [i, []]));
+		},
+	} as unknown as SeriesStore;
+	const ps = new SeriesPriceSource(store, "2026-01-01T00:00:00Z", three);
+	for (const s of ["SOL", "DOGE", "BTC", "KO"]) ps.rawClose(s, "2025-12-31");
+	expect(ps.splitRatio("SOL", "2025-12-31")).toBeNull();
+	expect(asked).toEqual([
+		"coinbase:SOL-USD:close",
+		"coinbase:DOGE-USD:close",
+		"coinbase:BTC-USD:close",
+		"yahoo:KO:close_raw",
+	]);
+	// every symbol the registry fetches is the one prices reads
+	const closes = [...coinbase, ...ids(cs, "yahoo")].filter((i) =>
+		/:close(_raw)?$/.test(i),
+	);
+	expect(closes).toEqual(expect.arrayContaining(asked));
 });

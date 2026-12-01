@@ -92,7 +92,7 @@ export async function exportSnapshot(
 			if (now > asOfDt) break;
 			// Everything for day d, including event generation, reads only data
 			// visible at d's 07:00 ET: a later revision must not leak backwards.
-			const prices = new SeriesPriceSource(store, isoUtc(now));
+			const prices = new SeriesPriceSource(store, isoUtc(now), script);
 			const state = generate(script, prices, stateDate(now));
 			await syncBrokerage(
 				new MockSnapTradeClient(state, prices, () => now),

@@ -1,6 +1,7 @@
 import type { IsoDate, UtcString } from "@houseview/protocol";
 import { Decimal } from "decimal.js";
 import type { SeriesStore } from "../../store/series.js";
+import { type ScenarioScript, scriptSymbols } from "./script.js";
 
 export interface PriceSource {
 	/** Close on exactly day `d`, or null. */
@@ -13,21 +14,27 @@ export interface PriceSource {
 	splitRatio(sym: string, d: IsoDate): Decimal | null;
 }
 
-const CRYPTO = new Set(["BTC", "ETH"]);
-
 interface Loaded {
 	byDate: Map<string, Decimal>;
 	dates: string[]; // ascending
 }
 
-/** Reads yahoo:* / coinbase:* series from a SeriesStore, cached per series. */
+/**
+ * Reads yahoo:* (equities) / coinbase:{SYM}-USD (crypto) series from a
+ * SeriesStore, cached per series. Which symbols are crypto comes from the
+ * scenario script, the same way the registry decides what to fetch.
+ */
 export class SeriesPriceSource implements PriceSource {
 	private readonly cache = new Map<string, Loaded>();
+	private readonly crypto: ReadonlySet<string>;
 
 	constructor(
 		private readonly store: SeriesStore,
 		private readonly asOf: UtcString,
-	) {}
+		script: ScenarioScript,
+	) {
+		this.crypto = new Set(scriptSymbols(script).crypto);
+	}
 
 	private load(id: string): Loaded {
 		let l = this.cache.get(id);
@@ -44,7 +51,7 @@ export class SeriesPriceSource implements PriceSource {
 	}
 
 	private closeId(sym: string): string {
-		return CRYPTO.has(sym)
+		return this.crypto.has(sym)
 			? `coinbase:${sym}-USD:close`
 			: `yahoo:${sym}:close_raw`;
 	}
@@ -67,12 +74,12 @@ export class SeriesPriceSource implements PriceSource {
 	}
 
 	dividend(sym: string, d: IsoDate): Decimal | null {
-		if (CRYPTO.has(sym)) return null;
+		if (this.crypto.has(sym)) return null;
 		return this.load(`yahoo:${sym}:dividend_raw`).byDate.get(d) ?? null;
 	}
 
 	splitRatio(sym: string, d: IsoDate): Decimal | null {
-		if (CRYPTO.has(sym)) return null;
+		if (this.crypto.has(sym)) return null;
 		return this.load(`yahoo:${sym}:split`).byDate.get(d) ?? null;
 	}
 }
