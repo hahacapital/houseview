@@ -121,6 +121,36 @@ describe("SecEdgarNews", () => {
 	});
 });
 
+test("empty items gives a bare title; 8-K/A keeps its form", async () => {
+	server.use(
+		http.get("https://www.sec.gov/files/company_tickers.json", () =>
+			HttpResponse.json(load("sec_company_tickers.json")),
+		),
+		http.get("https://data.sec.gov/submissions/CIK0000200406.json", () =>
+			HttpResponse.json({
+				filings: {
+					recent: {
+						accessionNumber: ["0000200406-26-000201", "0000200406-26-000202"],
+						acceptanceDateTime: [
+							"2026-10-13T12:00:00.000Z",
+							"2026-10-12T12:00:00.000Z",
+						],
+						form: ["8-K", "8-K/A"],
+						items: ["", "8.01"],
+						primaryDocument: ["a.htm", "b.htm"],
+					},
+				},
+			}),
+		),
+	);
+	const c = new SecEdgarNews(["JNJ"], secrets, { sleep: async () => {} });
+	const { news } = c.normalize(await c.fetch("2026-01-01"), FETCHED);
+	expect(news.map((n) => n.title).sort()).toEqual([
+		"JNJ 8-K",
+		"JNJ 8-K/A: Other Events",
+	]);
+});
+
 describe("defaultEventConnectors", () => {
 	const syms = { equities: ["JNJ"], crypto: ["BTC"] };
 	test("includes SEC when the user agent is configured", () => {

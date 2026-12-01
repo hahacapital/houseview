@@ -16,8 +16,7 @@ interface Row {
 	publishedAt: UtcString;
 }
 
-const CRYPTO = new Set(["BTC", "ETH"]);
-const parser = new XMLParser({ processEntities: true });
+const parser = new XMLParser({ processEntities: true, parseTagValue: false });
 
 export function stripHtml(s: string): string {
 	return s
@@ -26,16 +25,22 @@ export function stripHtml(s: string): string {
 		.trim();
 }
 
-const text = (v: unknown): string =>
-	typeof v === "string" || typeof v === "number" ? String(v) : "";
+const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
 export class YahooRssNews implements EventConnector {
 	readonly id = "yahoo_rss";
 
-	constructor(private readonly symbols: string[]) {}
+	private readonly crypto: Set<string>;
+
+	constructor(
+		private readonly symbols: string[],
+		cryptoSymbols: string[] = [],
+	) {
+		this.crypto = new Set(cryptoSymbols);
+	}
 
 	private feedSymbol(s: string): string {
-		return CRYPTO.has(s) ? `${s}-USD` : s;
+		return this.crypto.has(s) ? `${s}-USD` : s;
 	}
 
 	async fetch(since: IsoDate, until?: IsoDate): Promise<unknown[]> {
@@ -66,7 +71,8 @@ export class YahooRssNews implements EventConnector {
 		const doc = parser.parse(xml) as {
 			rss?: { channel?: { item?: unknown } };
 		};
-		const raw = doc.rss?.channel?.item;
+		if (!doc.rss?.channel) throw new Error("response is not an RSS feed");
+		const raw = doc.rss.channel.item;
 		const items = Array.isArray(raw) ? raw : raw ? [raw] : [];
 		const rows: Row[] = [];
 		for (const it of items as Record<string, unknown>[]) {

@@ -82,7 +82,7 @@ export function defaultEventConnectors(
 	_now: Clock,
 ): EventConnector[] {
 	const out: EventConnector[] = [
-		new YahooRssNews([...symbols.equities, ...symbols.crypto]),
+		new YahooRssNews([...symbols.equities, ...symbols.crypto], symbols.crypto),
 	];
 	try {
 		secrets.get("sec_user_agent", "registry");

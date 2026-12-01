@@ -46,6 +46,7 @@ interface Row {
 	symbol: string;
 	cik: number;
 	accession: string;
+	form: string;
 	publishedAt: UtcString;
 	items: string[];
 	doc: string;
@@ -123,6 +124,7 @@ export class SecEdgarNews implements EventConnector {
 						symbol: sym,
 						cik,
 						accession,
+						form,
 						publishedAt,
 						items: (r.items[i] ?? "")
 							.split(",")
@@ -149,7 +151,10 @@ export class SecEdgarNews implements EventConnector {
 			id: `sec:${r.accession}`,
 			source: "sec_edgar",
 			symbols: [r.symbol],
-			title: `${r.symbol} 8-K: ${r.items.map((i) => ITEM_NAMES[i] ?? i).join(", ")}`,
+			title:
+				r.items.length > 0
+					? `${r.symbol} ${r.form}: ${r.items.map((i) => ITEM_NAMES[i] ?? i).join(", ")}`
+					: `${r.symbol} ${r.form}`,
 			summary: "",
 			url: `https://www.sec.gov/Archives/edgar/data/${r.cik}/${r.accession.replace(/-/g, "")}/${r.doc}`,
 			publishedAt: r.publishedAt,

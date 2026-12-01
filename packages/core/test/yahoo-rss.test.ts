@@ -5,7 +5,10 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { PartialFetchError } from "../src/connectors/base.js";
-import { runEventConnector } from "../src/connectors/events.js";
+import {
+	type EventConnector,
+	runEventConnector,
+} from "../src/connectors/events.js";
 import { YahooRssNews } from "../src/connectors/news/yahoo-rss.js";
 import { EventStore } from "../src/store/events.js";
 import { isoUtc } from "../src/time.js";
@@ -62,7 +65,7 @@ describe("YahooRssNews", () => {
 				return rss(xml);
 			}),
 		);
-		const c = new YahooRssNews(["JNJ", "PG", "BTC"]);
+		const c = new YahooRssNews(["JNJ", "PG", "BTC"], ["BTC"]);
 		const { news } = c.normalize(await c.fetch("2026-01-01"), FETCHED);
 		expect(urls.sort()).toEqual(["BTC-USD", "JNJ", "PG"]);
 		expect(news).toHaveLength(3);
@@ -125,5 +128,81 @@ describe("YahooRssNews", () => {
 		).catch((e) => e);
 		expect(err).toBeInstanceOf(PartialFetchError);
 		expect((err as PartialFetchError).added).toBe(3);
+	});
+
+	test("cryptoSymbols controls the -USD feed symbol and stored symbol", async () => {
+		const urls: string[] = [];
+		server.use(
+			http.get(/headline/, ({ request }) => {
+				urls.push(new URL(request.url).searchParams.get("s") ?? "");
+				return rss(xml);
+			}),
+		);
+		const c = new YahooRssNews(["SOL", "BTC"], ["SOL"]);
+		const { news } = c.normalize(await c.fetch("2026-01-01"), FETCHED);
+		expect(urls.sort()).toEqual(["BTC", "SOL-USD"]);
+		expect(news[0]?.symbols).toEqual(["BTC", "SOL"]);
+	});
+
+	test("a 200 response that is not RSS counts as that symbol failing", async () => {
+		server.use(
+			http.get(/headline/, ({ request }) =>
+				new URL(request.url).searchParams.get("s") === "PG"
+					? rss("<html><body>nope</body></html>")
+					: rss(xml),
+			),
+		);
+		const err = await new YahooRssNews(["JNJ", "PG"])
+			.fetch("2026-01-01")
+			.catch((e) => e);
+		expect(err).toBeInstanceOf(PartialFetchError);
+		expect((err as PartialFetchError).rows.length).toBe(3);
+	});
+
+	test("numeric guid stays a string", async () => {
+		server.use(
+			http.get(/headline/, () =>
+				rss(
+					"<rss><channel><item><title>123</title><link>u</link><description>d</description><pubDate>Mon, 12 Oct 2026 14:30:00 +0000</pubDate><guid>0042</guid></item></channel></rss>",
+				),
+			),
+		);
+		const c = new YahooRssNews(["JNJ"]);
+		const { news } = c.normalize(await c.fetch("2026-01-01"), FETCHED);
+		expect(news[0]?.id).toBe("yahoo:0042");
+		expect(news[0]?.title).toBe("123");
+	});
+
+	test("runEventConnector drops items with availableAt after now", async () => {
+		const later = "2026-12-01T00:00:00Z";
+		const stub: EventConnector = {
+			id: "stub",
+			fetch: async () => [],
+			normalize: () => ({
+				news: [
+					{
+						id: "stub:1",
+						source: "stub",
+						symbols: ["JNJ"],
+						title: "t",
+						summary: "",
+						url: "u",
+						publishedAt: later,
+						availableAt: later,
+						fetchedAt: later,
+					},
+				],
+				calendar: [],
+			}),
+			test: async () => ({ ok: true, detail: "" }),
+		};
+		const r = await runEventConnector(
+			stub,
+			new EventStore(":memory:"),
+			"2026-01-01",
+			undefined,
+			NOW,
+		);
+		expect(r).toEqual({ news: 0, calendar: 0 });
 	});
 });
