@@ -1,0 +1,370 @@
+"""Single-asset long/flat backtest with next-open execution.
+
+Data: only rows with available_at <= as_of are read (pit_rows.sql). The signal is evaluated point in
+time on each trading day (evaluate.py). Execution and valuation use the asset's raw (unadjusted) open
+and close as seen at as_of (latest vintage): execution prices are historical facts, not signals.
+
+Day loop, for each trading day d in [period.start, period.end] (days on which the asset has a close):
+1. Before the open: shares *= product of split ratios with previous day < ex-date <= d.
+2. At the open: a pending order fills at open_raw(d) if d has a valid open (finite and > 0). A pending
+   order on a day without a valid open waits for the next trading day with one.
+     buy:  price = open x (1 + slippage); shares = cash / (price x (1 + fee)); cash = 0
+           (all cash: notional = cash / (1 + fee), fee = notional x fee)
+     sell: price = open x (1 - slippage); cash = shares x price - shares x price x fee
+3. At the close: equity = cash + shares x close_raw(d). A missing close carries the last valid close
+   forward, divided by the split ratios between its date and d.
+4. Decision at the close (orders are re-decided every close, so an unfilled order is cancelled when the
+   signal reverses before it fills): flat and signal true -> pending buy; long and signal false ->
+   pending sell; otherwise no pending order. An order decided on the last day never fills.
+
+Benchmark (buy and hold) is the same loop with the signal true on every day: it buys at the first valid
+open after the first trading day, pays the buy costs once and is never sold.
+
+A trade's shares are the shares held at its exit (or at the last close if open), i.e. after splits;
+entry_price/exit_price are the raw fill prices including slippage; pnl and return are after all costs,
+return = pnl / cash committed at entry. An open trade is valued at the last close without exit costs.
+"""
+
+import json
+import math
+import re
+import sqlite3
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any
+
+from . import db, metrics, pit
+from .evaluate import evaluate
+from .expr import ExprError, Node, Source, is_boolean, parse, sources
+from .rpc import clean
+
+INITIAL_CASH = 10000.0
+VALUES = {
+    "entry": "signal_true",
+    "exit": "signal_false",
+    "execution": "next_open",
+    "benchmark": "buy_and_hold",
+}
+DEFAULT_COSTS = {"fee_bps": 1, "slippage_bps": 5}
+REQUIRED = ("asset", "signal", "period")
+OPTIONAL = (*VALUES, "costs", "params")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_INSTANT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_SYMBOL = re.compile(r"[A-Za-z0-9.^=_-]{1,32}")
+
+
+class RuleError(Exception):
+    """Invalid rule or request; the message is shown to the caller (JSON-RPC -32602)."""
+
+
+@dataclass(frozen=True)
+class Rule:
+    asset: str
+    node: Node
+    fee: float  # fraction, fee_bps / 1e4
+    slippage: float  # fraction, slippage_bps / 1e4
+    start: str
+    end: str
+
+
+def _fields(obj: Any, name: str, required: Sequence[str], optional: Sequence[str]) -> dict:
+    if not isinstance(obj, dict):
+        raise RuleError(f"{name} must be an object")
+    prefix = "" if name == "rule" else f"{name}."
+    for k in obj:
+        if k not in required and k not in optional:
+            raise RuleError(f"unknown field: {prefix}{k}")
+    for k in required:
+        if k not in obj:
+            raise RuleError(f"missing field: {prefix}{k}")
+    return obj
+
+
+def _number(v: Any) -> bool:
+    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _date(v: Any, name: str) -> str:
+    try:
+        if isinstance(v, str) and _DATE.fullmatch(v):
+            date.fromisoformat(v)
+            return v
+    except ValueError:
+        pass
+    raise RuleError(f"{name} must be a date YYYY-MM-DD")
+
+
+def _signal_error(e: ExprError) -> RuleError:
+    return RuleError(f"signal error at {e.pos}: {e.message}")
+
+
+def validate(rule: Any, as_of: Any) -> Rule:
+    """Check the rule against the v1 rule shape; raises RuleError with an English message."""
+    try:
+        if not (isinstance(as_of, str) and _INSTANT.fullmatch(as_of)):
+            raise ValueError
+        datetime.strptime(as_of, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise RuleError("as_of must be a timestamp YYYY-MM-DDTHH:MM:SSZ") from None
+    rule = _fields(rule, "rule", REQUIRED, OPTIONAL)
+    asset = rule["asset"]
+    if not (isinstance(asset, str) and _SYMBOL.fullmatch(asset)):
+        raise RuleError("asset must be a symbol of 1-32 letters, digits or . ^ = _ -")
+    for k, allowed in VALUES.items():
+        if k in rule and rule[k] != allowed:
+            raise RuleError(f'{k} must be "{allowed}"')
+    costs = {**DEFAULT_COSTS, **_fields(rule.get("costs", {}), "costs", (), tuple(DEFAULT_COSTS))}
+    for k, v in costs.items():
+        if not (_number(v) and 0 <= v <= 100):
+            raise RuleError(f"costs.{k} must be a number between 0 and 100")
+    period = _fields(rule["period"], "period", ("start", "end"), ())
+    start = _date(period["start"], "period.start")
+    end = _date(period["end"], "period.end")
+    if start >= end:
+        raise RuleError("period.start must be before period.end")
+    if end > as_of[:10]:
+        raise RuleError("period.end must not be after the date of as_of")
+    params = rule.get("params", {})
+    if not isinstance(params, dict):
+        raise RuleError("params must be an object")
+    for k, v in params.items():
+        if not _number(v):
+            raise RuleError(f"params.{k} must be a finite number")
+    if not isinstance(rule["signal"], str):
+        raise RuleError("signal must be a string")
+    try:
+        node = parse(rule["signal"], params)
+    except ExprError as e:
+        raise _signal_error(e) from None
+    if not is_boolean(node):
+        raise RuleError("signal must be a boolean expression (a comparison or and/or/not)")
+    return Rule(
+        asset=asset,
+        node=node,
+        fee=costs["fee_bps"] / 1e4,
+        slippage=costs["slippage_bps"] / 1e4,
+        start=start,
+        end=end,
+    )
+
+
+def _kind(con: sqlite3.Connection, sym: str) -> str:
+    try:
+        return pit.asset_kind(sym, con)
+    except pit.UnknownSource:
+        raise RuleError(f"unknown asset: {sym}") from None
+
+
+def _require(con: sqlite3.Connection, series_id: str) -> None:
+    if not pit.series_exists(con, series_id):
+        raise RuleError(f"unknown series: {series_id}")
+
+
+def _valid(v: float | None) -> bool:
+    return v is not None and math.isfinite(v) and v > 0
+
+
+@dataclass
+class _Sim:
+    equity: list[float]
+    held: list[bool]
+    trades: list[dict]
+
+
+def _simulate(
+    days: list[date],
+    signal: Sequence[bool],
+    opens: dict[str, float | None],
+    closes: list[tuple[str, float]],
+    splits: list[tuple[str, float]],
+    fee: float,
+    slippage: float,
+) -> _Sim:
+    """Run the day loop described in the module docstring. closes: valid (date, raw close), sorted."""
+    cash, shares, long = INITIAL_CASH, 0.0, False
+    pending: str | None = None
+    entry: dict = {}
+    sim = _Sim([], [], [])
+    ci, last_close = 0, None  # pointer into closes, last (date, close) with date <= d
+    prev: str | None = None
+    for i, d in enumerate(days):
+        ds = d.isoformat()
+        if long and prev is not None:
+            shares *= pit.split_factor_between(splits, prev, ds)
+        o = opens.get(ds)
+        if pending is not None and _valid(o):
+            assert o is not None
+            if pending == "buy":
+                price = o * (1 + slippage)
+                entry = {"entry_date": ds, "entry_price": price, "cash": cash}
+                shares = cash / (price * (1 + fee))
+                cash, long = 0.0, True
+            else:
+                price = o * (1 - slippage)
+                notional = shares * price
+                cash = notional - notional * fee
+                pnl = cash - entry["cash"]
+                sim.trades.append(_trade(entry, ds, price, shares, pnl, False))
+                shares, long = 0.0, False
+            pending = None
+        while ci < len(closes) and closes[ci][0] <= ds:
+            last_close = closes[ci]
+            ci += 1
+        if long:
+            if last_close is None:
+                px = math.nan
+            else:
+                px = last_close[1] / pit.split_factor_between(splits, last_close[0], ds)
+            value = shares * px
+        else:
+            value = cash
+        sim.equity.append(value)
+        sim.held.append(long)
+        if not long and signal[i]:
+            pending = "buy"
+        elif long and not signal[i]:
+            pending = "sell"
+        else:
+            pending = None
+        prev = ds
+    if long:
+        pnl = sim.equity[-1] - entry["cash"]
+        sim.trades.append(_trade(entry, None, None, shares, pnl, True))
+    return sim
+
+
+def _trade(
+    entry: dict,
+    exit_date: str | None,
+    exit_price: float | None,
+    shares: float,
+    pnl: float,
+    is_open: bool,
+) -> dict:
+    return {
+        "entry_date": entry["entry_date"],
+        "entry_price": entry["entry_price"],
+        "exit_date": exit_date,
+        "exit_price": exit_price,
+        "shares": shares,
+        "pnl": pnl,
+        "return": pnl / entry["cash"],
+        "open": is_open,
+    }
+
+
+def run_backtest(conn: sqlite3.Connection, rule: dict, as_of: str) -> dict:
+    """Backtest rule using only rows with available_at <= as_of. Raises RuleError on bad input."""
+    r = validate(rule, as_of)
+    kind = _kind(conn, r.asset)
+    open_id = pit.source_ids("open", r.asset, kind)[0]
+    close_id, *split_ids = pit.source_ids("close", r.asset, kind)  # equity: + the split series
+    _require(conn, open_id)
+
+    try:
+        srcs = sources(r.node)
+    except RecursionError:
+        raise RuleError("signal error at 0: expression too deep") from None
+    src_ids: dict[Source, list[str]] = {}
+    for s in srcs:
+        if s.fn == "series":
+            _require(conn, s.arg)
+            src_ids[s] = [s.arg]
+        else:
+            ids = pit.source_ids(s.fn, s.arg, kind if s.arg == r.asset else _kind(conn, s.arg))
+            _require(conn, ids[0])
+            src_ids[s] = ids
+    signal_ids = {i for ids in src_ids.values() for i in ids}
+    all_ids = sorted(signal_ids | {open_id, close_id, *split_ids})
+    rows = conn.execute(
+        db.sql("pit_rows.sql"), {"ids": json.dumps(all_ids), "as_of": as_of}
+    ).fetchall()
+    by_id: dict[str, list] = {i: [] for i in all_ids}
+    for row in rows:
+        by_id[row[0]].append(row)
+
+    days = pit.trading_days(kind, r.asset, r.start, r.end, by_id[close_id])
+    pit_sources = {
+        s: pit.PitSource(s, [x for i in ids for x in by_id[i]]) for s, ids in src_ids.items()
+    }
+    try:
+        ev = evaluate(r.node, pit_sources, days, kind)
+    except ExprError as e:
+        raise _signal_error(e) from None
+
+    view = pit.view_at(rows, as_of)  # latest vintage of every obs_date visible at as_of
+    opens = dict(view.get(open_id, []))
+    closes = [(d, float(v)) for d, v in view.get(close_id, []) if _valid(v)]
+    splits = [(ex, float(v)) for i in split_ids for ex, v in view.get(i, []) if _valid(v)]
+    strat = _simulate(days, ev.signal, opens, closes, splits, r.fee, r.slippage)
+    bench = _simulate(days, [True] * len(days), opens, closes, splits, r.fee, r.slippage)
+
+    closed = [t["pnl"] for t in strat.trades if not t["open"]]
+    strat_metrics = metrics.summary(days, strat.equity, strat.held, closed, kind)
+    if len(days) >= 2:
+        bench_metrics = metrics.summary(days, bench.equity, bench.held, [], kind)
+        bench_equity = _curve(days, bench.equity)
+    else:
+        bench_metrics = dict.fromkeys(strat_metrics)
+        bench_equity = []
+
+    revised = {i for i in all_ids if _revised(by_id[i])}
+    warnings = []
+    if len(closed) < 20:
+        warnings.append(f"样本太少：只有 {len(closed)} 笔交易，结论不可靠")
+    warnings += [
+        f"序列 {i} 有修订，已按每天当时能看到的版本计算" for i in sorted(revised & signal_ids)
+    ]
+
+    data = []
+    for i in all_ids:
+        if not pit.series_exists(conn, i):
+            continue  # e.g. a split series for a stock that never split
+        meta = conn.execute(
+            "SELECT source, release_lag, connector_hash FROM series WHERE id = ?", (i,)
+        ).fetchone() or (None, None, None)
+        obs = [d for d, v in view.get(i, []) if v is not None and math.isfinite(v)]
+        obs = [d for d in obs if r.start <= d <= r.end]
+        data.append(
+            {
+                "id": i,
+                "source": meta[0],
+                "first_obs": obs[0] if obs else None,
+                "last_obs": obs[-1] if obs else None,
+                "release_lag": meta[1],
+                "revised": i in revised,
+                "connector_hash": meta[2],
+            }
+        )
+
+    return clean(
+        {
+            "asset": r.asset,
+            "kind": kind,
+            "period": {"start": r.start, "end": r.end},
+            "days": len(days),
+            "warmup_end": ev.warmup_end.isoformat() if ev.warmup_end else None,
+            "metrics": strat_metrics,
+            "benchmark": bench_metrics,
+            "trades": strat.trades,
+            "equity": _curve(days, strat.equity),
+            "benchmark_equity": bench_equity,
+            "warnings": warnings,
+            "data": data,
+        }
+    )
+
+
+def _curve(days: list[date], values: list[float]) -> list[dict]:
+    return [{"date": d.isoformat(), "value": v} for d, v in zip(days, values, strict=True)]
+
+
+def _revised(rows: list) -> bool:
+    """True when some obs_date has more than one vintage among the given rows."""
+    seen = set()
+    for row in rows:
+        if row[1] in seen:
+            return True
+        seen.add(row[1])
+    return False

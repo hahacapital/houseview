@@ -45,7 +45,7 @@ class UnknownSource(Exception):
         self.id = id
 
 
-def _exists(con: sqlite3.Connection, series_id: str) -> bool:
+def series_exists(con: sqlite3.Connection, series_id: str) -> bool:
     return (
         con.execute(
             "SELECT 1 FROM series WHERE id = ? UNION ALL "
@@ -61,9 +61,9 @@ def asset_kind(sym: str, con: sqlite3.Connection) -> Literal["equity", "crypto"]
 
     Crypto is preferred when both exist. Raises UnknownSource when neither does.
     """
-    if _exists(con, f"coinbase:{sym}-USD:close"):
+    if series_exists(con, f"coinbase:{sym}-USD:close"):
         return "crypto"
-    if _exists(con, f"yahoo:{sym}:close_raw"):
+    if series_exists(con, f"yahoo:{sym}:close_raw"):
         return "equity"
     raise UnknownSource(sym)
 

@@ -37,13 +37,35 @@ def dumps(obj: Any) -> str:
 class Server:
     def __init__(self, db_path: str):
         self.db_path = db_path
-        self.methods = {"ping": self.ping}
+        self.methods = {"ping": self.ping, "backtest_run": self.backtest_run}
 
     def ping(self, _params: Any) -> dict:
         import numpy
         import pandas
 
         return {"version": __version__, "pandas": pandas.__version__, "numpy": numpy.__version__}
+
+    def backtest_run(self, params: Any) -> dict:
+        from . import backtest, db  # imported on first use: keeps startup (ping) light
+
+        if not isinstance(params, dict):
+            raise RpcError(-32602, "params must be an object")
+        for k in params:
+            if k not in ("rule", "as_of"):
+                raise RpcError(-32602, f"unknown field: {k}")
+        for k in ("rule", "as_of"):
+            if k not in params:
+                raise RpcError(-32602, f"missing field: {k}")
+        try:
+            con = db.open_ro(self.db_path)
+        except db.DatabaseNotFound:
+            raise RpcError(-32602, "database not found") from None
+        try:
+            return backtest.run_backtest(con, params["rule"], params["as_of"])
+        except backtest.RuleError as e:
+            raise RpcError(-32602, str(e)) from None
+        finally:
+            con.close()
 
     def handle(self, line: bytes) -> str | None:
         """Return the response line for one request, or None for a notification."""
