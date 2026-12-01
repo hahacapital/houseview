@@ -144,28 +144,23 @@ def test_sensitivity_in_result(golden):
 
 
 def test_warnings():
-    small = "样本太少：只有 1 笔交易，结论不可靠"
+    def small(n):
+        return f"样本太少：只有 {n} 笔交易，结论不可靠"
+
     rev = "序列 a 有修订，已按每天当时能看到的版本计算"
-    assert sweep.merge_warnings([small, rev], [rev], 0) == [
-        small,
-        rev,
-        "样本太少：只有 0 笔交易，结论不可靠",
-    ]
-    assert sweep.merge_warnings([rev], [small, rev], 1) == [rev, small]
-    assert sweep.merge_warnings([], [], 25) == []
+    # only the test-period sample-size warning is kept (first, as in backtest_run); the rest unioned
+    assert sweep.merge_warnings([small(5), rev], [small(3), rev], 5, 3) == [small(3), rev]
+    assert sweep.merge_warnings([small(1), rev], [rev], 1, 25) == [rev]  # test has enough trades
+    assert sweep.merge_warnings([small(2)], [small(2)], 2, 2) == [small(2)]
+    assert sweep.merge_warnings([], [], 25, 25) == []
 
 
 def test_warnings_in_result(golden):
     r = run_sweep(golden)
     best = r["rows"][r["best"]]
-    train = single(golden, best["params"], TRAIN)["warnings"]
-    test = single(golden, best["params"], TEST)["warnings"]
     assert best["train"]["trades"] == 5 and best["test"]["trades"] == 3
-    assert r["warnings"] == [
-        "样本太少：只有 5 笔交易，结论不可靠",  # from the train period
-        "样本太少：只有 3 笔交易，结论不可靠",  # the best's test trades
-    ]
-    assert r["warnings"] == sweep.merge_warnings(train, test, 3)
+    # the train period's "5 trades" warning is dropped; only the best's test trades are reported
+    assert r["warnings"] == ["样本太少：只有 3 笔交易，结论不可靠"]
 
 
 def test_sources_built_once(golden, monkeypatch):
