@@ -15,6 +15,7 @@ accounts:
       - { symbol: VTI, kind: etf, units: "30", costPerUnit: "300" }
       - { symbol: BND, kind: etf, units: "50", costPerUnit: "73" }
       - { symbol: JNJ, kind: stock, units: "20", costPerUnit: "155" }
+      - { symbol: KO, kind: stock, units: "40", costPerUnit: "60" }
     universe: [VTI, VXUS, BND, JNJ, PG, KO, XOM]
     monthlyContribution: { day: 1, amount: "1000" }
     tradeProb: 0.05
@@ -29,6 +30,7 @@ accounts:
     initialPositions:
       - { symbol: JPM, kind: stock, units: "2.5", costPerUnit: "240" }
       - { symbol: VTI, kind: etf, units: "1.2345", costPerUnit: "295" }
+      - { symbol: HD, kind: stock, units: "1.5", costPerUnit: "380" }
     universe: [JPM, HD, VTI]
     tradeProb: 0.05
     fee: { perTrade: "0", pct: "0" }

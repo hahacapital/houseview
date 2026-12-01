@@ -1,0 +1,14 @@
+import { z } from "zod";
+import { zUtc } from "./decimal.js";
+
+export const zManifest = z.object({
+	scenario: z.string(),
+	seed: z.number().int(),
+	asOf: zUtc,
+	specCommit: z.literal("d3236933aaa0"),
+	createdAt: zUtc,
+	seriesCount: z.number().int().nonnegative(),
+	/** Relative path (posix) to sha256 hex of the file. */
+	files: z.record(z.string(), z.string()),
+});
+export type Manifest = z.output<typeof zManifest>;
