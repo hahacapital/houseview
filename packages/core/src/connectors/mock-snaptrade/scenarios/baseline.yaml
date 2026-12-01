@@ -1,0 +1,68 @@
+# Fictional generic portfolio. Decimal fields are quoted strings on purpose.
+# IBKR fee: perTrade is USD 1 per trade (not per share).
+name: baseline
+seed: 20261201
+startDate: "2025-12-01"
+accounts:
+  - key: ibkr
+    name: Mock IBKR
+    institution: Mock IBKR
+    brokerageSlug: INTERACTIVE-BROKERS
+    assetKind: equity
+    fractional: false
+    initialCash: "20000"
+    initialPositions:
+      - { symbol: VTI, kind: etf, units: "30", costPerUnit: "300" }
+      - { symbol: BND, kind: etf, units: "50", costPerUnit: "73" }
+      - { symbol: JNJ, kind: stock, units: "20", costPerUnit: "155" }
+    universe: [VTI, VXUS, BND, JNJ, PG, KO, XOM]
+    monthlyContribution: { day: 1, amount: "1000" }
+    tradeProb: 0.05
+    fee: { perTrade: "1", pct: "0" }
+  - key: robinhood
+    name: Mock Robinhood
+    institution: Mock Robinhood
+    brokerageSlug: ROBINHOOD
+    assetKind: equity
+    fractional: true
+    initialCash: "3000"
+    initialPositions:
+      - { symbol: JPM, kind: stock, units: "2.5", costPerUnit: "240" }
+      - { symbol: VTI, kind: etf, units: "1.2345", costPerUnit: "295" }
+    universe: [JPM, HD, VTI]
+    tradeProb: 0.05
+    fee: { perTrade: "0", pct: "0" }
+  - key: coinbase
+    name: Mock Coinbase
+    institution: Mock Coinbase
+    brokerageSlug: COINBASE
+    assetKind: crypto
+    fractional: true
+    initialCash: "2000"
+    initialPositions:
+      - { symbol: BTC, kind: crypto, units: "0.02", costPerUnit: "90000" }
+      - { symbol: ETH, kind: crypto, units: "0.5", costPerUnit: "3000" }
+    universe: [BTC, ETH]
+    tradeProb: 0.03
+    fee: { perTrade: "0", pct: "0.006" }
+faults:
+  - {
+      kind: position_mismatch,
+      account: ibkr,
+      symbol: KO,
+      start: "2026-03-10",
+      end: "2026-03-20",
+      delta: "-5",
+    }
+  - {
+      kind: missing_cost_basis,
+      account: robinhood,
+      symbol: HD,
+      start: "2026-05-01",
+    }
+  - {
+      kind: auth_disabled,
+      account: coinbase,
+      start: "2026-07-14",
+      end: "2026-07-18",
+    }
