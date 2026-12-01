@@ -120,6 +120,72 @@ describe("daemon down", () => {
 	});
 });
 
+describe("engine-backed tools", () => {
+	const FAKE = fileURLToPath(
+		new URL("../../core/test/support/fake-engine.mjs", import.meta.url),
+	);
+	const rule = {
+		asset: "TST",
+		signal: "1 > 0",
+		period: { start: "2026-01-05", end: "2026-01-16" },
+	};
+	async function inProcess(home: string): Promise<Client> {
+		const server = createShim({ home });
+		const [a, b] = InMemoryTransport.createLinkedPair();
+		await server.connect(a);
+		const c = new Client({ name: "test", version: "0.0.0" });
+		clients.push(c);
+		await c.connect(b);
+		return c;
+	}
+
+	test("backtest_run waits past the 10 s rpc default for a slow engine", async () => {
+		const h = mkdtempSync(join(tmpdir(), "hv-s-"));
+		const d = await startDaemon({
+			home: h,
+			dataengineCommand: [
+				process.execPath,
+				FAKE,
+				"--backtest",
+				"--delay=11000",
+			],
+		});
+		try {
+			const c = await inProcess(h);
+			const t0 = Date.now();
+			const r = await c.callTool(
+				{ name: "backtest_run", arguments: { rule } },
+				undefined,
+				{ timeout: 60_000 },
+			);
+			expect(Date.now() - t0).toBeGreaterThan(10_000);
+			expect(r.isError, text(r)).toBeFalsy();
+			expect(JSON.parse(text(r)).runId).toMatch(/^[0-9a-f]{16}$/);
+		} finally {
+			await d.close();
+			rmSync(h, { recursive: true, force: true });
+		}
+	}, 30_000);
+
+	test("an engine timeout is an error naming DataEngine 不可用：超时", async () => {
+		const h = mkdtempSync(join(tmpdir(), "hv-s-"));
+		const d = await startDaemon({
+			home: h,
+			dataengineCommand: [process.execPath, FAKE], // never answers backtest_run
+			dataengineTimeouts: { timeoutMs: 200 },
+		});
+		try {
+			const c = await inProcess(h);
+			const r = await c.callTool({ name: "backtest_run", arguments: { rule } });
+			expect(r.isError).toBe(true);
+			expect(text(r)).toBe("DataEngine 不可用：超时");
+		} finally {
+			await d.close();
+			rmSync(h, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("robustness", () => {
 	test("connection closed by daemon gives isError, shim survives", async () => {
 		const h = mkdtempSync(join(tmpdir(), "hv-s-"));

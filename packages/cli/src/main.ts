@@ -42,6 +42,7 @@ import {
 	startDaemon,
 	stateDate,
 	syncBrokerage,
+	toolCallTimeoutMs,
 } from "@houseview/core";
 import {
 	TOKEN_TTL_MAX_SEC,
@@ -494,11 +495,16 @@ export async function run(
 				throw new Error("--args is not valid JSON");
 			}
 			try {
-				const r = (await rpc(home, "tools.call", {
-					name,
-					arguments: args,
-					...(o.token === undefined ? {} : { token: o.token }),
-				})) as { result: unknown };
+				const r = (await rpc(
+					home,
+					"tools.call",
+					{
+						name,
+						arguments: args,
+						...(o.token === undefined ? {} : { token: o.token }),
+					},
+					{ timeoutMs: toolCallTimeoutMs(name) },
+				)) as { result: unknown };
 				out(json(r.result));
 			} catch (e) {
 				fail(e);
@@ -526,11 +532,16 @@ export async function run(
 		token: string | undefined,
 	): Promise<void> => {
 		try {
-			const r = (await rpc(home, "tools.call", {
-				name,
-				arguments: args,
-				...(token === undefined ? {} : { token }),
-			})) as { result: unknown };
+			const r = (await rpc(
+				home,
+				"tools.call",
+				{
+					name,
+					arguments: args,
+					...(token === undefined ? {} : { token }),
+				},
+				{ timeoutMs: toolCallTimeoutMs(name) },
+			)) as { result: unknown };
 			out(json(r.result));
 		} catch (e) {
 			if (e instanceof DaemonNotRunning) {

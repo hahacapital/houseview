@@ -1,5 +1,33 @@
 import net from "node:net";
 import { join } from "node:path";
+// The supervisor module only uses node builtins, so the shim can still load this file.
+import {
+	DEFAULT_METHOD_TIMEOUTS,
+	DEFAULT_TIMEOUT_MS,
+} from "../dataengine/supervisor.js";
+
+/** Default wait for one daemon call. */
+export const RPC_TIMEOUT_MS = 10_000;
+/** Extra wait on top of the engine's own timeout, so the daemon's -32003 arrives first. */
+export const ENGINE_TOOL_MARGIN_MS = 30_000;
+/** The DataEngine method each engine-backed tool calls. */
+const ENGINE_TOOL_METHODS: Record<string, string> = {
+	backtest_run: "backtest_run",
+	backtest_sweep: "backtest_sweep",
+};
+
+/**
+ * How long a client waits for tools.call of `tool`: engine-backed tools get the
+ * supervisor's default timeout for their method plus a margin, others the rpc default.
+ */
+export function toolCallTimeoutMs(tool: string): number {
+	if (!Object.hasOwn(ENGINE_TOOL_METHODS, tool)) return RPC_TIMEOUT_MS;
+	const method = ENGINE_TOOL_METHODS[tool] as string;
+	const engine = Object.hasOwn(DEFAULT_METHOD_TIMEOUTS, method)
+		? (DEFAULT_METHOD_TIMEOUTS[method] as number)
+		: DEFAULT_TIMEOUT_MS;
+	return engine + ENGINE_TOOL_MARGIN_MS;
+}
 
 export class DaemonNotRunning extends Error {
 	constructor() {
@@ -25,7 +53,7 @@ export function rpc(
 	params?: object,
 	o: { timeoutMs?: number } = {},
 ): Promise<unknown> {
-	const timeoutMs = o.timeoutMs ?? 10_000;
+	const timeoutMs = o.timeoutMs ?? RPC_TIMEOUT_MS;
 	return new Promise((resolve, reject) => {
 		const sock = net.createConnection(join(home, "run", "houseviewd.sock"));
 		let buf = "";

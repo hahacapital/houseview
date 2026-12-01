@@ -3,12 +3,22 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { startDaemon } from "@houseview/core";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	describe,
+	expect,
+	test,
+	vi,
+} from "vitest";
 import {
 	GOLDEN_RULE,
 	GOLDEN_TOTAL_RETURN,
 	makeFixture,
 } from "../../core/test/support/golden-series.js";
+import { run } from "../src/main.js";
 
 const hasUv = spawnSync("uv", ["--version"]).status === 0;
 const main = join(
@@ -117,6 +127,90 @@ describe.skipIf(!hasUv)("backtest CLI on a real daemon", () => {
 			}
 		} finally {
 			hv("daemon", "stop");
+		}
+	});
+});
+
+describe("engine-backed tools through the CLI rpc client", () => {
+	const FAKE = fileURLToPath(
+		new URL("../../core/test/support/fake-engine.mjs", import.meta.url),
+	);
+	let h: string;
+	const ruleYaml = (start: string) =>
+		`asset: TST\nsignal: '1 > 0'\nperiod: {start: ${start}, end: 2026-01-16}\n`;
+	beforeAll(() => {
+		h = mkdtempSync(join(tmpdir(), "hv-btto-"));
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+	afterAll(() => rmSync(h, { recursive: true, force: true }));
+
+	test("tool call and backtest run wait past the 10 s rpc default", async () => {
+		const d = await startDaemon({
+			home: h,
+			dataengineCommand: [
+				process.execPath,
+				FAKE,
+				"--backtest",
+				"--delay=11000",
+			],
+		});
+		try {
+			const file = join(h, "rule.yaml");
+			writeFileSync(file, ruleYaml("2026-01-05"));
+			const env = { HOUSEVIEW_HOME: h };
+			const a: string[] = [];
+			const b: string[] = [];
+			const args = JSON.stringify({
+				rule: {
+					asset: "TST",
+					signal: "1 > 0",
+					period: { start: "2026-01-06", end: "2026-01-16" },
+				},
+			});
+			const t0 = Date.now();
+			await Promise.all([
+				run(["backtest", "run", "--rule", file], env, (s) => a.push(s)),
+				run(["tool", "call", "backtest_run", "--args", args], env, (s) =>
+					b.push(s),
+				),
+			]);
+			expect(Date.now() - t0).toBeGreaterThan(10_000);
+			for (const out of [a, b])
+				expect(JSON.parse(out.join("\n")).runId).toMatch(/^[0-9a-f]{16}$/);
+		} finally {
+			await d.close();
+		}
+	}, 30_000);
+
+	test("an engine timeout exits 1 with -32003 DataEngine 不可用：超时", async () => {
+		const d = await startDaemon({
+			home: h,
+			dataengineCommand: [process.execPath, FAKE], // never answers backtest_run
+			dataengineTimeouts: { timeoutMs: 200 },
+		});
+		try {
+			const file = join(h, "rule2.yaml");
+			writeFileSync(file, ruleYaml("2026-01-07"));
+			const err: string[] = [];
+			vi.spyOn(process.stderr, "write").mockImplementation((s) => {
+				err.push(String(s));
+				return true;
+			});
+			vi.spyOn(process, "exit").mockImplementation((c) => {
+				throw new Error(`exit ${c}`);
+			});
+			await expect(
+				run(
+					["backtest", "run", "--rule", file],
+					{ HOUSEVIEW_HOME: h },
+					() => {},
+				),
+			).rejects.toThrow("exit 1");
+			expect(err.join("")).toBe("error -32003: DataEngine 不可用：超时\n");
+		} finally {
+			await d.close();
 		}
 	});
 });

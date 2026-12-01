@@ -56,6 +56,11 @@ export interface StartOptions {
 	 * houseview_dataengine --db <home>/series/series.sqlite`).
 	 */
 	dataengineCommand?: string[];
+	/** Test seam: DataEngine timeouts (default 120 s, backtest_sweep 300 s). */
+	dataengineTimeouts?: {
+		timeoutMs?: number;
+		timeouts?: Partial<Record<string, number>>;
+	};
 	/**
 	 * @internal Test-only hooks to simulate races deterministically.
 	 * Not part of the supported API.
@@ -206,6 +211,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 		dataengine = new DataEngine({
 			dbPath: seriesPath,
 			command: o.dataengineCommand,
+			...o.dataengineTimeouts,
 		});
 		const ctx: ToolContext = {
 			ledger: new Ledger(home),

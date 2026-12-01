@@ -11,12 +11,17 @@ import {
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DateTime } from "luxon";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { toolCallTimeoutMs } from "../src/daemon/client.js";
 import { AlreadyRunning, acquireLock } from "../src/daemon/lock.js";
 import { type Daemon, startDaemon } from "../src/daemon/server.js";
 import { StateStore } from "../src/state/store.js";
 
+const FAKE_ENGINE = fileURLToPath(
+	new URL("./support/fake-engine.mjs", import.meta.url),
+);
 let home: string;
 const daemons: Daemon[] = [];
 const conns: net.Socket[] = [];
@@ -170,6 +175,32 @@ describe("daemon", () => {
 		});
 		expect(r.error?.code).toBe(-32003);
 		expect(r.error?.message).toMatch(/^DataEngine 不可用：/);
+		const s = await rpc(d, "daemon.status", {});
+		expect(s.result.pid).toBe(process.pid);
+	});
+
+	test("a DataEngine timeout is -32003 DataEngine 不可用：超时, daemon keeps answering", async () => {
+		const d = await startDaemon({
+			home,
+			clock,
+			dataengineCommand: [process.execPath, FAKE_ENGINE], // never answers backtest_run
+			dataengineTimeouts: { timeoutMs: 200 },
+		});
+		daemons.push(d);
+		const r = await rpc(d, "tools.call", {
+			name: "backtest_run",
+			arguments: {
+				rule: {
+					asset: "TST",
+					signal: "1 > 0",
+					period: { start: "2026-01-05", end: "2026-01-16" },
+				},
+			},
+		});
+		expect(r.error).toEqual({
+			code: -32003,
+			message: "DataEngine 不可用：超时",
+		});
 		const s = await rpc(d, "daemon.status", {});
 		expect(s.result.pid).toBe(process.pid);
 	});
@@ -566,5 +597,14 @@ describe("lock", () => {
 		writeFileSync(path, "1"); // someone else took over
 		l.release();
 		expect(existsSync(path)).toBe(true);
+	});
+});
+
+describe("client rpc timeouts", () => {
+	test("engine-backed tools wait for the engine's timeout plus 30 s, others 10 s", () => {
+		expect(toolCallTimeoutMs("backtest_run")).toBe(150_000);
+		expect(toolCallTimeoutMs("backtest_sweep")).toBe(330_000);
+		expect(toolCallTimeoutMs("series_search")).toBe(10_000);
+		expect(toolCallTimeoutMs("constructor")).toBe(10_000);
 	});
 });
