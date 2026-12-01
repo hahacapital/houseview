@@ -7,7 +7,13 @@
 	},
 	"files": {
 		"ignoreUnknown": false,
-		"includes": ["**", "!docs", "!plans", "!pnpm-lock.yaml"]
+		"includes": [
+			"**",
+			"!docs",
+			"!plans",
+			"!pnpm-lock.yaml",
+			"!**/test/fixtures/snaptrade-api-*.yaml"
+		]
 	},
 	"formatter": {
 		"enabled": true,
