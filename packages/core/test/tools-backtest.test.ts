@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Num } from "@houseview/protocol";
 import { DateTime } from "luxon";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
@@ -542,6 +543,34 @@ describe("backtest tools without the real engine", () => {
 		);
 		expect(r?.slice(0, 2)).toEqual(["failed", -32003]);
 		expect(String(r?.[2])).not.toMatch(/secret|boom|abc/);
+	}, 30_000);
+
+	test("over 200 trades keeps the last 200 (with the open one) and their original refs", async () => {
+		const fake = fileURLToPath(
+			new URL("./support/fake-engine.mjs", import.meta.url),
+		);
+		const ctx = mkCtx(
+			home,
+			engine([process.execPath, fake, "--backtest", "--trades=250"]),
+		);
+		const r = (await callTool(
+			ctx,
+			"backtest_run",
+			{ rule: { ...RULE, signal: "2 > 1" } },
+			"all",
+		)) as Any;
+		expect(r.trades_truncated).toBe(true);
+		expect(r.trades).toHaveLength(200);
+		expect(r.trades[0].entry_price.value).toBe(150);
+		expect(r.trades[0].entry_price.ref).toBe(
+			`bt:${r.runId}:${encodeURIComponent("/result/trades/50/entry_price")}`,
+		);
+		expect(r.trades[199].open).toBe(true);
+		expect(r.trades[199].entry_price.value).toBe(349);
+		expect(r.trades[199].pnl.ref).toBe(
+			`bt:${r.runId}:${encodeURIComponent("/result/trades/249/pnl")}`,
+		);
+		expectResolvable(ctx, r, r.runId);
 	}, 30_000);
 
 	test("an engine -32602 is invalid_args with its message", async () => {

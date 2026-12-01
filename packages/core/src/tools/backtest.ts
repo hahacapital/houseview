@@ -18,6 +18,7 @@ import { atomicCreateText } from "../store/files.js";
 import { isoUtc } from "../time.js";
 import { type ToolContext, ToolFailed } from "./context.js";
 
+/** backtest_run returns at most this many trades: the last ones, with trades_truncated set. */
 export const MAX_TRADES = 200;
 const BAD_OUTPUT = "DataEngine 返回格式不对";
 
@@ -220,6 +221,8 @@ export async function backtestRun(ctx: ToolContext, a: { rule: BacktestRule }) {
 	);
 	const r = rec.result;
 	const { num, metrics } = numsFor(runId);
+	// Keep the most recent trades (the open one is last); refs keep the original indexes.
+	const firstTrade = Math.max(0, r.trades.length - MAX_TRADES);
 	return {
 		runId,
 		asOf: rec.asOf,
@@ -230,8 +233,8 @@ export async function backtestRun(ctx: ToolContext, a: { rule: BacktestRule }) {
 		warmup_end: r.warmup_end,
 		metrics: metrics(r.metrics, "/result/metrics"),
 		benchmark: metrics(r.benchmark, "/result/benchmark"),
-		trades: r.trades.slice(0, MAX_TRADES).map((t, i) => {
-			const p = `/result/trades/${i}`;
+		trades: r.trades.slice(firstTrade).map((t, k) => {
+			const p = `/result/trades/${firstTrade + k}`;
 			return {
 				entry_date: t.entry_date,
 				entry_price: num(`${p}/entry_price`, t.entry_price),

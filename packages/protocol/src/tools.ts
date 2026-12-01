@@ -105,7 +105,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
 		name: "backtest_run",
 		scope: "backtest",
 		description:
-			"按规则回测一个标的，每天只用当天能看到的历史数据，返回指标、基准、交易和月末资金曲线，每个数字带 ref；结果只是历史回测，不是投资建议。",
+			"按规则回测一个标的，每天只用当天能看到的历史数据，返回指标、基准、交易（超过 200 笔时只给最后 200 笔）和月末资金曲线，每个数字带 ref；结果只是历史回测，不是投资建议。",
 		input: z.strictObject({ rule: zBacktestRule }),
 	},
 	{
