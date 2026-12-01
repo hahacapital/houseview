@@ -161,12 +161,23 @@ def test_bad_split_ratio_ignored(bad):
     s = pit.PitSource(Source("close", "Q"), rows)
     assert list(s.observations_at("2026-01-07T00:00:00Z").values) == [80.0]
     assert s.split_factor_between("2026-01-01", "2026-01-31") == 1.0
-    b, _ = s.backadjusted()
-    assert list(b.values) == [80.0] and s.scale_at("2026-01-01T00:00:00Z") == 1.0
+    _, epochs = s.epoch_views()
+    assert len(epochs) == 1 and list(epochs[0][1]) == [80.0]  # invalid split opens no epoch
+
+
+def assert_epoch_identity(s, rows, i):
+    """observations_at(i) is bit-identical to epoch_views(): values[A <= i] of the epoch at i."""
+    a, epochs = s.epoch_views()
+    vals = [v for st, v in epochs if st <= i][-1]  # epochs[0] starts at ""
+    dates = sorted(r[1] for r in rows if not r[0].endswith(":split"))
+    got = s.observations_at(i)
+    assert list(got.index) == [d for d, av in zip(dates, a, strict=True) if av <= i], (rows, i)
+    exp = np.array([x for x, av in zip(vals, a, strict=True) if av <= i], dtype="float64")
+    assert got.to_numpy().tobytes() == exp.tobytes(), (rows, i)
 
 
 @pytest.mark.parametrize("fn", ["close", "open"])
-def test_backadjusted_matches_observations_at(fn):
+def test_epoch_views_match_observations_at(fn):
     import random
 
     rng = random.Random(7)
@@ -180,23 +191,19 @@ def test_backadjusted_matches_observations_at(fn):
     rows.append(("yahoo:Q:split", "2026-02-10", 4.0, "2026-02-10T14:30:00Z", "", "f"))
     rows.append(("yahoo:Q:split", "2026-02-20", 2.5, "2026-02-20T14:30:00Z", "", "f"))
     s = pit.PitSource(Source(fn, "Q"), rows)
-    b, a = s.backadjusted()
+    assert len(s.epoch_views()[1]) == 3
     for _ in range(300):
         day = rng.randrange(1, 29)
         inst = f"2026-02-{day:02d}T{rng.randrange(24):02d}:{rng.randrange(60):02d}:00Z"
         if rng.random() < 0.3:
             inst = f"2026-02-{rng.choice([10, 20]):02d}T14:{rng.choice([29, 30, 31])}:00Z"
-        got = s.observations_at(inst)
-        exp = b[a <= inst] * s.scale_at(inst)
-        assert list(got.index) == list(exp.index)
-        assert got.to_numpy() == pytest.approx(exp.to_numpy(), rel=1e-12)
+        assert_epoch_identity(s, rows, inst)
 
 
-def test_backadjusted_rejects_revised_and_scale_nonprice(con):
+def test_epoch_views_rejects_revised(con):
     s = pit.PitSource(Source("series", "macro:M"), rows_for(con, ["macro:M"]))
     with pytest.raises(ValueError):
-        s.backadjusted()
-    assert s.scale_at("2026-02-01T00:00:00Z") == 1.0
+        s.epoch_views()
 
 
 def _fp(open_avail, split_avail, ex="2026-07-10"):
@@ -219,7 +226,7 @@ def test_fast_path_refused(open_avail, split_avail):
     s = _fp(open_avail, split_avail)
     assert s.fast_path_ok() is False
     with pytest.raises(ValueError):
-        s.backadjusted()
+        s.epoch_views()
 
 
 @pytest.mark.parametrize(
@@ -235,7 +242,6 @@ def test_fast_path_normal_yahoo_layout(d, open_z, close_z):
         ]
         s = pit.PitSource(Source(fn, "Q"), rows)
         assert s.fast_path_ok() is True
-        b, a = s.backadjusted()
         h, m = map(int, open_z.split(":"))
         insts = [
             f"{d}T{h:02d}:{m - 1:02d}:59Z",
@@ -244,10 +250,7 @@ def test_fast_path_normal_yahoo_layout(d, open_z, close_z):
             f"{d}T{close_z}:00Z",
         ]
         for i in insts:
-            got = s.observations_at(i)
-            exp = b[a <= i] * s.scale_at(i)
-            assert list(got.index) == list(exp.index)
-            assert got.to_numpy() == pytest.approx(exp.to_numpy(), rel=1e-12)
+            assert_epoch_identity(s, rows, i)
         assert s.observations_at(insts[0])[prev] == 80.0
         assert s.observations_at(insts[1])[prev] == 20.0
 
@@ -302,21 +305,10 @@ def test_fast_path_randomized_identity():
         if not s.fast_path_ok():
             continue
         n_ok += 1
-        b, a = s.backadjusted()
-        ea, epochs = s.epoch_views()
         for _ in range(20):
             d = rng.choice(days)
             i = f"{d}T{rng.randrange(24):02d}:{rng.choice([0, 29, 30, 31, 59]):02d}:00Z"
-            got = s.observations_at(i)
-            vals = [v for st, v in epochs if st <= i][-1]  # epochs[0] starts at ""
-            ep = [x for x, av in zip(vals, ea, strict=True) if av <= i]
-            assert got.to_numpy().tobytes() == np.array(ep, dtype="float64").tobytes(), (rows, i)
-            exp = b[a <= i] * s.scale_at(i)
-            assert list(got.index) == list(exp.index), (rows, i)
-            assert got.to_numpy() == pytest.approx(exp.to_numpy(), rel=1e-12, nan_ok=True), (
-                rows,
-                i,
-            )
+            assert_epoch_identity(s, rows, i)
     assert n_ok > 30
 
 
@@ -330,7 +322,7 @@ def test_epoch_views_unseen_split_does_not_touch_values():
     a, epochs = s.epoch_views()
     assert a == ["2026-01-05T21:00:00Z", "2026-01-06T21:00:00Z"]
     assert [st for st, _ in epochs] == ["", "2026-01-06T14:30:00Z"]
-    assert epochs[0][1][0] == 100.01  # bit-exact, unlike B * scale_at
+    assert epochs[0][1][0] == 100.01  # bit-exact: the unseen split leaves no trace
     assert epochs[1][1][0] == 100.01 / 3
     assert s.observations_at("2026-01-05T21:00:00Z").iloc[0] == 100.01
     with pytest.raises(ValueError):
