@@ -2,6 +2,7 @@
 
 import copy
 import json
+import math
 import sqlite3
 
 import pytest
@@ -80,7 +81,7 @@ def make_db(
     if split is not None:
         ex, ratio = split
         add("yahoo:TST:split", ex, f"{ex}T14:30:00Z", ratio)
-        series.append(("yahoo:TST:split", "TST split", "yahoo", "x", "event", None, "h-yahoo", ""))
+        series.append(("yahoo:TST:split", "TST split", "yahoo", "x", "event", None, "", ""))
     rows.extend(extra)
     con.executemany("INSERT INTO observations VALUES (?,?,?,?,?,?)", rows)
     con.executemany("INSERT INTO series VALUES (?,?,?,?,?,?,?,?)", series)
@@ -134,6 +135,31 @@ BENCH = [10000.0] + [SHB * c for c in CLOSES[1:]]
 BENCH_DD = 105 / 109 - 1  # peak at the day-7 close 109, trough at the day-9 close 105
 
 
+def hand_sharpe(eq):
+    """Sharpe straight from the formula: r_i = E_i/E_{i-1} - 1; mean(r)/std(r, ddof=1) x sqrt(252)."""
+    r = [eq[i] / eq[i - 1] - 1 for i in range(1, len(eq))]
+    mean = sum(r) / len(r)
+    var = sum((x - mean) ** 2 for x in r) / (len(r) - 1)
+    return mean / math.sqrt(var) * math.sqrt(252)
+
+
+# Calendar days 2026-01-05 -> 2026-01-16 = 11, so cagr = (E_10 / E_1) ** (365.25 / 11) - 1.
+CAGR = (EQUITY[-1] / 10000) ** (365.25 / 11) - 1
+BENCH_CAGR = (SHB * 112 / 10000) ** (365.25 / 11) - 1  # = 39.312096052 (reviewer, independently)
+SHARPE = hand_sharpe(EQUITY)  # = 9.351386961109 (reviewer, independently)
+BENCH_SHARPE = hand_sharpe(BENCH)  # = 7.409175525957 (reviewer, independently)
+
+
+def close_to(x):
+    return pytest.approx(x, rel=1e-9, abs=1e-9)
+
+
+def test_hand_values_match_independent_review():
+    assert SHARPE == close_to(9.351386961109)
+    assert BENCH_SHARPE == close_to(7.409175525957)
+    assert BENCH_CAGR == close_to(39.312096052)
+
+
 def test_golden_trades(golden):
     r = run(golden)
     t1, t2 = r["trades"]
@@ -169,6 +195,8 @@ def test_golden_equity_and_metrics(golden):
     assert mt["exposure"] == 0.6  # held at the close on d3,d4,d5,d6,d9,d10 = 6/10
     assert mt["trades"] == 1  # the open trade is not counted
     assert mt["win_rate"] == 1.0  # 1 closed trade, PNL1 > 0
+    assert mt["cagr"] == close_to(CAGR)
+    assert mt["sharpe"] == close_to(SHARPE)
     assert r["asset"] == "TST" and r["kind"] == "equity"
     assert r["period"] == {"start": "2026-01-05", "end": "2026-01-16"}
     assert r["days"] == 10
@@ -197,6 +225,8 @@ def test_golden_benchmark(golden):
     b = r["benchmark"]
     assert b["total_return"] == approx(SHB * 112 / 10000 - 1)
     assert b["max_drawdown"] == approx(BENCH_DD)
+    assert b["cagr"] == close_to(BENCH_CAGR)
+    assert b["sharpe"] == close_to(BENCH_SHARPE)
     assert b["exposure"] == 0.9  # held from the day-2 close on
     assert b["trades"] == 0 and b["win_rate"] is None  # no closed trade
 
@@ -237,6 +267,17 @@ def test_golden_data_notes(golden):
 # ---- split while holding: 1-for-4 on day 5, raw prices from day 5 on are a quarter ----
 
 
+def test_open_trade_entry_price_adjusted_to_last_day(tmp_path):
+    # split on day 10 while the second trade (entered day 9 at 106.106) is still open
+    opens = OPENS[:9] + [OPENS[9] / 4]
+    closes = CLOSES[:9] + [CLOSES[9] / 4]
+    con = make_db(str(tmp_path / "s.db"), opens=opens, closes=closes, split=("2026-01-16", 4.0))
+    t2 = run(con)["trades"][1]
+    assert t2["open"] is True
+    assert t2["shares"] == approx(SH2 * 4) and t2["entry_price"] == approx(E2 / 4)
+    assert t2["shares"] * t2["entry_price"] * 1.001 == close_to(C2)
+
+
 def test_split_while_holding(tmp_path):
     opens = OPENS[:4] + [o / 4 for o in OPENS[4:]]
     closes = CLOSES[:4] + [c / 4 for c in CLOSES[4:]]
@@ -246,7 +287,11 @@ def test_split_while_holding(tmp_path):
     # shares x4 on the ex-date before the open; prices /4: every equity value is unchanged
     # (x4 and /4 are exact in binary floating point), so there is no jump from day 4 to day 5.
     assert t1["shares"] == approx(SH1 * 4)
-    assert t1["entry_price"] == approx(E1)  # raw fill before the split
+    # one share basis per trade, the exit date's: the raw 102.102 entry fill is adjusted by the split
+    assert t1["entry_price"] == approx(E1 / 4)
+    # shares x entry_price x (1 + fee) = cash committed; shares x exit_price x (1 - fee) = proceeds
+    assert t1["shares"] * t1["entry_price"] * 1.001 == close_to(10000)
+    assert t1["shares"] * t1["exit_price"] * 0.999 == close_to(C2)
     assert t1["exit_price"] == approx(X1 / 4)  # 27.5 x 0.999
     assert t1["pnl"] == approx(PNL1)
     assert t2["shares"] == approx(SH2 * 4) and t2["entry_price"] == approx(E2 / 4)
@@ -256,6 +301,7 @@ def test_split_while_holding(tmp_path):
     assert [e["value"] for e in r["benchmark_equity"]] == [approx(v) for v in BENCH]
     ids = [d["id"] for d in r["data"]]
     assert ids == ["test:sig", "yahoo:TST:close_raw", "yahoo:TST:open_raw", "yahoo:TST:split"]
+    assert r["data"][3]["connector_hash"] is None  # stored as "" in the series table
 
 
 def test_missing_close_on_ex_date_carries_split_adjusted_close(tmp_path):
@@ -361,7 +407,15 @@ def test_short_period_benchmark_is_null(tmp_path):
     rule = {**RULE, "period": {"start": "2026-01-16", "end": "2026-01-17"}}
     r = run(make_db(str(tmp_path / "b.db")), rule)
     assert r["days"] == 1
-    assert all(v is None for v in r["benchmark"].values())
+    assert r["benchmark"] == {
+        "total_return": None,
+        "cagr": None,
+        "max_drawdown": None,
+        "sharpe": None,
+        "win_rate": None,
+        "trades": 0,
+        "exposure": None,
+    }
     assert r["metrics"]["total_return"] == 0.0
 
 

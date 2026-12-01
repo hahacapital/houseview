@@ -20,9 +20,12 @@ Day loop, for each trading day d in [period.start, period.end] (days on which th
 Benchmark (buy and hold) is the same loop with the signal true on every day: it buys at the first valid
 open after the first trading day, pays the buy costs once and is never sold.
 
-A trade's shares are the shares held at its exit (or at the last close if open), i.e. after splits;
-entry_price/exit_price are the raw fill prices including slippage; pnl and return are after all costs,
-return = pnl / cash committed at entry. An open trade is valued at the last close without exit costs.
+Each trade is reported on one share basis, the one at its exit date (for an open trade, the last day):
+shares are the shares held then (after any splits during the trade); entry_price is the raw entry fill
+(including slippage) divided by the split ratios with entry_date < ex-date <= exit date, so it is split-adjusted
+to the exit date; exit_price is the raw exit fill. Hence shares x entry_price x (1 + fee) = cash committed
+and shares x exit_price x (1 - fee) = proceeds. pnl and return are after all costs, return = pnl / cash
+committed at entry. An open trade is valued at the last close without exit costs.
 """
 
 import json
@@ -68,10 +71,12 @@ class Rule:
     end: str
 
 
-def _fields(obj: Any, name: str, required: Sequence[str], optional: Sequence[str]) -> dict:
+def _fields(
+    obj: Any, name: str, required: Sequence[str], optional: Sequence[str], prefix: str = ""
+) -> dict:
+    """obj must be an object with all required keys and no keys outside required + optional."""
     if not isinstance(obj, dict):
         raise RuleError(f"{name} must be an object")
-    prefix = "" if name == "rule" else f"{name}."
     for k in obj:
         if k not in required and k not in optional:
             raise RuleError(f"unknown field: {prefix}{k}")
@@ -99,6 +104,12 @@ def _signal_error(e: ExprError) -> RuleError:
     return RuleError(f"signal error at {e.pos}: {e.message}")
 
 
+def request(params: Any) -> tuple[Any, Any]:
+    """(rule, as_of) from backtest_run's JSON-RPC params; raises RuleError."""
+    p = _fields(params, "params", ("rule", "as_of"), ())
+    return p["rule"], p["as_of"]
+
+
 def validate(rule: Any, as_of: Any) -> Rule:
     """Check the rule against the v1 rule shape; raises RuleError with an English message."""
     try:
@@ -114,11 +125,14 @@ def validate(rule: Any, as_of: Any) -> Rule:
     for k, allowed in VALUES.items():
         if k in rule and rule[k] != allowed:
             raise RuleError(f'{k} must be "{allowed}"')
-    costs = {**DEFAULT_COSTS, **_fields(rule.get("costs", {}), "costs", (), tuple(DEFAULT_COSTS))}
+    costs = {
+        **DEFAULT_COSTS,
+        **_fields(rule.get("costs", {}), "costs", (), tuple(DEFAULT_COSTS), "costs."),
+    }
     for k, v in costs.items():
         if not (_number(v) and 0 <= v <= 100):
             raise RuleError(f"costs.{k} must be a number between 0 and 100")
-    period = _fields(rule["period"], "period", ("start", "end"), ())
+    period = _fields(rule["period"], "period", ("start", "end"), (), "period.")
     start = _date(period["start"], "period.start")
     end = _date(period["end"], "period.end")
     if start >= end:
@@ -205,7 +219,7 @@ def _simulate(
                 notional = shares * price
                 cash = notional - notional * fee
                 pnl = cash - entry["cash"]
-                sim.trades.append(_trade(entry, ds, price, shares, pnl, False))
+                sim.trades.append(_trade(entry, ds, ds, price, shares, pnl, splits))
                 shares, long = 0.0, False
             pending = None
         while ci < len(closes) and closes[ci][0] <= ds:
@@ -230,27 +244,30 @@ def _simulate(
         prev = ds
     if long:
         pnl = sim.equity[-1] - entry["cash"]
-        sim.trades.append(_trade(entry, None, None, shares, pnl, True))
+        sim.trades.append(_trade(entry, days[-1].isoformat(), None, None, shares, pnl, splits))
     return sim
 
 
 def _trade(
     entry: dict,
+    basis: str,
     exit_date: str | None,
     exit_price: float | None,
     shares: float,
     pnl: float,
-    is_open: bool,
+    splits: list[tuple[str, float]],
 ) -> dict:
+    """basis: the exit date, or the last day for an open trade; entry_price is adjusted to it."""
+    adj = pit.split_factor_between(splits, entry["entry_date"], basis)
     return {
         "entry_date": entry["entry_date"],
-        "entry_price": entry["entry_price"],
+        "entry_price": entry["entry_price"] / adj,
         "exit_date": exit_date,
         "exit_price": exit_price,
         "shares": shares,
         "pnl": pnl,
         "return": pnl / entry["cash"],
-        "open": is_open,
+        "open": exit_date is None,
     }
 
 
@@ -306,7 +323,7 @@ def run_backtest(conn: sqlite3.Connection, rule: dict, as_of: str) -> dict:
         bench_metrics = metrics.summary(days, bench.equity, bench.held, [], kind)
         bench_equity = _curve(days, bench.equity)
     else:
-        bench_metrics = dict.fromkeys(strat_metrics)
+        bench_metrics = {**dict.fromkeys(strat_metrics), "trades": 0}
         bench_equity = []
 
     revised = {i for i in all_ids if _revised(by_id[i])}
@@ -334,7 +351,7 @@ def run_backtest(conn: sqlite3.Connection, rule: dict, as_of: str) -> dict:
                 "last_obs": obs[-1] if obs else None,
                 "release_lag": meta[1],
                 "revised": i in revised,
-                "connector_hash": meta[2],
+                "connector_hash": meta[2] or None,
             }
         )
 

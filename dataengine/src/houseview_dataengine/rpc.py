@@ -48,24 +48,18 @@ class Server:
     def backtest_run(self, params: Any) -> dict:
         from . import backtest, db  # imported on first use: keeps startup (ping) light
 
-        if not isinstance(params, dict):
-            raise RpcError(-32602, "params must be an object")
-        for k in params:
-            if k not in ("rule", "as_of"):
-                raise RpcError(-32602, f"unknown field: {k}")
-        for k in ("rule", "as_of"):
-            if k not in params:
-                raise RpcError(-32602, f"missing field: {k}")
         try:
-            con = db.open_ro(self.db_path)
-        except db.DatabaseNotFound:
-            raise RpcError(-32602, "database not found") from None
-        try:
-            return backtest.run_backtest(con, params["rule"], params["as_of"])
+            rule, as_of = backtest.request(params)
+            try:
+                con = db.open_ro(self.db_path)
+            except db.DatabaseNotFound:
+                raise RpcError(-32602, "database not found") from None
+            try:
+                return backtest.run_backtest(con, rule, as_of)
+            finally:
+                con.close()
         except backtest.RuleError as e:
             raise RpcError(-32602, str(e)) from None
-        finally:
-            con.close()
 
     def handle(self, line: bytes) -> str | None:
         """Return the response line for one request, or None for a notification."""
