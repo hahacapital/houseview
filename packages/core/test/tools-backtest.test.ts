@@ -17,6 +17,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { DataEngine } from "../src/dataengine/supervisor.js";
 import { ensureLayout } from "../src/paths.js";
 import { findSql } from "../src/store/series.js";
+import { escapeToken, getPointer, monthEnds } from "../src/tools/backtest.js";
 import type { ToolContext } from "../src/tools/context.js";
 import { RefNotFound, resolveRef } from "../src/tools/refs.js";
 import { callTool, listTools, ToolError } from "../src/tools/registry.js";
@@ -191,6 +192,8 @@ type Any = any;
 describe.skipIf(!hasUv)("backtest tools on the real DataEngine", () => {
 	let home: string;
 	let engine: DataEngine;
+	/** An engine that exits at once: any call to it fails with -32003. */
+	let dead: DataEngine;
 	let ctx: ToolContext;
 
 	beforeAll(() => {
@@ -199,10 +202,15 @@ describe.skipIf(!hasUv)("backtest tools on the real DataEngine", () => {
 		engine = new DataEngine({
 			dbPath: join(home, "series", "series.sqlite"),
 		});
+		dead = new DataEngine({
+			dbPath: join(home, "series", "series.sqlite"),
+			command: [process.execPath, "-e", "process.exit(3)"],
+		});
 		ctx = mkCtx(home, engine);
 	});
 	afterAll(async () => {
 		await engine.close();
+		await dead.close();
 		rmSync(home, { recursive: true, force: true });
 	});
 
@@ -281,6 +289,7 @@ describe.skipIf(!hasUv)("backtest tools on the real DataEngine", () => {
 			exit: "signal_false",
 			execution: "next_open",
 			benchmark: "buy_and_hold",
+			params: {},
 		});
 		expect(rec.result.equity).toHaveLength(10);
 		expect(rec.result.benchmark_equity).toHaveLength(10);
@@ -311,11 +320,48 @@ describe.skipIf(!hasUv)("backtest tools on the real DataEngine", () => {
 		)) as Any;
 		expect(b.runId).toBe(a.runId);
 		expect(b).toEqual(a);
+		// omitted params and {} are the same run
+		const c = (await callTool(
+			ctx,
+			"backtest_run",
+			{ rule: { ...RULE, params: {} } },
+			"all",
+		)) as Any;
+		expect(c.runId).toBe(a.runId);
 		expect(readFileSync(file).equals(before)).toBe(true);
+	}, 60_000);
+
+	test("an existing record is reused without calling the engine", async () => {
+		const a = (await callTool(
+			ctx,
+			"backtest_run",
+			{ rule: RULE },
+			"all",
+		)) as Any;
+		const offline = mkCtx(home, dead);
+		const b = (await callTool(
+			offline,
+			"backtest_run",
+			{ rule: RULE },
+			"all",
+		)) as Any;
+		expect(b).toEqual(a);
+		expect(dead.pid).toBeUndefined(); // never started
+		// a run that has no record yet does need the engine
+		const r = await codeOf(
+			callTool(
+				offline,
+				"backtest_run",
+				{ rule: { ...RULE, costs: { fee_bps: 2, slippage_bps: 2 } } },
+				"all",
+			),
+		);
+		expect(r?.slice(0, 2)).toEqual(["failed", -32003]);
 	}, 60_000);
 
 	test("an existing record is the source of truth and is never overwritten", async () => {
 		const later = mkCtx(home, engine, "2026-01-21T00:00:00Z");
+		const laterOffline = mkCtx(home, dead, "2026-01-21T00:00:00Z");
 		const a = (await callTool(
 			later,
 			"backtest_run",
@@ -332,7 +378,7 @@ describe.skipIf(!hasUv)("backtest tools on the real DataEngine", () => {
 		const text = JSON.stringify(rec);
 		writeFileSync(file, text);
 		const b = (await callTool(
-			later,
+			laterOffline,
 			"backtest_run",
 			{ rule: RULE },
 			"all",
@@ -340,6 +386,50 @@ describe.skipIf(!hasUv)("backtest tools on the real DataEngine", () => {
 		expect(b.metrics.sharpe.value).toBe(123.5);
 		expect(readFileSync(file, "utf8")).toBe(text);
 		expectResolvable(later, b, b.runId);
+	}, 60_000);
+
+	test("an existing record for a different request is a conflict, not swapped in", async () => {
+		const at = "2026-01-22T00:00:00Z";
+		const a = (await callTool(
+			mkCtx(home, engine, at),
+			"backtest_run",
+			{ rule: RULE },
+			"all",
+		)) as Any;
+		const file = join(home, "runs", "backtests", `${a.runId}.json`);
+		const rec = JSON.parse(readFileSync(file, "utf8"));
+		for (const tamper of [
+			(x: Any) => {
+				x.asOf = "2026-01-19T00:00:00Z";
+			},
+			(x: Any) => {
+				x.rule.signal = 'series("test:sig") > 0.9';
+			},
+			(x: Any) => {
+				x.rule.params = { n: 1 };
+			},
+			(x: Any) => {
+				x.kind = "backtest_sweep";
+			},
+		]) {
+			const bad = structuredClone(rec);
+			tamper(bad);
+			const text = JSON.stringify(bad);
+			writeFileSync(file, text);
+			const r = await codeOf(
+				callTool(mkCtx(home, dead, at), "backtest_run", { rule: RULE }, "all"),
+			);
+			expect(r?.[0]).toBe("failed");
+			expect(String(r?.[2])).toMatch(/^运行记录/);
+			expect(readFileSync(file, "utf8")).toBe(text);
+		}
+		const bad = structuredClone(rec);
+		bad.asOf = "2026-01-19T00:00:00Z";
+		writeFileSync(file, JSON.stringify(bad));
+		const r = await codeOf(
+			callTool(mkCtx(home, dead, at), "backtest_run", { rule: RULE }, "all"),
+		);
+		expect(r).toEqual(["failed", -32003, "运行记录冲突"]);
 	}, 60_000);
 
 	test("an engine rule error is invalid_args with the engine's message", async () => {
@@ -367,8 +457,16 @@ describe.skipIf(!hasUv)("backtest tools on the real DataEngine", () => {
 		expect(r.runId).toMatch(/^[0-9a-f]{16}$/);
 		expect(r.asOf).toBe(AS_OF);
 		expect(r.rows).toHaveLength(2);
-		expect(r.rows.map((x: Any) => x.params)).toEqual([{ t: 0.5 }, { t: 2 }]);
-		expect(Number.isInteger(r.best)).toBe(true);
+		expect(r.rows.map((x: Any) => ({ t: x.params.t.value }))).toEqual([
+			{ t: 0.5 },
+			{ t: 2 },
+		]);
+		expect(r.rows[1].params.t.ref).toBe(
+			`bt:${r.runId}:${encodeURIComponent("/result/rows/1/params/t")}`,
+		);
+		expect(Number.isInteger(r.best.value)).toBe(true);
+		expect(r.best.ref).toBe(`bt:${r.runId}:%2Fresult%2Fbest`);
+		expect(bareNumbers(r)).toEqual([]);
 		expect(r.rows[0].test.sharpe.ref).toBe(
 			`bt:${r.runId}:${encodeURIComponent("/result/rows/0/test/sharpe")}`,
 		);
@@ -389,8 +487,15 @@ describe.skipIf(!hasUv)("backtest tools on the real DataEngine", () => {
 		expect(rec.kind).toBe("backtest_sweep");
 		expect(rec.grid).toEqual(args.grid);
 		expect(rec.split).toEqual(args.split);
-		const again = (await callTool(ctx, "backtest_sweep", args, "all")) as Any;
-		expect(again.runId).toBe(r.runId);
+		// reused from the record, without the engine
+		const again = (await callTool(
+			mkCtx(home, dead),
+			"backtest_sweep",
+			args,
+			"all",
+		)) as Any;
+		expect(again).toEqual(r);
+		expect(dead.pid).toBeUndefined();
 		// grid/split are not backtest_run arguments
 		const run = await codeOf(callTool(ctx, "backtest_run", args, "all"));
 		expect(run?.[0]).toBe("invalid_args");
@@ -567,6 +672,9 @@ describe("resolveRef for bt refs", () => {
 			ref("/result/metrics"),
 			ref("/result/flag"),
 			ref(""),
+			ref("/result/metrics/a~2b"),
+			ref("/result/metrics/a~"),
+			ref("/result/metrics/c~d"),
 		])
 			expect(() => resolveRef(ctx, r), r).toThrow(RefNotFound);
 	});
@@ -578,5 +686,38 @@ describe("resolveRef for bt refs", () => {
 			"bt:00112233AABBCCDD:%2Fresult",
 		])
 			expect(() => resolveRef(ctx, r)).toThrow(/invalid ref/);
+	});
+});
+
+describe("run record helpers", () => {
+	test("escapeToken and getPointer round-trip awkward keys", () => {
+		const key = "a/b~c";
+		expect(escapeToken(key)).toBe("a~1b~0c");
+		const doc = { rows: [{ params: { [key]: 7, "~1": 8 } }] };
+		expect(getPointer(doc, `/rows/0/params/${escapeToken(key)}`)).toBe(7);
+		expect(getPointer(doc, `/rows/0/params/${escapeToken("~1")}`)).toBe(8);
+	});
+
+	test("getPointer rejects malformed escapes", () => {
+		const doc = { "a~2b": 1, "a~": 2, "~": 3 };
+		for (const p of ["/a~2b", "/a~", "/~", "/~x"])
+			expect(typeof getPointer(doc, p)).toBe("symbol");
+		expect(getPointer(doc, "/~0")).toBe(3);
+	});
+
+	test("monthEnds samples the last point of each month and the final point", () => {
+		const dates = [
+			"2026-01-29",
+			"2026-01-30",
+			"2026-02-02",
+			"2026-02-27",
+			"2026-03-02",
+			"2026-03-03",
+			"2026-03-17",
+		];
+		// Jan 30, Feb 27, and Mar 17 (the final point, not a month-end)
+		expect(monthEnds(dates)).toEqual([1, 3, 6]);
+		expect(monthEnds(["2026-01-05"])).toEqual([0]);
+		expect(monthEnds([])).toEqual([]);
 	});
 });

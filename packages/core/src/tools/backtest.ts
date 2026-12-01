@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type BacktestMetrics,
@@ -74,6 +74,7 @@ export function getPointer(doc: unknown, pointer: string): unknown {
 	if (!pointer.startsWith("/")) return MISSING;
 	let cur = doc;
 	for (const raw of pointer.slice(1).split("/")) {
+		if (/~(?![01])/.test(raw)) return MISSING; // malformed escape
 		const tok = raw.replace(/~1/g, "/").replace(/~0/g, "~");
 		if (Array.isArray(cur)) {
 			if (!/^(0|[1-9]\d*)$/.test(tok)) return MISSING;
@@ -109,35 +110,64 @@ export function readRunValue(
 		: undefined;
 }
 
-const escapeToken = (k: string) => k.replace(/~/g, "~0").replace(/\//g, "~1");
+/** RFC 6901 reference token: "~" → "~0", "/" → "~1". */
+export const escapeToken = (k: string): string =>
+	k.replace(/~/g, "~0").replace(/\//g, "~1");
 
-/**
- * Write the record once and return what the file holds. If a record with this id
- * already exists it is kept, never rewritten, and is the source of truth, so refs
- * handed out earlier keep resolving to the values they were issued with.
- */
-function persist<T>(
-	home: string,
+/** A record's identity: everything but the result. The run id is its hash. */
+function identityOf<R extends { result: unknown }>(rec: R): Omit<R, "result"> {
+	const { result: _, ...id } = rec;
+	return id;
+}
+
+/** Parse a stored record and check it belongs to this request. */
+function checkStored<T extends { result: unknown }>(
+	stored: unknown,
 	runId: string,
-	record: T,
+	identity: Omit<T, "result">,
 	schema: z.ZodType<T>,
 ): T {
-	const path = runRecordPath(home, runId);
-	const text = `${JSON.stringify(record)}\n`;
-	let stored: unknown;
-	if (atomicCreateText(path, text)) {
-		// Read back from the text written, so values match the file exactly (e.g. -0 → 0).
-		stored = JSON.parse(text);
-	} else {
-		try {
-			stored = JSON.parse(readFileSync(path, "utf8"));
-		} catch {
-			throw new ToolFailed(`运行记录 ${runId} 无法读取`);
-		}
-	}
 	const parsed = schema.safeParse(stored);
 	if (!parsed.success) throw new ToolFailed(`运行记录 ${runId} 格式不对`);
+	if (canonicalJson(identityOf(parsed.data)) !== canonicalJson(identity))
+		throw new ToolFailed("运行记录冲突");
 	return parsed.data;
+}
+
+function readStored(path: string, runId: string): unknown {
+	try {
+		return JSON.parse(readFileSync(path, "utf8"));
+	} catch {
+		throw new ToolFailed(`运行记录 ${runId} 无法读取`);
+	}
+}
+
+/**
+ * The run record for `identity`: an existing one is reused without calling the
+ * engine; otherwise `compute` runs and its record is written once. A record is
+ * never rewritten, so refs handed out earlier keep resolving to the values they
+ * were issued with. Returns what the file holds.
+ */
+async function runOnce<T extends { result: unknown }>(
+	home: string,
+	identity: Omit<T, "result">,
+	schema: z.ZodType<T>,
+	compute: () => Promise<T["result"]>,
+): Promise<{ runId: string; rec: T }> {
+	const runId = runIdOf(identity);
+	const path = runRecordPath(home, runId);
+	if (existsSync(path)) {
+		const rec = checkStored(readStored(path, runId), runId, identity, schema);
+		return { runId, rec };
+	}
+	const result = await compute();
+	const text = `${JSON.stringify({ ...identity, result })}\n`;
+	// Read back from the text written, so values match the file exactly (e.g. -0 → 0).
+	// If another call won the race, its record is the source of truth.
+	const stored = atomicCreateText(path, text)
+		? JSON.parse(text)
+		: readStored(path, runId);
+	return { runId, rec: checkStored(stored, runId, identity, schema) };
 }
 
 function numsFor(runId: string) {
@@ -160,7 +190,7 @@ function asOfNow(ctx: ToolContext): UtcString {
 }
 
 /** Indexes of the last point of each calendar month (the final point is always one). */
-function monthEnds(dates: string[]): number[] {
+export function monthEnds(dates: string[]): number[] {
 	const out: number[] = [];
 	dates.forEach((d, i) => {
 		const next = dates[i + 1];
@@ -171,23 +201,23 @@ function monthEnds(dates: string[]): number[] {
 
 export async function backtestRun(ctx: ToolContext, a: { rule: BacktestRule }) {
 	const asOf = asOfNow(ctx);
-	const rule = a.rule;
-	const runId = runIdOf({
-		kind: "backtest_run",
-		rule,
-		params: rule.params ?? {},
-		asOf,
-	});
-	const raw = await ctx.dataengine.call("backtest_run", { rule, as_of: asOf });
-	const parsed = zBacktestResult.safeParse(raw);
-	if (!parsed.success) throw new ToolFailed(BAD_OUTPUT);
-	const fresh: RunRecord = {
-		kind: "backtest_run",
-		rule,
-		asOf,
-		result: parsed.data,
-	};
-	const rec = persist(ctx.home, runId, fresh, zRunRecord);
+	// omitted params and {} are the same run
+	const rule = { ...a.rule, params: a.rule.params ?? {} };
+	const identity = { kind: "backtest_run" as const, rule, asOf };
+	const { runId, rec } = await runOnce<RunRecord>(
+		ctx.home,
+		identity,
+		zRunRecord,
+		async () => {
+			const raw = await ctx.dataengine.call("backtest_run", {
+				rule,
+				as_of: asOf,
+			});
+			const parsed = zBacktestResult.safeParse(raw);
+			if (!parsed.success) throw new ToolFailed(BAD_OUTPUT);
+			return parsed.data;
+		},
+	);
 	const r = rec.result;
 	const { num, metrics } = numsFor(runId);
 	return {
@@ -228,40 +258,44 @@ export async function backtestRun(ctx: ToolContext, a: { rule: BacktestRule }) {
 
 export async function backtestSweep(ctx: ToolContext, a: SweepArgs) {
 	const asOf = asOfNow(ctx);
-	const { rule, grid, split } = a;
-	const runId = runIdOf({
-		kind: "backtest_sweep",
-		rule,
-		params: rule.params ?? {},
-		grid,
-		split,
-		asOf,
-	});
-	const raw = await ctx.dataengine.call("backtest_sweep", {
-		rule,
-		grid,
-		split,
-		as_of: asOf,
-	});
-	const parsed = zSweepResult.safeParse(raw);
-	if (!parsed.success) throw new ToolFailed(BAD_OUTPUT);
-	const fresh: SweepRecord = {
-		kind: "backtest_sweep",
+	const { grid, split } = a;
+	const rule = { ...a.rule, params: a.rule.params ?? {} };
+	const identity = {
+		kind: "backtest_sweep" as const,
 		rule,
 		grid,
 		split,
 		asOf,
-		result: parsed.data,
 	};
-	const rec = persist(ctx.home, runId, fresh, zSweepRecord);
+	const { runId, rec } = await runOnce<SweepRecord>(
+		ctx.home,
+		identity,
+		zSweepRecord,
+		async () => {
+			const raw = await ctx.dataengine.call("backtest_sweep", {
+				rule,
+				grid,
+				split,
+				as_of: asOf,
+			});
+			const parsed = zSweepResult.safeParse(raw);
+			if (!parsed.success) throw new ToolFailed(BAD_OUTPUT);
+			return parsed.data;
+		},
+	);
 	const r = rec.result;
 	const { num, metrics } = numsFor(runId);
 	return {
 		runId,
 		asOf: rec.asOf,
-		best: r.best,
+		best: num("/result/best", r.best),
 		rows: r.rows.map((row, i) => ({
-			params: row.params,
+			params: Object.fromEntries(
+				Object.entries(row.params).map(([k, v]) => [
+					k,
+					num(`/result/rows/${i}/params/${escapeToken(k)}`, v),
+				]),
+			),
 			train: metrics(row.train, `/result/rows/${i}/train`),
 			test: metrics(row.test, `/result/rows/${i}/test`),
 		})),
