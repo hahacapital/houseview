@@ -18,7 +18,12 @@ export interface Connector {
 	test(): Promise<TestResult>;
 }
 
-/** Upsert metas, fetch, normalize, store. Returns the number of newly inserted rows. */
+/**
+ * Upsert metas, fetch, normalize, store. Returns the number of newly inserted rows.
+ * Observations not yet available at `now` (e.g. an in-progress candle's close) are
+ * dropped: the store ignores later writes for the same key, so storing a partial
+ * value would make it permanent.
+ */
 export async function runConnector(
 	c: Connector,
 	store: SeriesStore,
@@ -28,5 +33,7 @@ export async function runConnector(
 ): Promise<number> {
 	for (const m of c.series()) store.upsertSeries(m);
 	const rows = await c.fetch(since, until);
-	return store.addObservations(c.normalize(rows, isoUtc(now)));
+	const asOf = isoUtc(now);
+	const ready = c.normalize(rows, asOf).filter((o) => o.availableAt <= asOf);
+	return store.addObservations(ready);
 }

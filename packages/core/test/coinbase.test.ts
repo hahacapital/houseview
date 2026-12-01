@@ -58,7 +58,7 @@ describe("CoinbaseDaily", () => {
 		}));
 		expect(a && b).toBeTruthy();
 		if (!a || !b) return;
-		expect(u0(urls)).toBe("86400");
+		expect(urls[0]?.searchParams.get("granularity")).toBe("86400");
 		expect(a.start.toISODate()).toBe("2023-01-01");
 		expect(a.end.diff(a.start, "days").days + 1).toBeLessThanOrEqual(300);
 		expect(b.end.toISODate()).toBe("2024-02-04");
@@ -113,21 +113,61 @@ describe("CoinbaseDaily", () => {
 		});
 	});
 
-	test("until defaults to now's UTC date and rows are range-filtered", async () => {
-		const urls: URL[] = [];
-		server.use(
-			http.get(/\/products\/BTC-USD\/candles/, ({ request }) => {
-				urls.push(new URL(request.url));
-				return HttpResponse.json(load("coinbase_btc.json"));
-			}),
-		);
+	test("rows are filtered to the requested range", async () => {
+		setup();
 		const rows = await new CoinbaseDaily(["BTC-USD"], () => NOW).fetch(
 			"2024-06-04",
 			"2024-06-04",
 		);
 		expect(rows).toHaveLength(2); // open + close for 06-04 only
+	});
+
+	test("until defaults to now's UTC date", async () => {
+		const urls: URL[] = [];
+		server.use(
+			http.get(/\/products\/BTC-USD\/candles/, ({ request }) => {
+				urls.push(new URL(request.url));
+				return HttpResponse.json([]);
+			}),
+		);
 		await new CoinbaseDaily(["BTC-USD"], () => NOW).fetch("2024-06-09");
-		expect(urls[1]?.searchParams.get("end")).toBe("2024-06-10T00:00:00Z");
+		expect(urls[0]?.searchParams.get("end")).toBe("2024-06-10T00:00:00Z");
+	});
+
+	test("in-progress day: open stored, partial close not; final close lands next day", async () => {
+		const store = new SqliteSeriesStore(":memory:");
+		const day = 1718000000 - (1718000000 % 86400); // 2024-06-10T00:00Z
+		let close = 111;
+		server.use(
+			http.get(/\/products\/BTC-USD\/candles/, () =>
+				HttpResponse.json([[day, 1, 2, 100, close, 5]]),
+			),
+		);
+		const c = new CoinbaseDaily(["BTC-USD"], () => NOW);
+		await runConnector(c, store, "2024-06-10", undefined, NOW);
+		const asOfLater = isoUtc(NOW.plus({ days: 2 }));
+		expect(store.query(["coinbase:BTC-USD:open"], asOfLater)).toMatchObject({
+			"coinbase:BTC-USD:open": [{ obsDate: "2024-06-10", value: 100 }],
+		});
+		expect(
+			store.query(["coinbase:BTC-USD:close"], asOfLater)[
+				"coinbase:BTC-USD:close"
+			],
+		).toEqual([]);
+		close = 150;
+		const next = NOW.plus({ days: 1 });
+		await runConnector(
+			new CoinbaseDaily(["BTC-USD"], () => next),
+			store,
+			"2024-06-10",
+			undefined,
+			next,
+		);
+		expect(
+			store.query(["coinbase:BTC-USD:close"], asOfLater)[
+				"coinbase:BTC-USD:close"
+			],
+		).toMatchObject([{ obsDate: "2024-06-10", value: 150 }]);
 	});
 
 	test("coinbase error body gives a readable error", async () => {
@@ -147,7 +187,3 @@ describe("CoinbaseDaily", () => {
 		expect(r.ok).toBe(true);
 	});
 });
-
-function u0(urls: URL[]): string | null {
-	return urls[0]?.searchParams.get("granularity") ?? null;
-}

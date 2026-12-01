@@ -106,6 +106,28 @@ describe("YahooDaily", () => {
 		);
 	});
 
+	test("close is not stored before it is available (12:00 ET)", async () => {
+		const store = new SqliteSeriesStore(":memory:");
+		const fx = load("yahoo_split.json");
+		fx.chart.result[0].indicators.quote[0].close[4] = 61.3; // 2024-06-07
+		server.use(http.get(/\/chart\/WMT/, () => HttpResponse.json(fx)));
+		const now = atEt("2024-06-07", "12:00");
+		await runConnector(
+			new YahooDaily(["WMT"], () => now),
+			store,
+			"2024-06-07",
+			undefined,
+			now,
+		);
+		const asOf = isoUtc(now.plus({ days: 2 }));
+		expect(
+			store.query(["yahoo:WMT:open_raw"], asOf)["yahoo:WMT:open_raw"],
+		).toHaveLength(1);
+		expect(
+			store.query(["yahoo:WMT:close_raw"], asOf)["yahoo:WMT:close_raw"],
+		).toEqual([]);
+	});
+
 	test("yahoo error body gives a readable error", async () => {
 		server.use(
 			http.get(/\/chart\/ZZZ/, () =>
