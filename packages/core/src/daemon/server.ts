@@ -50,7 +50,10 @@ export interface StartOptions {
 	clock?: Clock;
 	isAlive?: (pid: number) => boolean;
 	handlers?: Record<string, OutboxHandler>;
-	/** Test-only hooks to simulate races deterministically. */
+	/**
+	 * @internal Test-only hooks to simulate races deterministically.
+	 * Not part of the supported API.
+	 */
 	hooks?: { afterLock?: () => void; afterListen?: () => void };
 }
 
@@ -105,11 +108,15 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 	const home = o.home;
 	const socketPath = socketPathFor(home);
 	// Checked before touching the filesystem so a bad path leaves nothing behind.
+	// The socket is bound to a private temp name first, then renamed into place.
+	const tmpPath = join(home, "run", `houseviewd.${process.pid}.sock`);
 	checkSocketPath(socketPath);
+	checkSocketPath(tmpPath);
 	ensureLayout(home);
+	chmodSync(join(home, "run"), 0o700);
 	const lock: Lock = acquireLock(home, isAlive);
-	let lost = false; // another daemon took over the lock: socket path is not ours
-	let boundIno: number | undefined;
+	let boundIno: number | undefined; // inode of the socket this daemon bound
+	let renamed = false; // tmpPath has been renamed onto socketPath
 	const checkOwner = (): void => {
 		let cur = "";
 		try {
@@ -118,7 +125,6 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 			/* lock vanished */
 		}
 		if (cur !== String(process.pid)) {
-			lost = true;
 			throw new AlreadyRunning(Number(cur) || 0);
 		}
 	};
@@ -144,24 +150,18 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 				timer = undefined;
 				await ticking;
 				for (const s of sockets) s.destroy();
-				if (server?.listening) {
-					// Node unlinks the bound path on close; if the path now belongs to
-					// another daemon, move it aside so its socket survives.
-					let aside: string | undefined;
-					if (lost) {
-						try {
-							if (statSync(socketPath).ino !== boundIno) {
-								aside = `${socketPath}.${process.pid}.aside`;
-								renameSync(socketPath, aside);
-							}
-						} catch {
-							/* path already gone */
-						}
-					}
+				if (server?.listening)
 					await new Promise<void>((r) => server?.close(() => r()));
-					if (aside) renameSync(aside, socketPath);
+				// Only ever remove a socket this daemon bound (matched by inode).
+				removeIfExists(tmpPath);
+				if (renamed && boundIno !== undefined) {
+					try {
+						if (statSync(socketPath).ino === boundIno)
+							removeIfExists(socketPath);
+					} catch {
+						/* already gone */
+					}
 				}
-				if (!lost) removeIfExists(socketPath);
 				for (const c of [state, series, events]) {
 					try {
 						c?.close();
@@ -178,10 +178,9 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 	};
 
 	try {
-		// Only now that we own the lock is it safe to remove a leftover socket.
 		o.hooks?.afterLock?.();
 		checkOwner();
-		removeIfExists(socketPath);
+		removeIfExists(tmpPath); // our own leftover temp name, if any
 		const seriesPath = join(home, "series", "series.sqlite");
 		state = new StateStore(join(home, "state", "state.sqlite"), clock);
 		series = new SqliteSeriesStore(seriesPath);
@@ -230,7 +229,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 				case "daemon.stop":
 					return {
 						result: { stopping: true },
-						after: () => void close(),
+						after: () => void close().catch(() => undefined),
 					};
 				case "tools.list": {
 					const scopes = authScopes(p.token);
@@ -327,7 +326,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 			else reply(out, after);
 		};
 
-		server = net.createServer((sock) => {
+		server = net.createServer({ allowHalfOpen: true }, (sock) => {
 			sockets.add(sock);
 			sock.on("close", () => sockets.delete(sock));
 			sock.on("error", () => sock.destroy());
@@ -336,15 +335,39 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 					after?.();
 					return;
 				}
-				sock.write(`${JSON.stringify(r)}\n`, () => after?.());
+				let out: string;
+				try {
+					out = JSON.stringify(r);
+				} catch {
+					out = JSON.stringify({
+						id: null,
+						error: { code: RPC_ERR.toolFailed, message: "内部错误" },
+					});
+				}
+				sock.write(`${out}\n`, () => after?.());
 			};
+			let inflight = 0;
+			let ended = false;
+			const maybeEnd = () => {
+				if (ended && inflight === 0 && !sock.destroyed) sock.end();
+			};
+			sock.on("end", () => {
+				ended = true;
+				maybeEnd();
+			});
 			let parts: Buffer[] = [];
 			let partLen = 0;
 			let discarding = false;
 			const run = (line: string) => {
-				handleLine(line, send).catch(() => {
-					/* handleLine reports its own errors */
-				});
+				inflight++;
+				handleLine(line, send)
+					.catch(() => {
+						/* handleLine reports its own errors */
+					})
+					.finally(() => {
+						inflight--;
+						maybeEnd();
+					});
 			};
 			sock.on("data", (chunk: Buffer) => {
 				let start = 0;
@@ -391,15 +414,18 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 
 		await new Promise<void>((resolve, reject) => {
 			server?.once("error", reject);
-			server?.listen(socketPath, () => {
+			server?.listen(tmpPath, () => {
 				server?.off("error", reject);
 				resolve();
 			});
 		});
-		chmodSync(socketPath, 0o600);
-		boundIno = statSync(socketPath).ino;
+		chmodSync(tmpPath, 0o600);
+		boundIno = statSync(tmpPath).ino;
 		o.hooks?.afterListen?.();
 		checkOwner();
+		// Atomically replaces any stale socket; a loser never reaches this line.
+		renameSync(tmpPath, socketPath);
+		renamed = true;
 
 		if (Object.keys(handlers).length > 0) {
 			const dispatcher = new OutboxDispatcher(store, handlers);

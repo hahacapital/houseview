@@ -5,7 +5,6 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
-	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import net from "node:net";
@@ -392,7 +391,7 @@ describe("lock takeover race", () => {
 						afterListen: () => {
 							// A faster winner: takes the lock and rebinds the socket path.
 							writeFileSync(lockPath, String(process.ppid));
-							unlinkSync(sock);
+							rmSync(sock, { force: true });
 							fake = net.createServer((c) => c.end("winner"));
 							fake.listen(sock);
 						},
@@ -411,6 +410,70 @@ describe("lock takeover race", () => {
 		} finally {
 			fake?.close();
 		}
+	});
+});
+
+describe("socket ownership", () => {
+	test("startup failure never removes a foreign socket", async () => {
+		mkdirSync(join(home, "run"), { recursive: true });
+		const sock = join(home, "run", "houseviewd.sock");
+		const fake = net.createServer((c) => c.end("winner"));
+		await new Promise<void>((r) => fake.listen(sock, () => r()));
+		try {
+			await expect(
+				startDaemon({
+					home,
+					clock,
+					hooks: {
+						afterListen: () => {
+							throw new Error("boom");
+						},
+					},
+				}),
+			).rejects.toThrow("boom");
+			expect(existsSync(sock)).toBe(true);
+			expect(existsSync(join(home, "run", "houseviewd.lock"))).toBe(false);
+			const reply = await new Promise<string>((resolve, reject) => {
+				const c = net.connect(sock);
+				c.on("data", (d) => resolve(d.toString()));
+				c.on("error", reject);
+			});
+			expect(reply).toBe("winner");
+			expect(statSync(join(home, "run")).mode & 0o777).toBe(0o700);
+		} finally {
+			fake.close();
+		}
+	});
+});
+
+describe("framing", () => {
+	test("CRLF-terminated request", async () => {
+		const d = await start();
+		const c = await open(d.socketPath);
+		c.sock.write('{"jsonrpc":"2.0","id":1,"method":"daemon.status"}\r\n');
+		expect(await c.next()).toMatchObject({ id: 1 });
+	});
+
+	test("multibyte param split mid-character", async () => {
+		const d = await start();
+		const c = await open(d.socketPath);
+		const buf = Buffer.from(
+			`${JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools.call", params: { name: "中文工具", arguments: {} } })}\n`,
+		);
+		const cut = buf.indexOf(Buffer.from("中")) + 1; // mid-character
+		c.sock.write(buf.subarray(0, cut));
+		await new Promise((r) => setTimeout(r, 30));
+		c.sock.write(buf.subarray(cut));
+		const m = await c.next();
+		expect(m).toMatchObject({ id: 9, error: { code: -32601 } });
+		expect(m.error?.message).toContain("中文工具");
+	});
+
+	test("half-closed client still gets its reply", async () => {
+		const d = await start();
+		const c = await open(d.socketPath);
+		c.sock.end('{"jsonrpc":"2.0","id":5,"method":"daemon.status"}\n');
+		expect(await c.next()).toMatchObject({ id: 5 });
 	});
 });
 
