@@ -231,3 +231,14 @@ test("a later revision never leaks into earlier days", async () => {
 	const last = dates(join(out, "home")).at(-1) as string;
 	expect(L2.readSnapshot(last)).not.toEqual(L1.readSnapshot(last));
 }, 180_000);
+
+test("only the scripted position fault produces unit mismatches", () => {
+	const mismatches = new Ledger(join(out, "home"))
+		.readReconcile()
+		.flatMap((r) =>
+			r.issues
+				.filter((i) => i.kind === "unit_mismatch")
+				.map((i) => `${r.target}:${i.symbol}:${i.delta?.toString()}`),
+		);
+	expect(mismatches).toEqual(["2026-03-10:KO:-5", "2026-03-21:KO:5"]);
+});

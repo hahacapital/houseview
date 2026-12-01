@@ -203,3 +203,50 @@ test("reconcile never modifies ledger", async () => {
 		before,
 	);
 });
+
+test("outage trades reconcile cleanly once a disabled connection recovers", async () => {
+	// coinbase trades almost every day, so the 07-14..07-18 outage has trades
+	const busy = {
+		...BASE,
+		accounts: BASE.accounts.map((a) =>
+			a.key === "coinbase" ? { ...a, tradeProb: 0.9 } : a,
+		),
+	};
+	const st = generate(busy, prices, END);
+	const outage = st.events.filter(
+		(e) =>
+			e.accountKey === "coinbase" &&
+			(e.type === "BUY" || e.type === "SELL") &&
+			e.tradeDate >= "2026-07-14" &&
+			e.tradeDate <= "2026-07-18",
+	);
+	expect(outage.length).toBeGreaterThan(0);
+	const { ledger: L } = await build(st, prices, "2026-07-12", "2026-07-23");
+	const cb = (target: IsoDate) =>
+		reconcile(L, target).issues.filter((i) => i.accountId === coinbase);
+	// reconciled after recovery: the verdict comes from the snapshots, not today's accounts.json
+	for (let d = "2026-07-14"; d <= "2026-07-18"; d = addDays(d, 1)) {
+		expect(cb(d).map((i) => i.kind)).toEqual(["connection_disabled"]);
+	}
+	expect(cb("2026-07-13")).toEqual([]);
+	expect(cb("2026-07-19")).toEqual([]); // first day after recovery
+	expect(cb("2026-07-20")).toEqual([]);
+	expect(cb("2026-07-21")).toEqual([]);
+	const ids = new Set(
+		L.transactions({ accountId: coinbase }).map((t) => t.transactionId),
+	);
+	for (const e of outage) expect(ids.has(e.transactionId)).toBe(true);
+});
+
+test("an account missing from the baseline snapshot reports no_baseline", async () => {
+	const { ledger: L } = await build(state, prices, "2026-02-03", "2026-02-04");
+	const base = L.readSnapshot("2026-02-02") ?? [];
+	L.writeSnapshot(
+		"2026-02-02",
+		base.filter((s) => s.accountId !== coinbase),
+	);
+	const r = reconcile(L, "2026-02-03");
+	expect(r.issues.map((i) => [i.kind, i.accountId])).toEqual([
+		["no_baseline", coinbase],
+	]);
+});

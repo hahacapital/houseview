@@ -1,6 +1,7 @@
 import type {
 	IsoDate,
 	Issue,
+	PositionSnapshot,
 	ReconcileResult,
 	Transaction,
 } from "@houseview/protocol";
@@ -9,7 +10,7 @@ import { DateTime } from "luxon";
 import { unitEffect } from "../connectors/brokerage/normalize.js";
 import type { PriceSource } from "../connectors/mock-snaptrade/prices.js";
 import type { Ledger } from "../store/ledger.js";
-import { addDays, etDate, isoUtc } from "../time.js";
+import { addDays, etDate, isoUtc, parseUtc, stateDate } from "../time.js";
 
 const TOLERANCE = new Decimal("1e-8");
 
@@ -24,7 +25,31 @@ function issue(i: Partial<Issue> & Pick<Issue, "kind" | "accountId">): Issue {
 	};
 }
 
-/** Read-only: compares snapshot(target) with the latest earlier snapshot plus the transactions in between. */
+/** Date whose closing state a snapshot reflects (earlier than its file date when the data is frozen). */
+const effectiveDate = (snap: PositionSnapshot): IsoDate =>
+	stateDate(parseUtc(snap.asOf));
+
+function unitsOf(snap: PositionSnapshot | undefined): Map<string, Decimal> {
+	const m = new Map<string, Decimal>();
+	for (const p of snap?.positions ?? []) {
+		if (p.kind === "cash") continue;
+		m.set(p.symbol, (m.get(p.symbol) ?? new Decimal(0)).plus(p.units));
+	}
+	return m;
+}
+
+/**
+ * Read-only: compares snapshot(target) with the latest earlier snapshot plus
+ * the transactions in between. Uses only the ledger's snapshots and
+ * transactions, never the current accounts.json.
+ *
+ * Per account, a snapshot's effective date is stateDate(asOf). A target
+ * snapshot whose data predates `target` (frozen while the connection is
+ * disabled) is reported as connection_disabled without a unit comparison.
+ * Otherwise expected units = baseline units + unitEffect of the trades dated
+ * in (baseline effective date, target], so trades made while the baseline
+ * was frozen are counted once the connection recovers.
+ */
 export function reconcile(
 	ledger: Ledger,
 	target: IsoDate,
@@ -42,20 +67,10 @@ export function reconcile(
 	const baseSnaps =
 		baseline === null ? [] : (ledger.readSnapshot(baseline) ?? []);
 
-	const { accounts, authorizations } = ledger.readAccounts();
-	const disabledAuth = new Set(
-		authorizations.filter((a) => a.disabled).map((a) => a.id),
-	);
-	const disabledAccounts = new Set(
-		accounts
-			.filter((a) => disabledAuth.has(a.authorizationId))
-			.map((a) => a.id),
-	);
-
 	const issues: Issue[] = [];
 	for (const snap of targetSnaps) {
 		const accountId = snap.accountId;
-		if (disabledAccounts.has(accountId)) {
+		if (effectiveDate(snap) < target) {
 			issues.push(issue({ kind: "connection_disabled", accountId }));
 			continue;
 		}
@@ -66,24 +81,17 @@ export function reconcile(
 				);
 			}
 		}
-		if (baseline === null) {
+		const base = baseSnaps.find((x) => x.accountId === accountId);
+		if (base === undefined) {
 			issues.push(issue({ kind: "no_baseline", accountId }));
 			continue;
 		}
 
-		const unitsOf = (snaps: typeof targetSnaps): Map<string, Decimal> => {
-			const m = new Map<string, Decimal>();
-			const s = snaps.find((x) => x.accountId === accountId);
-			for (const p of s?.positions ?? []) {
-				if (p.kind === "cash") continue;
-				m.set(p.symbol, (m.get(p.symbol) ?? new Decimal(0)).plus(p.units));
-			}
-			return m;
-		};
-		const before = unitsOf(baseSnaps);
-		const after = unitsOf(targetSnaps);
+		const from = effectiveDate(base);
+		const before = unitsOf(base);
+		const after = unitsOf(snap);
 		const txns: Transaction[] = ledger
-			.transactions({ accountId, start: addDays(baseline, 1), end: target })
+			.transactions({ accountId, start: addDays(from, 1), end: target })
 			.filter((t) => t.symbol !== null);
 		const symbols = new Set<string>([...before.keys(), ...after.keys()]);
 		for (const t of txns) if (t.symbol !== null) symbols.add(t.symbol);
@@ -103,7 +111,7 @@ export function reconcile(
 					expected,
 					actual,
 					delta,
-					hint: splitHint(splits, symbol, baseline, target, txns)
+					hint: splitHint(splits, symbol, from, target, txns)
 						? "split_without_activity"
 						: null,
 				}),
