@@ -23,6 +23,10 @@ export function forbiddenMessage(toolName: string): string {
 	return `工具 ${toolName} 不在凭证范围内`;
 }
 
+/** Token lifetime bounds in seconds (inclusive). */
+export const TOKEN_TTL_MIN_SEC = 1;
+export const TOKEN_TTL_MAX_SEC = 86_400;
+
 export const zRpcParams = {
 	"daemon.status": z.object({}),
 	"daemon.stop": z.object({}),
@@ -34,7 +38,7 @@ export const zRpcParams = {
 	}),
 	"token.issue": z.object({
 		scopes: z.array(zScope).min(1),
-		ttl_sec: z.number().int().positive(),
+		ttl_sec: z.number().int().min(TOKEN_TTL_MIN_SEC).max(TOKEN_TTL_MAX_SEC),
 		parent_token: z.string().optional(),
 	}),
 } as const;

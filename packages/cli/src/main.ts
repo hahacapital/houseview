@@ -43,7 +43,11 @@ import {
 	stateDate,
 	syncBrokerage,
 } from "@houseview/core";
-import { zIsoDate } from "@houseview/protocol";
+import {
+	TOKEN_TTL_MAX_SEC,
+	TOKEN_TTL_MIN_SEC,
+	zIsoDate,
+} from "@houseview/protocol";
 import { Command, CommanderError, Option } from "commander";
 import { DateTime } from "luxon";
 
@@ -495,14 +499,22 @@ export async function run(
 		.option("--ttl <sec>", "lifetime in seconds", "600")
 		.option("--parent <token>", "parent token")
 		.action(async (o: { scopes: string; ttl: string; parent?: string }) => {
-			if (!/^\d+$/.test(o.ttl)) throw new Error("--ttl must be an integer");
+			const ttl = Number(o.ttl);
+			if (
+				!/^\d+$/.test(o.ttl) ||
+				ttl < TOKEN_TTL_MIN_SEC ||
+				ttl > TOKEN_TTL_MAX_SEC
+			)
+				throw new Error(
+					`--ttl must be an integer from ${TOKEN_TTL_MIN_SEC} to ${TOKEN_TTL_MAX_SEC}, got ${o.ttl}`,
+				);
 			try {
 				const r = (await rpc(home, "token.issue", {
 					scopes: o.scopes
 						.split(",")
 						.map((s) => s.trim())
 						.filter(Boolean),
-					ttl_sec: Number(o.ttl),
+					ttl_sec: ttl,
 					...(o.parent === undefined ? {} : { parent_token: o.parent }),
 				})) as { token: string };
 				out(r.token);

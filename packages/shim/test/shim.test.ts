@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 import { type Daemon, rpc, startDaemon } from "@houseview/core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { createShim } from "../src/forward.js";
 
 const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 let runHome: string;
@@ -138,6 +140,32 @@ describe("robustness", () => {
 			await new Promise((r) => srv.close(r));
 			rmSync(h, { recursive: true, force: true });
 		}
+	});
+	test("empty HOUSEVIEW_TOKEN exits 1 (fail closed, never main agent)", () => {
+		const r = spawnSync(process.execPath, ["--import", "tsx", MAIN], {
+			env: {
+				PATH: process.env.PATH,
+				HOME: process.env.HOME,
+				HOUSEVIEW_HOME: downHome,
+				HOUSEVIEW_TOKEN: "",
+			},
+			encoding: "utf8",
+		});
+		expect(r.status).toBe(1);
+		expect(r.stdout).toBe("");
+		expect(r.stderr).toContain("HOUSEVIEW_TOKEN");
+	});
+	test("createShim with an empty token sends it and gets nothing", async () => {
+		const server = createShim({ home: runHome, token: "" });
+		const [a, b] = InMemoryTransport.createLinkedPair();
+		await server.connect(a);
+		const c = new Client({ name: "test", version: "0.0.0" });
+		clients.push(c);
+		await c.connect(b);
+		expect((await c.listTools()).tools).toHaveLength(0);
+		const r = await c.callTool({ name: "series_search", arguments: {} });
+		expect(r.isError).toBe(true);
+		expect(text(r)).toContain("token");
 	});
 	test("empty HOUSEVIEW_HOME exits 1", () => {
 		const r = spawnSync(process.execPath, ["--import", "tsx", MAIN], {

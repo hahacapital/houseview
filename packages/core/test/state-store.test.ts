@@ -4,7 +4,12 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { DateTime } from "luxon";
 import { describe, expect, test } from "vitest";
-import { JobStateError, ScopeError, StateStore } from "../src/state/store.js";
+import {
+	InvalidParentToken,
+	JobStateError,
+	ScopeError,
+	StateStore,
+} from "../src/state/store.js";
 
 function mk() {
 	const dir = mkdtempSync(join(tmpdir(), "hv-state-"));
@@ -296,5 +301,81 @@ describe("StateStore", () => {
 		expect(
 			store.verifyToken(`hvt_00000000-0000-0000-0000-000000000000.${secret}`),
 		).toBeNull();
+	});
+	test("child inherits parent's attempt: finishing it rejects the child", () => {
+		const { store } = mk();
+		const j = store.enqueueJob(job);
+		const { attempt, token: p } = store.startAttempt(j.id, {
+			scopes: ["series", "news"],
+			ttlSec: 600,
+		});
+		const c = store.issueToken({
+			scopes: ["news"],
+			ttlSec: 600,
+			parentToken: p,
+		});
+		expect(store.verifyToken(c)?.attemptId).toBe(attempt.id);
+		store.finishAttempt(attempt.id, { status: "succeeded" });
+		expect(store.verifyToken(c)).toBeNull();
+	});
+
+	test("revoking an unbound parent rejects its child", () => {
+		const { store } = mk();
+		const p = store.issueToken({ scopes: ["series"], ttlSec: 600 });
+		const c = store.issueToken({
+			scopes: ["series"],
+			ttlSec: 600,
+			parentToken: p,
+		});
+		expect(store.verifyToken(c)).not.toBeNull();
+		store.revokeToken(store.verifyToken(p)?.id as string);
+		expect(store.verifyToken(c)).toBeNull();
+	});
+
+	test("child of a parent bound to another attempt is rejected when that attempt ends", () => {
+		const { store } = mk();
+		const j = store.enqueueJob(job);
+		const { attempt, token: p } = store.startAttempt(j.id, {
+			scopes: ["series"],
+			ttlSec: 600,
+		});
+		const j2 = store.enqueueJob({ ...job, key: "k2" });
+		const { attempt: a2, token: c } = store.startAttempt(j2.id, {
+			scopes: ["series"],
+			ttlSec: 600,
+			parentToken: p,
+		});
+		expect(store.verifyToken(c)?.attemptId).toBe(a2.id);
+		store.finishAttempt(attempt.id, { status: "failed" });
+		expect(store.verifyToken(c)).toBeNull();
+	});
+
+	test("ttl must be 1..86400", () => {
+		const { store } = mk();
+		for (const ttlSec of [0, -1, 86401, 1e300, 1.5, Number.NaN])
+			expect(() => store.issueToken({ scopes: ["series"], ttlSec })).toThrow(
+				RangeError,
+			);
+		const j = store.enqueueJob(job);
+		expect(() =>
+			store.startAttempt(j.id, { scopes: ["series"], ttlSec: 1e300 }),
+		).toThrow(RangeError);
+		expect(store.getJob(j.id)?.status).toBe("queued");
+		const t = store.issueToken({ scopes: ["series"], ttlSec: 86400 });
+		expect(store.verifyToken(t)?.expiresAt).toBe("2025-01-02T00:00:00Z");
+	});
+
+	test("invalid parent throws InvalidParentToken (a ScopeError)", () => {
+		const { store } = mk();
+		const p = store.issueToken({ scopes: ["series"], ttlSec: 600 });
+		store.revokeToken(store.verifyToken(p)?.id as string);
+		let err: unknown;
+		try {
+			store.issueToken({ scopes: ["series"], ttlSec: 60, parentToken: p });
+		} catch (e) {
+			err = e;
+		}
+		expect(err).toBeInstanceOf(InvalidParentToken);
+		expect(err).toBeInstanceOf(ScopeError);
 	});
 });

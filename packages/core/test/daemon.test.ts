@@ -199,7 +199,7 @@ describe("daemon", () => {
 			ttl_sec: 60,
 			parent_token: "garbage",
 		});
-		expect(bad.error?.code).toBe(-32602);
+		expect(bad.error?.code).toBe(-32001);
 		const widen = await rpc(d, "token.issue", {
 			scopes: ["series"],
 			ttl_sec: 60,
@@ -212,6 +212,38 @@ describe("daemon", () => {
 			parent_token: r.result.token,
 		});
 		expect(child.result.token).toMatch(/^hvt_/);
+		const deep = await rpc(d, "token.issue", {
+			scopes: ["news"],
+			ttl_sec: 60,
+			parent_token: child.result.token,
+		});
+		expect(deep.error?.code).toBe(-32602);
+		const store = openStore();
+		store.revokeToken(store.verifyToken(r.result.token)?.id as string);
+		store.close();
+		const revokedParent = await rpc(d, "token.issue", {
+			scopes: ["news"],
+			ttl_sec: 60,
+			parent_token: r.result.token,
+		});
+		expect(revokedParent.error?.code).toBe(-32001);
+		for (const ttl_sec of [0, 86401, 1e300]) {
+			const t = await rpc(d, "token.issue", { scopes: ["news"], ttl_sec });
+			expect(t.error?.code).toBe(-32602);
+		}
+	});
+
+	test("daemon.stop and daemon.status with a token are forbidden", async () => {
+		const d = await start();
+		const store = openStore();
+		const tok = store.issueToken({ scopes: ["news"], ttlSec: 600 });
+		store.close();
+		for (const m of ["daemon.status", "daemon.stop"]) {
+			const r = await rpc(d, m, { token: tok });
+			expect(r.error?.code).toBe(-32002);
+		}
+		const st = await rpc(d, "daemon.status", {});
+		expect(st.result.pid).toBe(process.pid);
 	});
 
 	test("bad input does not break the connection", async () => {

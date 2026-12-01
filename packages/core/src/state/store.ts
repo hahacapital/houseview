@@ -7,7 +7,11 @@ import {
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Scope, UtcString } from "@houseview/protocol";
-import { isSubset } from "@houseview/protocol";
+import {
+	isSubset,
+	TOKEN_TTL_MAX_SEC,
+	TOKEN_TTL_MIN_SEC,
+} from "@houseview/protocol";
 import Database from "better-sqlite3";
 import type { DateTime } from "luxon";
 import { type Clock, isoUtc } from "../time.js";
@@ -18,6 +22,14 @@ export class ScopeError extends Error {
 	constructor(message: string) {
 		super(message);
 		this.name = "ScopeError";
+	}
+}
+
+/** The parent token is invalid, expired, revoked or its attempt has ended. */
+export class InvalidParentToken extends ScopeError {
+	constructor() {
+		super("parent token is invalid");
+		this.name = "InvalidParentToken";
 	}
 }
 
@@ -399,23 +411,36 @@ export class StateStore {
 		parentToken?: string;
 		attemptId?: string;
 	}): { id: string; token: string } {
+		if (
+			!Number.isInteger(o.ttlSec) ||
+			o.ttlSec < TOKEN_TTL_MIN_SEC ||
+			o.ttlSec > TOKEN_TTL_MAX_SEC
+		)
+			throw new RangeError(
+				`ttlSec must be an integer from ${TOKEN_TTL_MIN_SEC} to ${TOKEN_TTL_MAX_SEC}`,
+			);
 		let depth = 1;
 		let parentId: string | null = null;
 		let parentExpires: string | null = null;
+		let attemptId = o.attemptId ?? null;
 		if (o.parentToken !== undefined) {
 			const p = this.verifyToken(o.parentToken);
-			if (!p) throw new ScopeError("parent token is invalid");
+			if (!p) throw new InvalidParentToken();
 			if (!isSubset(o.scopes, p.scopes))
 				throw new ScopeError("scopes exceed parent token");
 			depth = p.depth + 1;
 			parentId = p.id;
 			parentExpires = p.expiresAt;
+			// A child dies with its parent's attempt (also enforced via the chain).
+			attemptId ??= p.attemptId;
 			if (depth > MAX_DEPTH) throw new ScopeError("token depth exceeded");
 		}
 		const id = randomUUID();
 		const secret = randomBytes(32).toString("base64url");
 		const now = this.clock();
-		let expires = isoUtc(now.plus({ seconds: o.ttlSec }));
+		const exp = now.plus({ seconds: o.ttlSec });
+		if (!exp.isValid) throw new RangeError("token expiry is not a valid time");
+		let expires = isoUtc(exp);
 		if (parentExpires !== null && parentExpires < expires)
 			expires = parentExpires;
 		this.db
@@ -428,7 +453,7 @@ export class StateStore {
 				JSON.stringify(o.scopes),
 				depth,
 				parentId,
-				o.attemptId ?? null,
+				attemptId,
 				expires,
 				isoUtc(now),
 			);
@@ -446,13 +471,21 @@ export class StateStore {
 		const want = Buffer.from(r.secret_hash as string, "hex");
 		const got = sha(secret);
 		if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
-		if (r.revoked_at) return null;
-		if ((r.expires_at as string) <= this.now()) return null;
-		const attemptId = (r.attempt_id as string | null) ?? null;
-		if (attemptId) {
-			const a = this.getAttempt(attemptId);
-			if (a?.status !== "running") return null;
+		// The token and every ancestor must be live: not revoked, not expired,
+		// and any bound attempt still running. Fail closed on a broken chain.
+		const now = this.now();
+		let cur: Row | undefined = r;
+		for (let hop = 0; ; hop++) {
+			if (!this.tokenRowLive(cur, now)) return null;
+			const parent = (cur.parent_id as string | null) ?? null;
+			if (parent === null) break;
+			if (hop >= MAX_DEPTH) return null;
+			cur = this.db.prepare("SELECT * FROM tokens WHERE id=?").get(parent) as
+				| Row
+				| undefined;
+			if (!cur) return null;
 		}
+		const attemptId = (r.attempt_id as string | null) ?? null;
 		return {
 			id,
 			scopes: JSON.parse(r.scopes as string) as Scope[],
@@ -460,6 +493,15 @@ export class StateStore {
 			attemptId,
 			expiresAt: r.expires_at as string,
 		};
+	}
+
+	private tokenRowLive(r: Row, now: string): boolean {
+		if (r.revoked_at) return false;
+		if ((r.expires_at as string) <= now) return false;
+		const attemptId = (r.attempt_id as string | null) ?? null;
+		if (attemptId && this.getAttempt(attemptId)?.status !== "running")
+			return false;
+		return true;
 	}
 
 	revokeToken(id: string): void {

@@ -19,7 +19,7 @@ import { ensureLayout } from "../paths.js";
 import { OutboxDispatcher } from "../state/dispatch.js";
 import type { OutboxRow } from "../state/queues.js";
 import { type RecoverReport, recover } from "../state/recover.js";
-import { ScopeError, StateStore } from "../state/store.js";
+import { InvalidParentToken, ScopeError, StateStore } from "../state/store.js";
 import { EventStore } from "../store/events.js";
 import { Ledger } from "../store/ledger.js";
 import { SqliteSeriesStore } from "../store/series.js";
@@ -58,6 +58,8 @@ export interface StartOptions {
 }
 
 const MAX_LINE = 1024 * 1024;
+/** Methods only the token-less main agent may call. */
+const MAIN_ONLY = new Set(["daemon.status", "daemon.stop", "token.issue"]);
 const TICK_MS = 1000;
 
 class RpcError extends Error {
@@ -221,6 +223,15 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 						.join("; "),
 				);
 			const p = parsed.data as Record<string, unknown>;
+			// Management methods belong to the main agent: any token is refused.
+			const raw = rawParams as Record<string, unknown> | null | undefined;
+			if (
+				MAIN_ONLY.has(method) &&
+				raw &&
+				typeof raw === "object" &&
+				"token" in raw
+			)
+				throw new RpcError(RPC_ERR.forbidden, `${method} 只允许主 agent 调用`);
 			switch (method) {
 				case "daemon.status":
 					return {
@@ -260,12 +271,6 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 					}
 				}
 				case "token.issue": {
-					const raw = rawParams as Record<string, unknown> | null | undefined;
-					if (raw && typeof raw === "object" && "token" in raw)
-						throw new RpcError(
-							RPC_ERR.forbidden,
-							"token.issue 只允许主 agent 调用",
-						);
 					try {
 						const token = store.issueToken({
 							scopes: p.scopes as Scope[],
@@ -274,7 +279,12 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 						});
 						return { result: { token } };
 					} catch (e) {
-						if (e instanceof ScopeError)
+						if (e instanceof InvalidParentToken)
+							throw new RpcError(
+								RPC_ERR.unauthorized,
+								"parent_token 无效、过期或已作废",
+							);
+						if (e instanceof ScopeError || e instanceof RangeError)
 							throw new RpcError(RPC_ERR.params, e.message);
 						throw e;
 					}

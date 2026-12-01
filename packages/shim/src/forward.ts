@@ -17,7 +17,10 @@ function errorResult(message: string) {
 }
 
 export function createShim(o: { home: string; token?: string }): Server {
-	const token = o.token || undefined;
+	// An empty string is still a token (and an invalid one): never treat it
+	// as absent, which would grant the main agent's full scope.
+	const token = o.token;
+	const auth = token !== undefined ? { token } : {};
 	const server = new Server(
 		{ name: "houseview", version: VERSION },
 		{ capabilities: { tools: {} } },
@@ -25,7 +28,7 @@ export function createShim(o: { home: string; token?: string }): Server {
 
 	server.setRequestHandler(ListToolsRequestSchema, async () => {
 		try {
-			const r = (await rpc(o.home, "tools.list", token ? { token } : {})) as {
+			const r = (await rpc(o.home, "tools.list", auth)) as {
 				tools: { name: string; description: string; inputSchema: object }[];
 			};
 			return {
@@ -37,7 +40,7 @@ export function createShim(o: { home: string; token?: string }): Server {
 			};
 		} catch (e) {
 			if (e instanceof DaemonNotRunning) {
-				if (token) return { tools: [] };
+				if (token !== undefined) return { tools: [] };
 				return {
 					tools: TOOL_SPECS.map((t) => ({
 						name: t.name,
@@ -54,7 +57,7 @@ export function createShim(o: { home: string; token?: string }): Server {
 	server.setRequestHandler(CallToolRequestSchema, async (req) => {
 		try {
 			const r = (await rpc(o.home, "tools.call", {
-				...(token ? { token } : {}),
+				...auth,
 				name: req.params.name,
 				arguments: req.params.arguments ?? {},
 			})) as { result?: unknown };

@@ -490,3 +490,10 @@ test("news fetch reports a failing event connector and fails", async () => {
 		{ connector: "boom", error: "network down" },
 	]);
 });
+
+test("token issue rejects --ttl outside 1..86400 before contacting the daemon", async () => {
+	for (const ttl of ["0", "86401", "1e300", "-5", "9".repeat(400)])
+		await expect(
+			cli("token", "issue", "--scopes", "news", "--ttl", ttl),
+		).rejects.toThrow(/--ttl must be an integer from 1 to 86400/);
+});
