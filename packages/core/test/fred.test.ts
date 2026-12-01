@@ -162,4 +162,55 @@ describe("FredAlfred", () => {
 		expect(t.detail).not.toContain(KEY);
 		expect(JSON.stringify(spies.map((s) => s.mock.calls))).not.toContain(KEY);
 	});
+	test("pages with offset when count exceeds the returned observations", async () => {
+		const offsets: string[] = [];
+		server.use(
+			http.get(
+				"https://api.stlouisfed.org/fred/series/observations",
+				({ request }) => {
+					const off = Number(
+						new URL(request.url).searchParams.get("offset") ?? "0",
+					);
+					offsets.push(String(off));
+					return HttpResponse.json({
+						...fixture,
+						offset: off,
+						limit: 2,
+						observations: fixture.observations.slice(off, off + 2),
+					});
+				},
+			),
+		);
+		const c = new FredAlfred(["CPIAUCSL"], secrets);
+		const obs = c.normalize(
+			await c.fetch("2024-01-01"),
+			"2024-07-01T00:00:00Z",
+		);
+		expect(offsets).toEqual(["0", "2"]);
+		expect(obs.map((o) => [o.obsDate, o.vintage])).toEqual([
+			["2024-04-01", "2024-05-15"],
+			["2024-04-01", "2024-06-12"],
+			["2024-05-01", "2024-06-12"],
+		]);
+	});
+
+	test("a short read against count is a clear error", async () => {
+		server.use(
+			http.get(
+				"https://api.stlouisfed.org/fred/series/observations",
+				({ request }) => {
+					const off = Number(
+						new URL(request.url).searchParams.get("offset") ?? "0",
+					);
+					return HttpResponse.json({
+						count: 9,
+						observations: off === 0 ? fixture.observations.slice(0, 2) : [],
+					});
+				},
+			),
+		);
+		await expect(
+			new FredAlfred(["CPIAUCSL"], secrets).fetch("2024-01-01"),
+		).rejects.toThrow(/CPIAUCSL.*2 of 9/);
+	});
 });

@@ -19,6 +19,7 @@ export const RELEASE_TIMES: Record<string, string> = {
 };
 
 const zObs = z.object({
+	count: z.number().int().nonnegative().optional(),
 	observations: z.array(
 		z.object({
 			realtime_start: z.string(),
@@ -62,22 +63,7 @@ export class FredAlfred implements Connector {
 		const key = this.secrets.get("fred", "fred");
 		const out: Row[] = [];
 		for (const id of this.seriesIds) {
-			const params = new URLSearchParams({
-				series_id: id,
-				api_key: key,
-				file_type: "json",
-				realtime_start: "1776-07-04",
-				realtime_end: "9999-12-31",
-				observation_start: since,
-			});
-			if (until) params.set("observation_end", until);
-			const body = zObs.parse(
-				await getJson(
-					`https://api.stlouisfed.org/fred/series/observations?${params}`,
-					{ redact: ["api_key"] },
-				),
-			);
-			for (const o of body.observations) {
+			for (const o of await this.observations(id, key, since, until)) {
 				if (o.value === ".") continue;
 				const value = Number(o.value);
 				if (!Number.isFinite(value)) continue;
@@ -90,6 +76,41 @@ export class FredAlfred implements Connector {
 			}
 		}
 		return out;
+	}
+
+	/** All observation rows of one series, following `offset` until `count` rows are read. */
+	private async observations(
+		id: string,
+		key: string,
+		since: IsoDate,
+		until: IsoDate | undefined,
+	): Promise<z.infer<typeof zObs>["observations"]> {
+		const all: z.infer<typeof zObs>["observations"] = [];
+		for (;;) {
+			const params = new URLSearchParams({
+				series_id: id,
+				api_key: key,
+				file_type: "json",
+				realtime_start: "1776-07-04",
+				realtime_end: "9999-12-31",
+				observation_start: since,
+				offset: String(all.length),
+			});
+			if (until) params.set("observation_end", until);
+			const body = zObs.parse(
+				await getJson(
+					`https://api.stlouisfed.org/fred/series/observations?${params}`,
+					{ redact: ["api_key"] },
+				),
+			);
+			all.push(...body.observations);
+			if (body.count === undefined || all.length >= body.count) return all;
+			if (body.observations.length === 0) {
+				throw new Error(
+					`FRED ${id}: got ${all.length} of ${body.count} observations (server stopped returning rows)`,
+				);
+			}
+		}
 	}
 
 	normalize(rows: unknown[], fetchedAt: UtcString): Observation[] {
