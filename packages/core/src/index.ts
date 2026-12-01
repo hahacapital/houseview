@@ -15,6 +15,7 @@ export * from "./connectors/registry.js";
 export * from "./daemon/client.js";
 export * from "./daemon/lock.js";
 export * from "./daemon/server.js";
+export * from "./dataengine/supervisor.js";
 export * from "./ledger/reconcile.js";
 export * from "./ledger/sync.js";
 export * from "./paths.js";

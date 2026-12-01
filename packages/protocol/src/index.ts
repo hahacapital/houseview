@@ -1,3 +1,4 @@
+export * from "./backtest.js";
 export * from "./brokerage.js";
 export * from "./decimal.js";
 export * from "./events.js";
