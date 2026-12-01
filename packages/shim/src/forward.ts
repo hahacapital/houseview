@@ -1,4 +1,5 @@
-import { DaemonNotRunning, rpc } from "@houseview/core";
+// Subpath import: the core barrel would pull in better-sqlite3 and the stores.
+import { DaemonNotRunning, rpc } from "@houseview/core/daemon/client";
 import { TOOL_SPECS, toolJsonSchema } from "@houseview/protocol";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {

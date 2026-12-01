@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -166,6 +166,42 @@ describe("robustness", () => {
 		const r = await c.callTool({ name: "series_search", arguments: {} });
 		expect(r.isError).toBe(true);
 		expect(text(r)).toContain("token");
+	});
+	test("shim module graph does not load core's storage (better-sqlite3)", () => {
+		const probe = (target: string) => {
+			const r = spawnSync(
+				process.execPath,
+				[
+					"--import",
+					"tsx",
+					"--input-type=module",
+					"-e",
+					`import { createRequire } from "node:module";
+const M = createRequire(import.meta.url)("node:module");
+await import(process.argv[1]);
+process.stdout.write(String(Object.keys(M._cache).some((k) => k.includes("better-sqlite3"))));`,
+					target,
+				],
+				{
+					encoding: "utf8",
+					cwd: fileURLToPath(new URL("..", import.meta.url)),
+				},
+			);
+			expect(r.status, r.stderr).toBe(0);
+			return r.stdout;
+		};
+		// Control: the full core barrel does load it, so the probe can see it.
+		expect(
+			probe(fileURLToPath(new URL("../../core/src/index.ts", import.meta.url))),
+		).toBe("true");
+		expect(
+			probe(fileURLToPath(new URL("../src/forward.ts", import.meta.url))),
+		).toBe("false");
+		// main.ts starts serving on import, so check its imports statically.
+		for (const f of ["../src/main.ts", "../src/forward.ts"])
+			expect(readFileSync(new URL(f, import.meta.url), "utf8")).not.toMatch(
+				/from "@houseview\/core"/,
+			);
 	});
 	test("empty HOUSEVIEW_HOME exits 1", () => {
 		const r = spawnSync(process.execPath, ["--import", "tsx", MAIN], {

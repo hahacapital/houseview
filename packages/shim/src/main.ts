@@ -1,4 +1,4 @@
-import { houseviewHome } from "@houseview/core";
+import { houseviewHome } from "@houseview/core/paths";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createShim } from "./forward.js";
 

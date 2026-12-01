@@ -5,7 +5,9 @@
 	"type": "module",
 	"main": "./src/index.ts",
 	"exports": {
-		".": "./src/index.ts"
+		".": "./src/index.ts",
+		"./daemon/client": "./src/daemon/client.ts",
+		"./paths": "./src/paths.ts"
 	},
 	"dependencies": {
 		"@houseview/protocol": "workspace:*",
