@@ -1,5 +1,6 @@
 """Point-in-time views over all vintages of a series."""
 
+import bisect
 import sqlite3
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta
@@ -137,6 +138,10 @@ class PitSource:
                 break
             seen.add(key)
         self.revised: bool = revised
+        # Caches, so one PitSource serves many evaluations (backtest_sweep) without rebuilding views.
+        self._views: dict[int, pd.Series] = {}
+        self._fast_ok: bool | None = None
+        self._epochs: tuple[list[str], list[tuple[str, np.ndarray]]] | None = None
 
     def _all_splits(self) -> list[tuple[str, float]]:
         return self._splits_from(view_at(self._split_rows, "9999-12-31T23:59:59Z"))
@@ -160,7 +165,18 @@ class PitSource:
         return split_factor_between(self._splits_at("9999-12-31T23:59:59Z"), t, d)
 
     def observations_at(self, instant: str) -> pd.Series:
-        """Per obs_date value visible at instant, split-adjusted as known at instant."""
+        """Per obs_date value visible at instant, split-adjusted as known at instant.
+
+        The view only changes at change_points, so it is cached per change-point interval (a copy is
+        returned, the cache cannot be modified by callers).
+        """
+        key = bisect.bisect_right(self.change_points, instant)
+        cached = self._views.get(key)
+        if cached is None:
+            cached = self._views[key] = self._observations_at(instant)
+        return cached.copy()
+
+    def _observations_at(self, instant: str) -> pd.Series:
         pts = [p for series in view_at(self._rows, instant).values() for p in series]
         pts.sort(key=lambda p: p[0])
         dates = np.array([p[0] for p in pts], dtype=object)
@@ -180,6 +196,11 @@ class PitSource:
         the ex-date (otherwise that observation would be visible in an epoch whose split set differs
         from the one observations_at() applies to it).
         """
+        if self._fast_ok is None:
+            self._fast_ok = self._fast_path_ok()
+        return self._fast_ok
+
+    def _fast_path_ok(self) -> bool:
         if self.revised:
             return False
         if len({r[1] for r in self._split_rows}) != len(self._split_rows):
@@ -205,6 +226,11 @@ class PitSource:
         """
         if not self.fast_path_ok():
             raise ValueError("epoch_views() not valid for this source; use observations_at()")
+        if self._epochs is None:
+            self._epochs = self._epoch_views()
+        return self._epochs  # cached: callers must not modify the arrays
+
+    def _epoch_views(self) -> tuple[list[str], list[tuple[str, np.ndarray]]]:
         pts = sorted((r[1], r[3], r[2]) for r in self._rows)
         dates = np.array([p[0] for p in pts], dtype=object)
         raw = np.array([np.nan if p[2] is None else p[2] for p in pts], dtype="float64")

@@ -37,7 +37,12 @@ def dumps(obj: Any) -> str:
 class Server:
     def __init__(self, db_path: str):
         self.db_path = db_path
-        self.methods = {"ping": self.ping, "backtest_run": self.backtest_run}
+        self.methods = {
+            "ping": self.ping,
+            "backtest_run": self.backtest_run,
+            "backtest_sweep": self.backtest_sweep,
+            "signals_eval": self.signals_eval,
+        }
 
     def ping(self, _params: Any) -> dict:
         import numpy
@@ -45,21 +50,40 @@ class Server:
 
         return {"version": __version__, "pandas": pandas.__version__, "numpy": numpy.__version__}
 
-    def backtest_run(self, params: Any) -> dict:
+    def _with_db(self, request: Any, run: Any, params: Any) -> dict:
+        """Parse params with request(), then run(con, *args) on a read-only connection.
+
+        RuleError (bad input) and a missing database map to -32602.
+        """
         from . import backtest, db  # imported on first use: keeps startup (ping) light
 
         try:
-            rule, as_of = backtest.request(params)
+            args = request(params)
             try:
                 con = db.open_ro(self.db_path)
             except db.DatabaseNotFound:
                 raise RpcError(-32602, "database not found") from None
             try:
-                return backtest.run_backtest(con, rule, as_of)
+                return run(con, *args)
             finally:
                 con.close()
         except backtest.RuleError as e:
             raise RpcError(-32602, str(e)) from None
+
+    def backtest_run(self, params: Any) -> dict:
+        from . import backtest
+
+        return self._with_db(backtest.request, backtest.run_backtest, params)
+
+    def backtest_sweep(self, params: Any) -> dict:
+        from . import sweep
+
+        return self._with_db(sweep.sweep_request, sweep.run_sweep, params)
+
+    def signals_eval(self, params: Any) -> dict:
+        from . import sweep
+
+        return self._with_db(sweep.signals_request, sweep.signals_eval, params)
 
     def handle(self, line: bytes) -> str | None:
         """Return the response line for one request, or None for a notification."""

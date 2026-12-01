@@ -38,7 +38,7 @@ from datetime import date, datetime
 from typing import Any
 
 from . import db, metrics, pit
-from .evaluate import evaluate
+from .evaluate import EvalResult, evaluate
 from .expr import ExprError, Node, Source, is_boolean, parse, sources
 from .rpc import clean
 
@@ -110,18 +110,45 @@ def request(params: Any) -> tuple[Any, Any]:
     return p["rule"], p["as_of"]
 
 
-def validate(rule: Any, as_of: Any) -> Rule:
-    """Check the rule against the v1 rule shape; raises RuleError with an English message."""
+def check_as_of(as_of: Any) -> str:
     try:
         if not (isinstance(as_of, str) and _INSTANT.fullmatch(as_of)):
             raise ValueError
         datetime.strptime(as_of, "%Y-%m-%dT%H:%M:%SZ")
     except ValueError:
         raise RuleError("as_of must be a timestamp YYYY-MM-DDTHH:MM:SSZ") from None
-    rule = _fields(rule, "rule", REQUIRED, OPTIONAL)
-    asset = rule["asset"]
+    return as_of
+
+
+def check_asset(asset: Any) -> str:
     if not (isinstance(asset, str) and _SYMBOL.fullmatch(asset)):
         raise RuleError("asset must be a symbol of 1-32 letters, digits or . ^ = _ -")
+    return asset
+
+
+def check_signal(signal: Any, params: Any) -> Node:
+    """Parse a boolean signal with {name} params substituted; raises RuleError."""
+    if not isinstance(params, dict):
+        raise RuleError("params must be an object")
+    for k, v in params.items():
+        if not _number(v):
+            raise RuleError(f"params.{k} must be a finite number")
+    if not isinstance(signal, str):
+        raise RuleError("signal must be a string")
+    try:
+        node = parse(signal, params)
+    except ExprError as e:
+        raise _signal_error(e) from None
+    if not is_boolean(node):
+        raise RuleError("signal must be a boolean expression (a comparison or and/or/not)")
+    return node
+
+
+def validate(rule: Any, as_of: Any) -> Rule:
+    """Check the rule against the v1 rule shape; raises RuleError with an English message."""
+    check_as_of(as_of)
+    rule = _fields(rule, "rule", REQUIRED, OPTIONAL)
+    asset = check_asset(rule["asset"])
     for k, allowed in VALUES.items():
         if k in rule and rule[k] != allowed:
             raise RuleError(f'{k} must be "{allowed}"')
@@ -139,20 +166,7 @@ def validate(rule: Any, as_of: Any) -> Rule:
         raise RuleError("period.start must be before period.end")
     if end > as_of[:10]:
         raise RuleError("period.end must not be after the date of as_of")
-    params = rule.get("params", {})
-    if not isinstance(params, dict):
-        raise RuleError("params must be an object")
-    for k, v in params.items():
-        if not _number(v):
-            raise RuleError(f"params.{k} must be a finite number")
-    if not isinstance(rule["signal"], str):
-        raise RuleError("signal must be a string")
-    try:
-        node = parse(rule["signal"], params)
-    except ExprError as e:
-        raise _signal_error(e) from None
-    if not is_boolean(node):
-        raise RuleError("signal must be a boolean expression (a comparison or and/or/not)")
+    node = check_signal(rule["signal"], rule.get("params", {}))
     return Rule(
         asset=asset,
         node=node,
@@ -271,16 +285,40 @@ def _trade(
     }
 
 
-def run_backtest(conn: sqlite3.Connection, rule: dict, as_of: str) -> dict:
-    """Backtest rule using only rows with available_at <= as_of. Raises RuleError on bad input."""
-    r = validate(rule, as_of)
-    kind = _kind(conn, r.asset)
-    open_id = pit.source_ids("open", r.asset, kind)[0]
-    close_id, *split_ids = pit.source_ids("close", r.asset, kind)  # equity: + the split series
-    _require(conn, open_id)
+@dataclass
+class Context:
+    """Rows and point-in-time sources for one asset, signal and as_of, read from the database once.
+
+    A context is reused across parameter combinations and periods (backtest_sweep): parameters only change
+    numbers and window sizes, never which sources a signal reads, and PitSource caches its views.
+    """
+
+    asset: str
+    kind: str
+    close_id: str
+    signal_ids: set[str]
+    all_ids: list[str]
+    by_id: dict[str, list]
+    sources: dict[Source, pit.PitSource]
+    revised: set[str]
+    view: dict[str, list[tuple[str, float | None]]]  # latest vintage of every obs_date at as_of
+    opens: dict[str, float | None]
+    closes: list[tuple[str, float]]  # valid raw closes, sorted
+    splits: list[tuple[str, float]]
+
+
+def build_context(
+    conn: sqlite3.Connection, asset: str, node: Node, as_of: str, *, execution: bool = True
+) -> Context:
+    """Load every row the signal (and, with execution, the fills) needs; raises RuleError on unknown ids."""
+    kind = _kind(conn, asset)
+    open_id = pit.source_ids("open", asset, kind)[0]
+    close_id, *split_ids = pit.source_ids("close", asset, kind)  # equity: + the split series
+    if execution:
+        _require(conn, open_id)
 
     try:
-        srcs = sources(r.node)
+        srcs = sources(node)
     except RecursionError:
         raise RuleError("signal error at 0: expression too deep") from None
     src_ids: dict[Source, list[str]] = {}
@@ -289,60 +327,106 @@ def run_backtest(conn: sqlite3.Connection, rule: dict, as_of: str) -> dict:
             _require(conn, s.arg)
             src_ids[s] = [s.arg]
         else:
-            ids = pit.source_ids(s.fn, s.arg, kind if s.arg == r.asset else _kind(conn, s.arg))
+            ids = pit.source_ids(s.fn, s.arg, kind if s.arg == asset else _kind(conn, s.arg))
             _require(conn, ids[0])
             src_ids[s] = ids
     signal_ids = {i for ids in src_ids.values() for i in ids}
-    all_ids = sorted(signal_ids | {open_id, close_id, *split_ids})
+    all_ids = sorted(signal_ids | {close_id, *split_ids} | ({open_id} if execution else set()))
     rows = conn.execute(
         db.sql("pit_rows.sql"), {"ids": json.dumps(all_ids), "as_of": as_of}
     ).fetchall()
     by_id: dict[str, list] = {i: [] for i in all_ids}
     for row in rows:
         by_id[row[0]].append(row)
+    view = pit.view_at(rows, as_of)
+    return Context(
+        asset=asset,
+        kind=kind,
+        close_id=close_id,
+        signal_ids=signal_ids,
+        all_ids=all_ids,
+        by_id=by_id,
+        sources={
+            s: pit.PitSource(s, [x for i in ids for x in by_id[i]]) for s, ids in src_ids.items()
+        },
+        revised={i for i in all_ids if _revised(by_id[i])},
+        view=view,
+        opens=dict(view.get(open_id, [])),
+        closes=[(d, float(v)) for d, v in view.get(close_id, []) if _valid(v)],
+        splits=[(ex, float(v)) for i in split_ids for ex, v in view.get(i, []) if _valid(v)],
+    )
 
-    days = pit.trading_days(kind, r.asset, r.start, r.end, by_id[close_id])
-    pit_sources = {
-        s: pit.PitSource(s, [x for i in ids for x in by_id[i]]) for s, ids in src_ids.items()
-    }
+
+def evaluate_signal(ctx: Context, node: Node, days: list[date]) -> EvalResult:
     try:
-        ev = evaluate(r.node, pit_sources, days, kind)
+        return evaluate(node, ctx.sources, days, ctx.kind)
     except ExprError as e:
         raise _signal_error(e) from None
 
-    view = pit.view_at(rows, as_of)  # latest vintage of every obs_date visible at as_of
-    opens = dict(view.get(open_id, []))
-    closes = [(d, float(v)) for d, v in view.get(close_id, []) if _valid(v)]
-    splits = [(ex, float(v)) for i in split_ids for ex, v in view.get(i, []) if _valid(v)]
-    strat = _simulate(days, ev.signal, opens, closes, splits, r.fee, r.slippage)
-    bench = _simulate(days, [True] * len(days), opens, closes, splits, r.fee, r.slippage)
 
+def run_period(
+    ctx: Context,
+    node: Node,
+    start: str,
+    end: str,
+    fee: float,
+    slippage: float,
+    *,
+    benchmark: bool = True,
+) -> dict:
+    """Backtest node over trading days in [start, end], starting from INITIAL_CASH. Not cleaned (NaN kept).
+
+    Keys: days, warmup_end, metrics, benchmark, trades, equity, benchmark_equity, warnings. Without
+    benchmark the two benchmark keys are left out.
+    """
+    days = pit.trading_days(ctx.kind, ctx.asset, start, end, ctx.by_id[ctx.close_id])
+    ev = evaluate_signal(ctx, node, days)
+    px = (ctx.opens, ctx.closes, ctx.splits, fee, slippage)
+    strat = _simulate(days, ev.signal, *px)
     closed = [t["pnl"] for t in strat.trades if not t["open"]]
-    strat_metrics = metrics.summary(days, strat.equity, strat.held, closed, kind)
-    if len(days) >= 2:
-        bench_metrics = metrics.summary(days, bench.equity, bench.held, [], kind)
-        bench_equity = _curve(days, bench.equity)
-    else:
-        bench_metrics = {**dict.fromkeys(strat_metrics), "trades": 0}
-        bench_equity = []
-
-    revised = {i for i in all_ids if _revised(by_id[i])}
+    strat_metrics = metrics.summary(days, strat.equity, strat.held, closed, ctx.kind)
     warnings = []
     if len(closed) < 20:
-        warnings.append(f"样本太少：只有 {len(closed)} 笔交易，结论不可靠")
+        warnings.append(sample_warning(len(closed)))
     warnings += [
-        f"序列 {i} 有修订，已按每天当时能看到的版本计算" for i in sorted(revised & signal_ids)
+        f"序列 {i} 有修订，已按每天当时能看到的版本计算"
+        for i in sorted(ctx.revised & ctx.signal_ids)
     ]
+    out: dict = {
+        "days": len(days),
+        "warmup_end": ev.warmup_end.isoformat() if ev.warmup_end else None,
+        "metrics": strat_metrics,
+    }
+    if benchmark:
+        if len(days) >= 2:
+            bench = _simulate(days, [True] * len(days), *px)
+            out["benchmark"] = metrics.summary(days, bench.equity, bench.held, [], ctx.kind)
+            bench_equity = _curve(days, bench.equity)
+        else:
+            out["benchmark"] = {**dict.fromkeys(strat_metrics), "trades": 0}
+            bench_equity = []
+    out["trades"] = strat.trades
+    out["equity"] = _curve(days, strat.equity)
+    if benchmark:
+        out["benchmark_equity"] = bench_equity
+    out["warnings"] = warnings
+    return out
 
+
+def sample_warning(n: int) -> str:
+    return f"样本太少：只有 {n} 笔交易，结论不可靠"
+
+
+def _data_notes(conn: sqlite3.Connection, ctx: Context, start: str, end: str) -> list[dict]:
     data = []
-    for i in all_ids:
+    for i in ctx.all_ids:
         if not pit.series_exists(conn, i):
             continue  # e.g. a split series for a stock that never split
         meta = conn.execute(
             "SELECT source, release_lag, connector_hash FROM series WHERE id = ?", (i,)
         ).fetchone() or (None, None, None)
-        obs = [d for d, v in view.get(i, []) if v is not None and math.isfinite(v)]
-        obs = [d for d in obs if r.start <= d <= r.end]
+        obs = [d for d, v in ctx.view.get(i, []) if v is not None and math.isfinite(v)]
+        obs = [d for d in obs if start <= d <= end]
         data.append(
             {
                 "id": i,
@@ -350,25 +434,25 @@ def run_backtest(conn: sqlite3.Connection, rule: dict, as_of: str) -> dict:
                 "first_obs": obs[0] if obs else None,
                 "last_obs": obs[-1] if obs else None,
                 "release_lag": meta[1],
-                "revised": i in revised,
+                "revised": i in ctx.revised,
                 "connector_hash": meta[2] or None,
             }
         )
+    return data
 
+
+def run_backtest(conn: sqlite3.Connection, rule: dict, as_of: str) -> dict:
+    """Backtest rule using only rows with available_at <= as_of. Raises RuleError on bad input."""
+    r = validate(rule, as_of)
+    ctx = build_context(conn, r.asset, r.node, as_of)
+    res = run_period(ctx, r.node, r.start, r.end, r.fee, r.slippage)
     return clean(
         {
             "asset": r.asset,
-            "kind": kind,
+            "kind": ctx.kind,
             "period": {"start": r.start, "end": r.end},
-            "days": len(days),
-            "warmup_end": ev.warmup_end.isoformat() if ev.warmup_end else None,
-            "metrics": strat_metrics,
-            "benchmark": bench_metrics,
-            "trades": strat.trades,
-            "equity": _curve(days, strat.equity),
-            "benchmark_equity": bench_equity,
-            "warnings": warnings,
-            "data": data,
+            **res,
+            "data": _data_notes(conn, ctx, r.start, r.end),
         }
     )
 

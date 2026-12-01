@@ -327,3 +327,13 @@ def test_epoch_views_unseen_split_does_not_touch_values():
     assert s.observations_at("2026-01-05T21:00:00Z").iloc[0] == 100.01
     with pytest.raises(ValueError):
         pit.PitSource(Source("series", "M"), [*rows[:1], rows[0]]).epoch_views()
+
+
+def test_observations_at_cache_is_per_change_point_and_copied(con):
+    ps = pit.PitSource(Source("series", "macro:M"), rows_for(con, ["macro:M"]))
+    a = ps.observations_at("2026-02-15T00:00:00Z")
+    b = ps.observations_at("2026-03-01T00:00:00Z")  # same change-point interval
+    assert a.equals(b) and list(a) == [1.0, 2.0]
+    a.iloc[0] = 99.0  # the caller's copy; the cache is untouched
+    assert list(ps.observations_at("2026-02-20T00:00:00Z")) == [1.0, 2.0]
+    assert list(ps.observations_at("2026-03-10T00:00:00Z")) == [1.0, 2.5]  # next interval

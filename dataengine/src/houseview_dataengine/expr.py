@@ -370,6 +370,15 @@ class _Parser:
         return int(v)
 
 
+def param_names(text: str) -> list[str]:
+    """Names of the {name} placeholders in text, in order of first use; raises ExprError."""
+    out: list[str] = []
+    for t in _tokenize(text):
+        if t.kind == "param" and t.value not in out:
+            out.append(str(t.value))
+    return out
+
+
 def parse(text: str, params: dict[str, float]) -> Node:
     if len(text) > MAX_LEN:
         raise ExprError(f"expression longer than {MAX_LEN} characters", MAX_LEN)
