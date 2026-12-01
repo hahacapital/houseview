@@ -1,4 +1,10 @@
-import { chmodSync, readFileSync, unlinkSync } from "node:fs";
+import {
+	chmodSync,
+	readFileSync,
+	renameSync,
+	statSync,
+	unlinkSync,
+} from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
 import {
@@ -20,7 +26,12 @@ import { SqliteSeriesStore } from "../store/series.js";
 import { type Clock, isoUtc } from "../time.js";
 import type { ToolContext } from "../tools/context.js";
 import { callTool, listTools, ToolError } from "../tools/registry.js";
-import { acquireLock, defaultIsAlive, type Lock } from "./lock.js";
+import {
+	AlreadyRunning,
+	acquireLock,
+	defaultIsAlive,
+	type Lock,
+} from "./lock.js";
 
 export type OutboxHandler = (row: OutboxRow) => Promise<void>;
 
@@ -39,6 +50,8 @@ export interface StartOptions {
 	clock?: Clock;
 	isAlive?: (pid: number) => boolean;
 	handlers?: Record<string, OutboxHandler>;
+	/** Test-only hooks to simulate races deterministically. */
+	hooks?: { afterLock?: () => void; afterListen?: () => void };
 }
 
 const MAX_LINE = 1024 * 1024;
@@ -95,6 +108,20 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 	checkSocketPath(socketPath);
 	ensureLayout(home);
 	const lock: Lock = acquireLock(home, isAlive);
+	let lost = false; // another daemon took over the lock: socket path is not ours
+	let boundIno: number | undefined;
+	const checkOwner = (): void => {
+		let cur = "";
+		try {
+			cur = readFileSync(lock.path, "utf8").trim();
+		} catch {
+			/* lock vanished */
+		}
+		if (cur !== String(process.pid)) {
+			lost = true;
+			throw new AlreadyRunning(Number(cur) || 0);
+		}
+	};
 
 	let state: StateStore | undefined;
 	let series: SqliteSeriesStore | undefined;
@@ -117,9 +144,24 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 				timer = undefined;
 				await ticking;
 				for (const s of sockets) s.destroy();
-				if (server?.listening)
+				if (server?.listening) {
+					// Node unlinks the bound path on close; if the path now belongs to
+					// another daemon, move it aside so its socket survives.
+					let aside: string | undefined;
+					if (lost) {
+						try {
+							if (statSync(socketPath).ino !== boundIno) {
+								aside = `${socketPath}.${process.pid}.aside`;
+								renameSync(socketPath, aside);
+							}
+						} catch {
+							/* path already gone */
+						}
+					}
 					await new Promise<void>((r) => server?.close(() => r()));
-				removeIfExists(socketPath);
+					if (aside) renameSync(aside, socketPath);
+				}
+				if (!lost) removeIfExists(socketPath);
 				for (const c of [state, series, events]) {
 					try {
 						c?.close();
@@ -137,6 +179,8 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 
 	try {
 		// Only now that we own the lock is it safe to remove a leftover socket.
+		o.hooks?.afterLock?.();
+		checkOwner();
 		removeIfExists(socketPath);
 		const seriesPath = join(home, "series", "series.sqlite");
 		state = new StateStore(join(home, "state", "state.sqlite"), clock);
@@ -353,6 +397,9 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 			});
 		});
 		chmodSync(socketPath, 0o600);
+		boundIno = statSync(socketPath).ino;
+		o.hooks?.afterListen?.();
+		checkOwner();
 
 		if (Object.keys(handlers).length > 0) {
 			const dispatcher = new OutboxDispatcher(store, handlers);

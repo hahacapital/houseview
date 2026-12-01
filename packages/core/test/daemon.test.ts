@@ -2,8 +2,10 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
 	statSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import net from "node:net";
@@ -350,6 +352,65 @@ describe("daemon", () => {
 		daemons.push(d);
 		await new Promise((r) => setTimeout(r, 1300));
 		expect(seen).toEqual([{ a: 1 }]);
+	});
+});
+
+describe("lock takeover race", () => {
+	test("lock stolen before stale-socket unlink: loser aborts, winner socket untouched", async () => {
+		const winner = await start();
+		await expect(
+			startDaemon({
+				home,
+				clock,
+				isAlive: () => false,
+				hooks: {
+					afterLock: () =>
+						writeFileSync(
+							join(home, "run", "houseviewd.lock"),
+							String(process.ppid),
+						),
+				},
+			}),
+		).rejects.toMatchObject({ name: "AlreadyRunning", pid: process.ppid });
+		expect(existsSync(winner.socketPath)).toBe(true);
+		expect((await rpc(winner, "daemon.status", {})).result.pid).toBe(
+			process.pid,
+		);
+	});
+
+	test("lock stolen after listen: loser closes without touching the winner's socket or lock", async () => {
+		mkdirSync(join(home, "run"), { recursive: true });
+		const sock = join(home, "run", "houseviewd.sock");
+		const lockPath = join(home, "run", "houseviewd.lock");
+		let fake: net.Server | undefined;
+		try {
+			await expect(
+				startDaemon({
+					home,
+					clock,
+					hooks: {
+						afterListen: () => {
+							// A faster winner: takes the lock and rebinds the socket path.
+							writeFileSync(lockPath, String(process.ppid));
+							unlinkSync(sock);
+							fake = net.createServer((c) => c.end("winner"));
+							fake.listen(sock);
+						},
+					},
+				}),
+			).rejects.toMatchObject({ name: "AlreadyRunning", pid: process.ppid });
+			await new Promise((r) => setTimeout(r, 50));
+			expect(existsSync(sock)).toBe(true);
+			expect(readFileSync(lockPath, "utf8")).toBe(String(process.ppid));
+			const reply = await new Promise<string>((resolve, reject) => {
+				const c = net.connect(sock);
+				c.on("data", (d) => resolve(d.toString()));
+				c.on("error", reject);
+			});
+			expect(reply).toBe("winner");
+		} finally {
+			fake?.close();
+		}
 	});
 });
 
