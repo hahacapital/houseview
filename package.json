@@ -9,6 +9,7 @@
 	"scripts": {
 		"test": "vitest run --exclude '**/*.live.test.ts'",
 		"test:live": "vitest run live",
+		"test:py": "uv run --project dataengine --frozen pytest dataengine/tests -q",
 		"typecheck": "tsc -b",
 		"lint": "biome check",
 		"houseview": "tsx packages/cli/src/main.ts",
