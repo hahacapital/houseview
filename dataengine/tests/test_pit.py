@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -298,3 +298,67 @@ def test_fast_path_normal_yahoo_layout(d, open_z, close_z):
             assert got.to_numpy() == pytest.approx(exp.to_numpy(), rel=1e-12)
         assert s.observations_at(insts[0])[prev] == 80.0
         assert s.observations_at(insts[1])[prev] == 20.0
+
+
+def test_fast_path_refused_invalid_later_vintage():
+    rows = [
+        ("yahoo:Q:open_raw", "2026-07-09", 80.0, "2026-07-09T13:30:00Z", "", "f"),
+        ("yahoo:Q:split", "2026-07-10", 4.0, "2026-07-10T13:30:00Z", "v1", "f1"),
+        ("yahoo:Q:split", "2026-07-10", None, "2026-07-11T13:30:00Z", "v2", "f2"),
+    ]
+    assert pit.PitSource(Source("open", "Q"), rows).fast_path_ok() is False
+
+
+def test_fast_path_refused_obs_visible_before_ex_date():
+    rows = [
+        ("yahoo:Q:open_raw", "2026-07-10", 21.0, "2026-07-05T13:30:00Z", "", "f"),
+        ("yahoo:Q:split", "2026-07-10", 4.0, "2026-07-01T13:30:00Z", "", "f"),
+    ]
+    assert pit.PitSource(Source("open", "Q"), rows).fast_path_ok() is False
+
+
+def test_fast_path_randomized_identity():
+    import random
+    from datetime import timedelta
+
+    rng = random.Random(2026)
+    base = date(2026, 3, 2)
+    n_ok = 0
+    for _ in range(200):
+        fn = rng.choice(["close", "open"])
+        days = [(base + timedelta(days=i)).isoformat() for i in range(10)]
+        stamp = "21:00:00" if fn == "close" else "14:30:00"
+        rows = []
+        for d in days:
+            if rng.random() < 0.1:
+                continue
+            av = datetime.fromisoformat(f"{d}T{stamp}") + timedelta(
+                hours=rng.choice([0, 0, 0, -20, -3, 1, 30])
+            )
+            v = None if rng.random() < 0.05 else rng.uniform(10, 100)
+            rows.append((f"yahoo:Q:{fn}_raw", d, v, av.strftime("%Y-%m-%dT%H:%M:%SZ"), "", "f"))
+        for ex in rng.sample(days[1:], rng.randrange(3)):
+            for vi in range(rng.choice([1, 1, 1, 2])):
+                av = datetime.fromisoformat(f"{ex}T14:30:00") + timedelta(
+                    hours=rng.choice([0, 0, 0, -30, -1, 1, 24]) + vi * 24
+                )
+                r = rng.choice([4.0, 2.0, 0.5, 0.0, -1.0, None, float("inf")])
+                rows.append(
+                    ("yahoo:Q:split", ex, r, av.strftime("%Y-%m-%dT%H:%M:%SZ"), f"v{vi}", f"f{vi}")
+                )
+        s = pit.PitSource(Source(fn, "Q"), rows)
+        if not s.fast_path_ok():
+            continue
+        n_ok += 1
+        b, a = s.backadjusted()
+        for _ in range(20):
+            d = rng.choice(days)
+            i = f"{d}T{rng.randrange(24):02d}:{rng.choice([0, 29, 30, 31, 59]):02d}:00Z"
+            got = s.observations_at(i)
+            exp = b[a <= i] * s.scale_at(i)
+            assert list(got.index) == list(exp.index), (rows, i)
+            assert got.to_numpy() == pytest.approx(exp.to_numpy(), rel=1e-12, nan_ok=True), (
+                rows,
+                i,
+            )
+    assert n_ok > 30

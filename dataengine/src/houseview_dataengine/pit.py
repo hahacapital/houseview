@@ -175,10 +175,13 @@ class PitSource:
         """
         if self.revised:
             return False
-        splits = self._valid_split_rows()
-        if len({r[1] for r in splits}) != len(splits):
-            return False
-        return not any(o[1] >= sp[1] and o[3] < sp[3] for sp in splits for o in self._rows)
+        if len({r[1] for r in self._split_rows}) != len(self._split_rows):
+            return False  # counts invalid vintages too
+        return not any(
+            o[1] >= sp[1] and (o[3] < sp[3] or o[3][:10] < sp[1])
+            for sp in self._valid_split_rows()
+            for o in self._rows
+        )
 
     def _valid_split_rows(self) -> list[Row]:
         return [r for r in self._split_rows if r[2] is not None and np.isfinite(r[2]) and r[2] > 0]
