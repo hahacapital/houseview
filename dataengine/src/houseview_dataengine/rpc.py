@@ -3,12 +3,11 @@
 import argparse
 import json
 import math
-import sqlite3
 import sys
 import traceback
 from typing import Any
 
-from . import __version__, db
+from . import __version__
 
 MAX_LINE = 1024 * 1024
 
@@ -38,7 +37,7 @@ def dumps(obj: Any) -> str:
 class Server:
     def __init__(self, db_path: str):
         self.db_path = db_path
-        self.methods = {"ping": self.ping, "db.check": self.db_check}
+        self.methods = {"ping": self.ping}
 
     def ping(self, _params: Any) -> dict:
         import numpy
@@ -46,24 +45,12 @@ class Server:
 
         return {"version": __version__, "pandas": pandas.__version__, "numpy": numpy.__version__}
 
-    def db_check(self, _params: Any) -> dict:
-        try:
-            con = db.open_ro(self.db_path)
-        except db.DatabaseNotFound:
-            raise RpcError(-32602, "database not found") from None
-        try:
-            return {"observations": con.execute("SELECT count(*) FROM observations").fetchone()[0]}
-        except sqlite3.OperationalError:
-            raise RpcError(-32602, "database not found") from None
-        finally:
-            con.close()
-
     def handle(self, line: bytes) -> str | None:
         """Return the response line for one request, or None for a notification."""
         try:
             try:
                 req = json.loads(line.decode("utf8"))
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, UnicodeDecodeError, RecursionError):
                 raise RpcError(-32700, "parse error") from None
             if (
                 not isinstance(req, dict)
@@ -115,6 +102,10 @@ class Server:
             )
 
 
+def error_line(code: int, message: str) -> str:
+    return dumps({"jsonrpc": "2.0", "id": None, "error": {"code": code, "message": message}})
+
+
 def serve(server: Server, stdin: Any, stdout: Any) -> None:
     while True:
         line = stdin.readline(MAX_LINE + 2)
@@ -124,25 +115,19 @@ def serve(server: Server, stdin: Any, stdout: Any) -> None:
         if not line.endswith(b"\n") and len(line) == MAX_LINE + 2:
             while line and not line.endswith(b"\n"):
                 line = stdin.readline(MAX_LINE + 2)
-            out = dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32600, "message": "request too large"},
-                }
-            )
+            out = error_line(-32600, "request too large")
         elif len(line.rstrip(b"\r\n")) > MAX_LINE:
-            out = dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32600, "message": "request too large"},
-                }
-            )
+            out = error_line(-32600, "request too large")
         elif not line.strip():
-            continue
+            continue  # blank lines are skipped without a response
         else:
-            out = server.handle(line)
+            try:
+                out = server.handle(line)
+            except BaseException as e:
+                if isinstance(e, KeyboardInterrupt | SystemExit):
+                    raise
+                traceback.print_exc(file=sys.stderr)
+                out = error_line(-32603, "internal error")
         if out is not None:
             stdout.write((out + "\n").encode("utf8"))
             stdout.flush()
