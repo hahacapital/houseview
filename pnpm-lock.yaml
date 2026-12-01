@@ -187,6 +187,9 @@ importers:
       '@houseview/core':
         specifier: workspace:*
         version: link:../core
+      '@houseview/evals':
+        specifier: workspace:*
+        version: link:../evals
       '@houseview/protocol':
         specifier: workspace:*
         version: link:../protocol

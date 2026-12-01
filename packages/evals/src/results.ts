@@ -1,5 +1,11 @@
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+	appendFileSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { zUtc } from "@houseview/protocol";
 import { z } from "zod";
 
@@ -75,3 +81,169 @@ export class ResultWriter {
 }
 
 const line = (v: unknown): string => `${JSON.stringify(v)}\n`;
+
+export function readResults(file: string): {
+	header: RunHeader;
+	cases: CaseResult[];
+	end: RunEnd | null;
+} {
+	const lines = readFileSync(file, "utf8")
+		.split("\n")
+		.filter((l) => l.trim() !== "");
+	const first = lines[0];
+	if (first === undefined) throw new Error(`${file}: 结果文件是空的`);
+	const header = zRunHeader.parse(JSON.parse(first));
+	const cases: CaseResult[] = [];
+	let end: RunEnd | null = null;
+	for (const l of lines.slice(1)) {
+		const v = JSON.parse(l) as { type?: string };
+		if (v.type === "case") cases.push(zCaseResult.parse(v));
+		else if (v.type === "end") end = zRunEnd.parse(v);
+	}
+	return { header, cases, end };
+}
+
+/** header.model, or else the first case's model (codex without -m). */
+function effectiveModel(r: ReturnType<typeof readResults>): string | null {
+	return r.header.model ?? r.cases.find((c) => c.model !== null)?.model ?? null;
+}
+
+/** 在 dir 里找和 file 用同一个 harness 和同一个 model 的上一份结果（按文件名排序）。 */
+export function previousRun(dir: string, file: string): string | null {
+	const self = basename(file);
+	const mine = readResults(file);
+	const key = effectiveModel(mine);
+	const names = readdirSync(dir)
+		.filter((f) => f.endsWith(".jsonl") && f < self)
+		.sort();
+	for (const f of names.reverse()) {
+		try {
+			const r = readResults(join(dir, f));
+			if (r.header.harness === mine.header.harness && effectiveModel(r) === key)
+				return join(dir, f);
+		} catch {
+			// unreadable file: not a candidate
+		}
+	}
+	return null;
+}
+
+export interface RunStats {
+	cases: number;
+	passed: number;
+	meanScore: number;
+	meanProvenance: number | null;
+	totalCostUsd: number;
+	meanSchemaTokens: number;
+}
+
+const mean = (xs: number[]): number =>
+	xs.length === 0 ? 0 : xs.reduce((a, b) => a + b, 0) / xs.length;
+
+export function runStats(cases: CaseResult[]): RunStats {
+	const prov = cases
+		.map((c) => c.scores.provenance as number | null)
+		.filter((p): p is number => p !== null);
+	return {
+		cases: cases.length,
+		passed: cases.filter((c) => c.scores.pass === true).length,
+		meanScore: mean(cases.map((c) => c.scores.score as number)),
+		meanProvenance: prov.length === 0 ? null : mean(prov),
+		totalCostUsd: cases.reduce(
+			(a, c) => a + (c.costUsd ?? 0) + (c.judgeCostUsd ?? 0),
+			0,
+		),
+		meanSchemaTokens: mean(cases.map((c) => c.toolSchemaTokensEst)),
+	};
+}
+
+export interface Comparison {
+	a: string;
+	b: string;
+	improved: {
+		id: string;
+		from: number;
+		to: number;
+		passFrom: boolean;
+		passTo: boolean;
+	}[];
+	regressed: {
+		id: string;
+		from: number;
+		to: number;
+		passFrom: boolean;
+		passTo: boolean;
+	}[];
+	added: string[];
+	removed: string[];
+	snapshotChanged: string[];
+	judgeChanged: boolean;
+	summary: { a: RunStats; b: RunStats };
+}
+
+const EPS = 1e-9;
+
+export function compareRuns(aFile: string, bFile: string): Comparison {
+	const a = readResults(aFile);
+	const b = readResults(bFile);
+	const am = new Map(a.cases.map((c) => [c.id, c]));
+	const bm = new Map(b.cases.map((c) => [c.id, c]));
+	const out: Comparison = {
+		a: aFile,
+		b: bFile,
+		improved: [],
+		regressed: [],
+		added: [...bm.keys()].filter((i) => !am.has(i)),
+		removed: [...am.keys()].filter((i) => !bm.has(i)),
+		snapshotChanged: [],
+		judgeChanged: a.header.judgePromptSha !== b.header.judgePromptSha,
+		summary: { a: runStats(a.cases), b: runStats(b.cases) },
+	};
+	for (const [id, ca] of am) {
+		const cb = bm.get(id);
+		if (!cb) continue;
+		if (ca.snapshotId !== cb.snapshotId) out.snapshotChanged.push(id);
+		const row = {
+			id,
+			from: ca.scores.score as number,
+			to: cb.scores.score as number,
+			passFrom: ca.scores.pass === true,
+			passTo: cb.scores.pass === true,
+		};
+		if ((!row.passFrom && row.passTo) || row.to - row.from >= 0.1 - EPS)
+			out.improved.push(row);
+		else if ((row.passFrom && !row.passTo) || row.from - row.to >= 0.1 - EPS)
+			out.regressed.push(row);
+	}
+	return out;
+}
+
+const f2 = (n: number) => n.toFixed(2);
+
+export function formatSummary(s: RunStats): string {
+	const prov =
+		s.meanProvenance === null
+			? "无"
+			: `${(s.meanProvenance * 100).toFixed(0)}%`;
+	return `${s.cases} 个用例，及格 ${s.passed}/${s.cases}，平均分 ${f2(s.meanScore)}，出处 ${prov}，费用 $${s.totalCostUsd.toFixed(4)}，工具定义约 ${Math.round(s.meanSchemaTokens)} token`;
+}
+
+export function formatComparison(c: Comparison): string {
+	const row = (r: Comparison["improved"][number]) =>
+		`  ${r.id}  ${f2(r.from)} → ${f2(r.to)}  (${r.passFrom ? "及格" : "不及格"} → ${r.passTo ? "及格" : "不及格"})`;
+	const lines = [
+		`比较 ${basename(c.a)} → ${basename(c.b)}`,
+		`之前：${formatSummary(c.summary.a)}`,
+		`之后：${formatSummary(c.summary.b)}`,
+		`变好 ${c.improved.length}：`,
+		...c.improved.map(row),
+		`变差 ${c.regressed.length}：`,
+		...c.regressed.map(row),
+	];
+	if (c.added.length > 0) lines.push(`新增：${c.added.join("，")}`);
+	if (c.removed.length > 0) lines.push(`删除：${c.removed.join("，")}`);
+	if (c.snapshotChanged.length > 0)
+		lines.push(`快照不同（结果不可直接比）：${c.snapshotChanged.join("，")}`);
+	if (c.judgeChanged) lines.push("评分提示词不同：分数不可直接比");
+	return lines.join("\n");
+}

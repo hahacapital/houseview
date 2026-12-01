@@ -2,5 +2,9 @@
 	"extends": "../../tsconfig.base.json",
 	"compilerOptions": { "outDir": "dist", "rootDir": "." },
 	"include": ["src", "test"],
-	"references": [{ "path": "../protocol" }, { "path": "../core" }]
+	"references": [
+		{ "path": "../protocol" },
+		{ "path": "../core" },
+		{ "path": "../evals" }
+	]
 }

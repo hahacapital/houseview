@@ -5,6 +5,7 @@
 	"type": "module",
 	"dependencies": {
 		"@houseview/core": "workspace:*",
+		"@houseview/evals": "workspace:*",
 		"@houseview/protocol": "workspace:*",
 		"commander": "^15.1.0",
 		"luxon": "^3.7.2",

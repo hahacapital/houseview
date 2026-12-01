@@ -1,0 +1,171 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+	compareRuns,
+	formatComparison,
+	formatSummary,
+	previousRun,
+	readResults,
+	runStats,
+	zCaseResult,
+} from "../src/index.js";
+
+let dir: string;
+beforeAll(() => {
+	dir = mkdtempSync(join(tmpdir(), "hv-res-"));
+});
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+const header = (
+	runId: string,
+	o: { harness?: string; model?: string | null; sha?: string } = {},
+) => ({
+	type: "run",
+	runId,
+	startedAt: "2026-08-01T12:00:00Z",
+	harness: o.harness ?? "claude",
+	harnessVersion: "1",
+	model: o.model === undefined ? "m1" : o.model,
+	judgeModel: null,
+	judgePromptSha: o.sha ?? "sha1",
+	gitCommit: "x",
+	gitDirty: false,
+	cases: [],
+});
+const kase = (
+	id: string,
+	score: number,
+	pass: boolean,
+	o: { snap?: string; model?: string | null; prov?: number | null } = {},
+) => ({
+	type: "case",
+	id,
+	scenario: "s",
+	snapshotId: o.snap ?? "snap1",
+	snapshotCommitted: true,
+	status: "ok",
+	durationMs: 1,
+	costUsd: 0.1,
+	judgeCostUsd: null,
+	tokens: { input: 1, output: 1, cachedInput: 0 },
+	model: o.model === undefined ? "m1" : o.model,
+	toolCalls: [],
+	shellCalls: 0,
+	toolSchemaTokensEst: 100,
+	scores: {
+		mention: 1,
+		tools: 1,
+		provenance: o.prov === undefined ? 1 : o.prov,
+		grounded: 1,
+		score,
+		pass,
+	},
+	judge: null,
+	answer: "a",
+});
+const END = {
+	type: "end",
+	finishedAt: "2026-08-01T12:10:00Z",
+	stopped: "done",
+	totalCostUsd: 1,
+};
+function write(name: string, lines: unknown[]): string {
+	mkdirSync(dir, { recursive: true });
+	const f = join(dir, name);
+	writeFileSync(f, `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	return f;
+}
+
+describe("compareRuns", () => {
+	it("classifies changes", () => {
+		const a = write("20260801T000000Z-claude.jsonl", [
+			header("a"),
+			kase("up", 0.5, false),
+			kase("down", 0.8, true),
+			kase("gone", 0.9, true),
+			kase("snap", 0.9, true),
+			kase("same", 0.9, true),
+			END,
+		]);
+		const b = write("20260802T000000Z-claude.jsonl", [
+			header("b", { sha: "sha2" }),
+			kase("up", 0.6, true),
+			kase("down", 0.6, true),
+			kase("new", 0.9, true),
+			kase("snap", 0.9, true, { snap: "snap2" }),
+			kase("same", 0.95, true),
+			END,
+		]);
+		const c = compareRuns(a, b);
+		expect(c.improved.map((r) => r.id)).toEqual(["up"]);
+		expect(c.improved[0]).toMatchObject({ passFrom: false, passTo: true });
+		expect(c.regressed.map((r) => r.id)).toEqual(["down"]);
+		expect(c.added).toEqual(["new"]);
+		expect(c.removed).toEqual(["gone"]);
+		expect(c.snapshotChanged).toEqual(["snap"]);
+		expect(c.judgeChanged).toBe(true);
+		expect(c.summary.b.cases).toBe(5);
+		const text = formatComparison(c);
+		expect(text).toContain("变好");
+		expect(text).toContain("变差");
+	});
+});
+
+describe("previousRun", () => {
+	it("skips other harness or model, uses effective model", () => {
+		const d = mkdtempSync(join(tmpdir(), "hv-prev-"));
+		const w = (name: string, lines: unknown[]) => {
+			writeFileSync(
+				join(d, name),
+				`${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
+			);
+			return join(d, name);
+		};
+		w("20260801T000000Z-codex.jsonl", [
+			header("1", { harness: "codex", model: null }),
+			kase("x", 1, true, { model: "gpt-x" }),
+		]);
+		w("20260802T000000Z-codex.jsonl", [
+			header("2", { harness: "codex", model: null }),
+			kase("x", 1, true, { model: "gpt-y" }),
+		]);
+		w("20260802T000000Z-claude.jsonl", [header("3"), kase("x", 1, true)]);
+		const cur = w("20260803T000000Z-codex.jsonl", [
+			header("4", { harness: "codex", model: null }),
+			kase("x", 1, true, { model: "gpt-x" }),
+		]);
+		w("20260804T000000Z-codex.jsonl", [
+			header("5", { harness: "codex", model: null }),
+			kase("x", 1, true, { model: "gpt-x" }),
+		]);
+		expect(previousRun(d, cur)).toBe(join(d, "20260801T000000Z-codex.jsonl"));
+		const first = join(d, "20260801T000000Z-codex.jsonl");
+		expect(previousRun(d, first)).toBeNull();
+		rmSync(d, { recursive: true, force: true });
+	});
+});
+
+describe("readResults / stats", () => {
+	it("returns end null when the end line is missing", () => {
+		const f = write("20260805T000000Z-claude.jsonl", [
+			header("a"),
+			kase("x", 1, true),
+		]);
+		const r = readResults(f);
+		expect(r.end).toBeNull();
+		expect(r.cases).toHaveLength(1);
+	});
+	it("averages provenance over non-null only", () => {
+		const cases = [
+			kase("a", 1, true, { prov: 0.5 }),
+			kase("b", 0, false, { prov: null }),
+		].map((c) => zCaseResult.parse(c));
+
+		const s = runStats(cases);
+		expect(s.meanProvenance).toBe(0.5);
+		expect(s.passed).toBe(1);
+		expect(formatSummary(s)).toContain("及格");
+	});
+});
