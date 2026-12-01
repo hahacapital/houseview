@@ -1,0 +1,336 @@
+[
+	{
+		"name": "not visible before available_at",
+		"rows": [
+			{
+				"seriesId": "cpi",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 1.0,
+				"vintage": "",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			},
+			{
+				"seriesId": "cpi",
+				"obsDate": "2024-02-01",
+				"availableAt": "2024-02-10T13:30:00Z",
+				"value": 2.0,
+				"vintage": "",
+				"fetchedAt": "2024-02-10T13:30:00Z"
+			}
+		],
+		"query": {
+			"ids": ["cpi"],
+			"asOf": "2024-01-31T00:00:00Z"
+		},
+		"expect": {
+			"cpi": [
+				{
+					"obsDate": "2024-01-01",
+					"value": 1.0,
+					"availableAt": "2024-01-10T13:30:00Z",
+					"vintage": ""
+				}
+			]
+		}
+	},
+	{
+		"name": "visible exactly at available_at",
+		"rows": [
+			{
+				"seriesId": "cpi",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 1.0,
+				"vintage": "",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			}
+		],
+		"query": {
+			"ids": ["cpi"],
+			"asOf": "2024-01-10T13:30:00Z"
+		},
+		"expect": {
+			"cpi": [
+				{
+					"obsDate": "2024-01-01",
+					"value": 1.0,
+					"availableAt": "2024-01-10T13:30:00Z",
+					"vintage": ""
+				}
+			]
+		}
+	},
+	{
+		"name": "two vintages picks latest available as of query time",
+		"rows": [
+			{
+				"seriesId": "gdp",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 1.0,
+				"vintage": "adv",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			},
+			{
+				"seriesId": "gdp",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-02-10T13:30:00Z",
+				"value": 1.5,
+				"vintage": "rev",
+				"fetchedAt": "2024-02-10T13:30:00Z"
+			}
+		],
+		"query": {
+			"ids": ["gdp"],
+			"asOf": "2024-01-31T00:00:00Z"
+		},
+		"expect": {
+			"gdp": [
+				{
+					"obsDate": "2024-01-01",
+					"value": 1.0,
+					"availableAt": "2024-01-10T13:30:00Z",
+					"vintage": "adv"
+				}
+			]
+		}
+	},
+	{
+		"name": "two vintages later as_of sees revision",
+		"rows": [
+			{
+				"seriesId": "gdp",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 1.0,
+				"vintage": "adv",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			},
+			{
+				"seriesId": "gdp",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-02-10T13:30:00Z",
+				"value": 1.5,
+				"vintage": "rev",
+				"fetchedAt": "2024-02-10T13:30:00Z"
+			}
+		],
+		"query": {
+			"ids": ["gdp"],
+			"asOf": "2024-03-01T00:00:00Z"
+		},
+		"expect": {
+			"gdp": [
+				{
+					"obsDate": "2024-01-01",
+					"value": 1.5,
+					"availableAt": "2024-02-10T13:30:00Z",
+					"vintage": "rev"
+				}
+			]
+		}
+	},
+	{
+		"name": "same available_at breaks tie by fetched_at",
+		"rows": [
+			{
+				"seriesId": "x",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 1.0,
+				"vintage": "v1",
+				"fetchedAt": "2024-01-11T00:00:00Z"
+			},
+			{
+				"seriesId": "x",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 2.0,
+				"vintage": "v2",
+				"fetchedAt": "2024-01-12T00:00:00Z"
+			}
+		],
+		"query": {
+			"ids": ["x"],
+			"asOf": "2024-02-01T00:00:00Z"
+		},
+		"expect": {
+			"x": [
+				{
+					"obsDate": "2024-01-01",
+					"value": 2.0,
+					"availableAt": "2024-01-10T13:30:00Z",
+					"vintage": "v2"
+				}
+			]
+		}
+	},
+	{
+		"name": "date range is closed on both ends",
+		"rows": [
+			{
+				"seriesId": "d",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 1.0,
+				"vintage": "",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			},
+			{
+				"seriesId": "d",
+				"obsDate": "2024-01-02",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 2.0,
+				"vintage": "",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			},
+			{
+				"seriesId": "d",
+				"obsDate": "2024-01-03",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 3.0,
+				"vintage": "",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			},
+			{
+				"seriesId": "d",
+				"obsDate": "2024-01-04",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 4.0,
+				"vintage": "",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			},
+			{
+				"seriesId": "d",
+				"obsDate": "2024-01-05",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 5.0,
+				"vintage": "",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			}
+		],
+		"query": {
+			"ids": ["d"],
+			"asOf": "2024-02-01T00:00:00Z",
+			"start": "2024-01-02",
+			"end": "2024-01-04"
+		},
+		"expect": {
+			"d": [
+				{
+					"obsDate": "2024-01-02",
+					"value": 2.0,
+					"availableAt": "2024-01-10T13:30:00Z",
+					"vintage": ""
+				},
+				{
+					"obsDate": "2024-01-03",
+					"value": 3.0,
+					"availableAt": "2024-01-10T13:30:00Z",
+					"vintage": ""
+				},
+				{
+					"obsDate": "2024-01-04",
+					"value": 4.0,
+					"availableAt": "2024-01-10T13:30:00Z",
+					"vintage": ""
+				}
+			]
+		}
+	},
+	{
+		"name": "multiple ids in one query, unknown id is empty",
+		"rows": [
+			{
+				"seriesId": "b",
+				"obsDate": "2024-01-02",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 20.0,
+				"vintage": "",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			},
+			{
+				"seriesId": "a",
+				"obsDate": "2024-01-02",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 10.0,
+				"vintage": "",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			},
+			{
+				"seriesId": "a",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": 9.0,
+				"vintage": "",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			},
+			{
+				"seriesId": "c",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-02-10T13:30:00Z",
+				"value": 5.0,
+				"vintage": "",
+				"fetchedAt": "2024-02-10T13:30:00Z"
+			}
+		],
+		"query": {
+			"ids": ["a", "b", "c", "zzz"],
+			"asOf": "2024-01-31T00:00:00Z"
+		},
+		"expect": {
+			"a": [
+				{
+					"obsDate": "2024-01-01",
+					"value": 9.0,
+					"availableAt": "2024-01-10T13:30:00Z",
+					"vintage": ""
+				},
+				{
+					"obsDate": "2024-01-02",
+					"value": 10.0,
+					"availableAt": "2024-01-10T13:30:00Z",
+					"vintage": ""
+				}
+			],
+			"b": [
+				{
+					"obsDate": "2024-01-02",
+					"value": 20.0,
+					"availableAt": "2024-01-10T13:30:00Z",
+					"vintage": ""
+				}
+			],
+			"c": [],
+			"zzz": []
+		}
+	},
+	{
+		"name": "null value is preserved",
+		"rows": [
+			{
+				"seriesId": "n",
+				"obsDate": "2024-01-01",
+				"availableAt": "2024-01-10T13:30:00Z",
+				"value": null,
+				"vintage": "",
+				"fetchedAt": "2024-01-10T13:30:00Z"
+			}
+		],
+		"query": {
+			"ids": ["n"],
+			"asOf": "2024-02-01T00:00:00Z"
+		},
+		"expect": {
+			"n": [
+				{
+					"obsDate": "2024-01-01",
+					"value": null,
+					"availableAt": "2024-01-10T13:30:00Z",
+					"vintage": ""
+				}
+			]
+		}
+	}
+]
