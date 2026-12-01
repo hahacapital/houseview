@@ -11,6 +11,17 @@ import type { Connector, TestResult } from "../base.js";
 import { getJson } from "../http.js";
 
 const zNums = z.array(z.number().nullable());
+const zErr = z.object({
+	chart: z.object({
+		result: z.unknown().optional(),
+		error: z
+			.object({
+				code: z.string().optional(),
+				description: z.string().optional(),
+			})
+			.nullish(),
+	}),
+});
 const zChart = z.object({
 	chart: z.object({
 		result: z
@@ -106,7 +117,15 @@ export class YahooDaily implements Connector {
 	async fetch(since: IsoDate, until?: IsoDate): Promise<unknown[]> {
 		const out: Row[] = [];
 		for (const sym of this.symbols) {
-			const parsed = zChart.parse(await getJson(this.url(sym, since)));
+			const body = await getJson(this.url(sym, since));
+			const e = zErr.safeParse(body);
+			if (e.success && (e.data.chart.error || !e.data.chart.result)) {
+				const err = e.data.chart.error;
+				throw new Error(
+					`Yahoo error for ${sym}: ${err?.code ?? "unknown"} ${err?.description ?? "no result"}`,
+				);
+			}
+			const parsed = zChart.parse(body);
 			const r = parsed.chart.result[0];
 			if (!r) continue;
 			const splits = Object.entries(r.events.splits).map(([k, s]) => ({

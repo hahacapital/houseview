@@ -24,14 +24,28 @@ export function redactUrl(url: string, redact: string[] = []): string {
 
 export async function getJson(
 	url: string,
-	opts: { redact?: string[] } = {},
+	opts: { redact?: string[]; timeoutMs?: number } = {},
 ): Promise<unknown> {
-	const res = await fetch(url, {
-		headers: {
-			"user-agent": "Mozilla/5.0 houseview",
-			accept: "application/json",
-		},
-	});
-	if (!res.ok) throw new HttpError(res.status, redactUrl(url, opts.redact));
+	const safe = redactUrl(url, opts.redact);
+	let res: Response;
+	try {
+		res = await fetch(url, {
+			signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+			headers: {
+				"user-agent": "Mozilla/5.0 houseview",
+				accept: "application/json",
+			},
+		});
+	} catch (e) {
+		if (
+			e instanceof Error &&
+			(e.name === "TimeoutError" || e.name === "AbortError")
+		)
+			throw new Error(`request timed out for ${safe}`);
+		throw new Error(
+			`request failed for ${safe}: ${e instanceof Error ? e.message : String(e)}`,
+		);
+	}
+	if (!res.ok) throw new HttpError(res.status, safe);
 	return res.json();
 }

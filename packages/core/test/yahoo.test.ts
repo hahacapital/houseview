@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { DateTime } from "luxon";
-import { HttpResponse, http } from "msw";
+import { delay, HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { runConnector } from "../src/connectors/base.js";
@@ -81,7 +81,10 @@ describe("YahooDaily", () => {
 			atEt(D1, "00:00").toSeconds(),
 		);
 		// until filters rows, not the request
-		expect(q(store, "yahoo:WMT:close_raw")).toHaveLength(2);
+		const closes = q(store, "yahoo:WMT:close_raw");
+		expect(closes).toHaveLength(2);
+		// the 06-05 split is after `until` but must still un-adjust these
+		expect(closes.map((p) => p.value)).toEqual([60, 61.2]);
 	});
 
 	test("availableAt is 09:30 ET for open, 16:00 ET for close", async () => {
@@ -101,6 +104,22 @@ describe("YahooDaily", () => {
 		);
 	});
 
+	test("yahoo error body gives a readable error", async () => {
+		server.use(
+			http.get(/\/chart\/ZZZ/, () =>
+				HttpResponse.json({
+					chart: {
+						result: null,
+						error: { code: "Not Found", description: "No data found" },
+					},
+				}),
+			),
+		);
+		await expect(new YahooDaily(["ZZZ"], () => NOW).fetch(D1)).rejects.toThrow(
+			"Yahoo error for ZZZ: Not Found No data found",
+		);
+	});
+
 	test("test() reports ok on happy path", async () => {
 		setup();
 		const r = await new YahooDaily(["WMT"], () => NOW).test();
@@ -109,6 +128,24 @@ describe("YahooDaily", () => {
 });
 
 describe("getJson", () => {
+	test("timeout throws with redacted url", async () => {
+		server.use(
+			http.get("https://example.test/slow", async () => {
+				await delay(500);
+				return HttpResponse.json({});
+			}),
+		);
+		const err = await getJson("https://example.test/slow?api_key=SECRET123", {
+			redact: ["api_key"],
+			timeoutMs: 20,
+		}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(Error);
+		const msg = (err as Error).message;
+		expect(msg).toContain("timed out");
+		expect(msg).toContain("api_key=***");
+		expect(msg).not.toContain("SECRET123");
+	});
+
 	test("http errors redact secrets", async () => {
 		server.use(
 			http.get("https://example.test/data", () =>
