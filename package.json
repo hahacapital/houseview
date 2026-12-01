@@ -1,0 +1,24 @@
+{
+	"name": "houseview",
+	"private": true,
+	"type": "module",
+	"packageManager": "pnpm@12.16.1",
+	"engines": {
+		"node": ">=22"
+	},
+	"scripts": {
+		"test": "vitest run --exclude '**/*.live.test.ts'",
+		"test:live": "vitest run live",
+		"typecheck": "tsc -b",
+		"lint": "biome check",
+		"houseview": "tsx packages/cli/src/main.ts",
+		"houseview-mcp": "tsx packages/shim/src/main.ts"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.9",
+		"@types/node": "^26.6.11",
+		"tsx": "^4.23.15",
+		"typescript": "^7.0.2",
+		"vitest": "^5.1.2"
+	}
+}

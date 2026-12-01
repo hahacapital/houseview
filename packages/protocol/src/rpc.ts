@@ -1,0 +1,44 @@
+import { z } from "zod";
+import { zScope } from "./scopes.js";
+
+export const zRpcRequest = z.object({
+	jsonrpc: z.literal("2.0"),
+	id: z.union([z.string(), z.number(), z.null()]).optional(),
+	method: z.string(),
+	params: z.unknown().optional(),
+});
+export type RpcRequest = z.infer<typeof zRpcRequest>;
+
+export const RPC_ERR = {
+	parse: -32700,
+	invalid: -32600,
+	method: -32601,
+	params: -32602,
+	unauthorized: -32001,
+	forbidden: -32002,
+	toolFailed: -32003,
+} as const;
+
+export function forbiddenMessage(toolName: string): string {
+	return `工具 ${toolName} 不在凭证范围内`;
+}
+
+/** Token lifetime bounds in seconds (inclusive). */
+export const TOKEN_TTL_MIN_SEC = 1;
+export const TOKEN_TTL_MAX_SEC = 86_400;
+
+export const zRpcParams = {
+	"daemon.status": z.object({}),
+	"daemon.stop": z.object({}),
+	"tools.list": z.object({ token: z.string().optional() }),
+	"tools.call": z.object({
+		token: z.string().optional(),
+		name: z.string(),
+		arguments: z.record(z.string(), z.unknown()),
+	}),
+	"token.issue": z.object({
+		scopes: z.array(zScope).min(1),
+		ttl_sec: z.number().int().min(TOKEN_TTL_MIN_SEC).max(TOKEN_TTL_MAX_SEC),
+		parent_token: z.string().optional(),
+	}),
+} as const;
