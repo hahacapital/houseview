@@ -1,0 +1,128 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DateTime } from "luxon";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { PartialFetchError } from "../src/connectors/base.js";
+import { NasdaqEarnings, parseEps } from "../src/connectors/calendar/nasdaq.js";
+import { runEventConnector } from "../src/connectors/events.js";
+import { EventStore } from "../src/store/events.js";
+
+const fx = (n: string) =>
+	JSON.parse(
+		readFileSync(
+			fileURLToPath(new URL(`./fixtures/${n}`, import.meta.url)),
+			"utf8",
+		),
+	);
+const small = fx("nasdaq_earnings_small.json");
+const empty = fx("nasdaq_earnings_empty.json");
+const NOW = () => DateTime.fromISO("2026-10-14T00:00:00Z", { zone: "utc" });
+const FETCHED = "2026-10-14T00:00:00Z";
+
+const server = setupServer();
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
+
+describe("NasdaqEarnings", () => {
+	test("parseEps", () => {
+		expect(parseEps("$2.41")).toBe(2.41);
+		expect(parseEps("($0.12)")).toBe(-0.12);
+		expect(parseEps("")).toBeNull();
+	});
+
+	test("parses 3 rows: time of day, eps, fiscal period, id", async () => {
+		server.use(http.get(/earnings/, () => HttpResponse.json(small)));
+		const c = new NasdaqEarnings(["JNJ", "KO", "PG"], NOW);
+		const { calendar } = c.normalize(
+			await c.fetch("2026-10-14", "2026-10-14"),
+			FETCHED,
+		);
+		expect(calendar).toHaveLength(3);
+		const by = Object.fromEntries(calendar.map((e) => [e.symbol, e]));
+		expect(by.JNJ).toMatchObject({
+			id: "nasdaq:JNJ:Sep/2026:2026-10-14",
+			timeOfDay: "pre",
+			epsForecast: 2.41,
+			fiscalPeriod: "Sep/2026",
+			availableAt: FETCHED,
+		});
+		expect(by.KO).toMatchObject({ timeOfDay: "post", epsForecast: -0.12 });
+		expect(by.PG).toMatchObject({
+			timeOfDay: "unknown",
+			epsForecast: null,
+			fiscalPeriod: null,
+		});
+	});
+
+	test("keeps only watched symbols; skips weekends; rows:null is an empty day", async () => {
+		const dates: string[] = [];
+		server.use(
+			http.get(/earnings/, ({ request }) => {
+				const d = new URL(request.url).searchParams.get("date") ?? "";
+				dates.push(d);
+				return HttpResponse.json(d === "2026-10-12" ? empty : small);
+			}),
+		);
+		const c = new NasdaqEarnings(["JNJ"], NOW);
+		// Fri 10-09 .. Tue 10-13: Sat/Sun skipped
+		const rows = await c.fetch("2026-10-09", "2026-10-13");
+		expect(dates).toEqual(["2026-10-09", "2026-10-12", "2026-10-13"]);
+		expect(rows).toHaveLength(2);
+	});
+
+	test("a failing day yields a PartialFetchError with the good rows", async () => {
+		server.use(
+			http.get(/earnings/, ({ request }) =>
+				new URL(request.url).searchParams.get("date") === "2026-10-13"
+					? new HttpResponse(null, { status: 500 })
+					: HttpResponse.json(small),
+			),
+		);
+		const c = new NasdaqEarnings(["JNJ"], NOW);
+		const e = await c.fetch("2026-10-12", "2026-10-13").catch((x) => x);
+		expect(e).toBeInstanceOf(PartialFetchError);
+		expect(e.rows).toHaveLength(1);
+		expect(e.message).toContain("2026-10-13");
+	});
+
+	test("revised date: both rows stored, as-of sees only what was known", async () => {
+		const store = new EventStore(
+			join(mkdtempSync(join(tmpdir(), "hv-nq-")), "s.sqlite"),
+		);
+		try {
+			const c = new NasdaqEarnings(["JNJ"], NOW);
+			const jnj = {
+				data: { rows: [small.data.rows[0]] },
+			};
+			server.use(http.get(/earnings/, () => HttpResponse.json(jnj)));
+			const t1 = DateTime.fromISO("2026-10-01T12:00:00Z", { zone: "utc" });
+			const t2 = DateTime.fromISO("2026-10-05T12:00:00Z", { zone: "utc" });
+			await runEventConnector(c, store, "2026-10-14", "2026-10-14", t1);
+			await runEventConnector(c, store, "2026-10-16", "2026-10-16", t2);
+			const q = (asOf: string) =>
+				store
+					.queryCalendar({
+						symbols: ["JNJ"],
+						start: "2026-10-01",
+						end: "2026-10-31",
+						asOf: asOf as never,
+					})
+					.map((e) => e.eventDate);
+			expect(q("2026-10-03T00:00:00Z")).toEqual(["2026-10-14"]);
+			expect(q("2026-10-06T00:00:00Z")).toEqual(["2026-10-16"]);
+			expect(
+				store.getCalendar("nasdaq:JNJ:Sep/2026:2026-10-14"),
+			).not.toBeNull();
+			expect(
+				store.getCalendar("nasdaq:JNJ:Sep/2026:2026-10-16"),
+			).not.toBeNull();
+		} finally {
+			store.close();
+		}
+	});
+});

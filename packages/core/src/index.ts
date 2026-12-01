@@ -1,4 +1,5 @@
 export * from "./connectors/base.js";
+export * from "./connectors/calendar/nasdaq.js";
 export * from "./connectors/events.js";
 export * from "./connectors/http.js";
 export * from "./connectors/macro/fred.js";

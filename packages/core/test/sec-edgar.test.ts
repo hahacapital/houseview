@@ -158,7 +158,11 @@ describe("defaultEventConnectors", () => {
 		const cs = defaultEventConnectors(syms, new EnvSecretProvider(), () =>
 			DateTime.utc(),
 		);
-		expect(cs.map((c) => c.id)).toEqual(["yahoo_rss", "sec_edgar"]);
+		expect(cs.map((c) => c.id)).toEqual([
+			"yahoo_rss",
+			"nasdaq_earnings",
+			"sec_edgar",
+		]);
 	});
 	test("skips SEC with a warning when missing", () => {
 		vi.stubEnv("SEC_USER_AGENT", "");
@@ -166,7 +170,7 @@ describe("defaultEventConnectors", () => {
 		const cs = defaultEventConnectors(syms, new EnvSecretProvider(), () =>
 			DateTime.utc(),
 		);
-		expect(cs.map((c) => c.id)).toEqual(["yahoo_rss"]);
+		expect(cs.map((c) => c.id)).toEqual(["yahoo_rss", "nasdaq_earnings"]);
 		expect(String(w.mock.calls[0]?.[0])).toContain("SEC_USER_AGENT");
 	});
 });

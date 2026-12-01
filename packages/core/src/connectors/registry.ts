@@ -2,6 +2,7 @@ import type { SeriesMeta } from "@houseview/protocol";
 import { MissingSecret, type SecretProvider } from "../secrets.js";
 import type { Clock } from "../time.js";
 import type { Connector } from "./base.js";
+import { NasdaqEarnings } from "./calendar/nasdaq.js";
 import type { EventConnector } from "./events.js";
 import { FredAlfred } from "./macro/fred.js";
 import { CoinbaseDaily } from "./market/coinbase.js";
@@ -79,11 +80,14 @@ export function defaultConnectors(
 export function defaultEventConnectors(
 	symbols: { equities: string[]; crypto: string[] },
 	secrets: SecretProvider,
-	_now: Clock,
+	now: Clock,
 ): EventConnector[] {
 	const out: EventConnector[] = [
 		new YahooRssNews([...symbols.equities, ...symbols.crypto], symbols.crypto),
 	];
+	if (symbols.equities.length > 0) {
+		out.push(new NasdaqEarnings(symbols.equities, now));
+	}
 	try {
 		secrets.get("sec_user_agent", "registry");
 		out.push(new SecEdgarNews(symbols.equities, secrets));

@@ -4,8 +4,11 @@ import { fileURLToPath } from "node:url";
 import {
 	addDays,
 	defaultConnectors,
+	defaultEventConnectors,
 	EnvSecretProvider,
+	EventStore,
 	ensureLayout,
+	etDate,
 	exportSnapshot,
 	generate,
 	houseviewHome,
@@ -18,6 +21,7 @@ import {
 	parseUtc,
 	runConnector,
 	runDailyReconcile,
+	runEventConnector,
 	type ScenarioName,
 	type ScenarioScript,
 	SeriesPriceSource,
@@ -89,7 +93,10 @@ export async function run(
 	argv: string[],
 	env: Env = process.env,
 	out: Out = (s) => process.stdout.write(`${s}\n`),
-	deps: { connectors?: typeof defaultConnectors } = {},
+	deps: {
+		connectors?: typeof defaultConnectors;
+		eventConnectors?: typeof defaultEventConnectors;
+	} = {},
 ): Promise<void> {
 	// An empty value must never silently fall back to the real home.
 	if (env.HOUSEVIEW_HOME === "") {
@@ -180,6 +187,81 @@ export async function run(
 				}
 			},
 		);
+
+	/** Runs every default event connector over [since, until]; mirrors `series fetch`. */
+	async function fetchEvents(
+		label: string,
+		since: string,
+		until: string | undefined,
+	): Promise<void> {
+		ensureLayout(home);
+		const now = () => DateTime.utc();
+		const connectors = (deps.eventConnectors ?? defaultEventConnectors)(
+			scriptSymbols(loadScript(defaultScenario(home))),
+			new EnvSecretProvider(),
+			now,
+		);
+		const store = new EventStore(seriesDb(home));
+		const results: { connector: string; added?: number; error?: string }[] = [];
+		try {
+			for (const c of connectors) {
+				try {
+					const r = await runEventConnector(c, store, since, until, now());
+					results.push({ connector: c.id, added: r.news + r.calendar });
+				} catch (e) {
+					results.push({
+						connector: c.id,
+						...(e instanceof PartialFetchError && e.added !== undefined
+							? { added: e.added }
+							: {}),
+						error: e instanceof Error ? e.message : String(e),
+					});
+				}
+			}
+		} finally {
+			store.close();
+		}
+		out(json(results));
+		const failed = results.filter((r) => r.error !== undefined);
+		if (failed.length > 0) {
+			throw new Error(
+				`${label} failed for: ${failed.map((r) => `${r.connector} (${r.error})`).join("; ")}`,
+			);
+		}
+	}
+
+	program
+		.command("news")
+		.description("news from the default sources")
+		.command("fetch")
+		.description("fetch news into the series store")
+		.requiredOption("--since <date>", "first publish date (YYYY-MM-DD)")
+		.option("--until <date>", "last publish date (YYYY-MM-DD)")
+		.action(async (o: { since: string; until?: string }) => {
+			await fetchEvents(
+				"news fetch",
+				isoDate(o.since),
+				o.until === undefined ? undefined : isoDate(o.until),
+			);
+		});
+
+	program
+		.command("calendar")
+		.description("earnings calendar")
+		.command("fetch")
+		.description("fetch upcoming earnings dates, starting today (US Eastern)")
+		.option("--days <n>", "days ahead", "30")
+		.action(async (o: { days: string }) => {
+			if (!/^\d+$/.test(o.days)) {
+				throw new Error(`--days must be a non-negative integer, got ${o.days}`);
+			}
+			const since = etDate(DateTime.utc());
+			await fetchEvents(
+				"calendar fetch",
+				since,
+				addDays(since, Number(o.days)),
+			);
+		});
 
 	const mock = program.command("mock").description("mock SnapTrade brokerage");
 	mock
