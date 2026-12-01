@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import type { IsoDate, NewsItem, UtcString } from "@houseview/protocol";
 import { XMLParser } from "fast-xml-parser";
 import { DateTime } from "luxon";
+import { stripTags } from "../../html.js";
 import { isoUtc } from "../../time.js";
 import type { TestResult } from "../base.js";
 import { PartialFetchError } from "../base.js";
@@ -18,11 +20,13 @@ interface Row {
 
 const parser = new XMLParser({ processEntities: true, parseTagValue: false });
 
-export function stripHtml(s: string): string {
-	return s
-		.replace(/<[^>]*>/g, " ")
-		.replace(/\s+/g, " ")
-		.trim();
+/** Longest guid used verbatim in an id; longer ones are hashed. */
+export const MAX_GUID = 200;
+
+export function newsId(guid: string): string {
+	if (guid.length <= MAX_GUID) return `yahoo:${guid}`;
+	const h = createHash("sha256").update(guid).digest("hex").slice(0, 16);
+	return `yahoo:sha256:${h}`;
 }
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -99,7 +103,7 @@ export class YahooRssNews implements EventConnector {
 	normalize(rows: unknown[], fetchedAt: UtcString) {
 		const byId = new Map<string, NewsItem>();
 		for (const r of rows as Row[]) {
-			const id = `yahoo:${r.guid}`;
+			const id = newsId(r.guid);
 			const prev = byId.get(id);
 			if (prev) {
 				if (!prev.symbols.includes(r.symbol)) prev.symbols.push(r.symbol);
@@ -109,8 +113,8 @@ export class YahooRssNews implements EventConnector {
 				id,
 				source: "yahoo_rss",
 				symbols: [r.symbol],
-				title: stripHtml(r.title),
-				summary: stripHtml(r.description),
+				title: stripTags(r.title),
+				summary: stripTags(r.description),
 				url: r.link,
 				publishedAt: r.publishedAt,
 				availableAt: r.publishedAt < fetchedAt ? r.publishedAt : fetchedAt,

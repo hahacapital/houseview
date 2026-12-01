@@ -5,7 +5,7 @@ import { Decimal } from "decimal.js";
 import { beforeAll, describe, expect, test } from "vitest";
 import type { EventStore } from "../src/store/events.js";
 import type { Ledger } from "../src/store/ledger.js";
-import { atEt } from "../src/time.js";
+import { atEt, etDate, isoUtc } from "../src/time.js";
 import type { ToolContext } from "../src/tools/context.js";
 import {
 	portfolioChanges,
@@ -81,7 +81,7 @@ describe("portfolio_get", () => {
 		expect(live).toHaveLength(2);
 		for (const a of live) {
 			expect(a.stateDate).toBe("2026-07-15");
-			expect(a.snapshotAsOf <= AS_OF).toBe(true);
+			expect((a.snapshotAsOf as string) <= AS_OF).toBe(true);
 			expect(a.stale).toBe(false);
 		}
 	});
@@ -134,6 +134,53 @@ describe("portfolio_get", () => {
 			expect(v.holdings.length).toBe(before.holdings.length);
 		} finally {
 			writeFileSync(p, orig);
+		}
+	});
+
+	test("future as_of is clamped to now", () => {
+		const now = isoUtc(ctx.clock());
+		const v = portfolioGet(ctx, { as_of: "2030-01-01T00:00:00Z" });
+		expect(v.asOf).toBe(now);
+		expect(v).toEqual(portfolioGet(ctx, {}));
+		for (const n of collectNums(v)) expect(n.ref).not.toContain("2030");
+		const today = etDate(ctx.clock());
+		const far = portfolioChanges(ctx, { from: "2026-07-10", to: "2030-01-01" });
+		const near = portfolioChanges(ctx, { from: "2026-07-10", to: today });
+		const vals = (x: typeof far) =>
+			x.changes.map((c) => [c.symbol, c.unitsDelta.value, c.valueDelta.value]);
+		expect(vals(far)).toEqual(vals(near));
+	});
+
+	test("account with no snapshot at as_of is listed as no_snapshot", () => {
+		const orig = ledger.readAccounts();
+		try {
+			const first = orig.accounts[0];
+			if (!first) throw new Error("no accounts");
+			ledger.writeAccounts(
+				[
+					...orig.accounts,
+					{ ...first, id: "acct-new", name: "New", number: "999" },
+				],
+				orig.authorizations,
+			);
+			const before = portfolioGet(ctx, { as_of: AS_OF });
+			const a = before.accounts.find((x) => x.id === "acct-new");
+			expect(a).toMatchObject({
+				id: "acct-new",
+				name: "New",
+				stale: true,
+				staleReason: "no_snapshot",
+				stateDate: null,
+				snapshotAsOf: null,
+				cash: null,
+			});
+			expect(before.accounts).toHaveLength(orig.accounts.length + 1);
+			expect(
+				before.holdings.flatMap((h) => h.byAccount.map((b) => b.accountId)),
+			).not.toContain("acct-new");
+			expectResolvable(before);
+		} finally {
+			ledger.writeAccounts(orig.accounts, orig.authorizations);
 		}
 	});
 

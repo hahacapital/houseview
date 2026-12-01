@@ -206,4 +206,29 @@ describe("YahooRssNews", () => {
 		);
 		expect(r).toEqual({ news: 0, calendar: 0 });
 	});
+	test("long guids are hashed; comparison signs survive stripping", async () => {
+		const g200 = "g".repeat(200);
+		const g201 = "h".repeat(201);
+		const itemXml = (guid: string, title: string) =>
+			`<item><title>${title}</title><description>&lt;p&gt;x&lt;/p&gt;</description><link>https://x.test/a</link><guid>${guid}</guid><pubDate>Mon, 12 Oct 2026 14:30:00 GMT</pubDate></item>`;
+		server.use(
+			http.get(/headline/, () =>
+				rss(
+					`<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>${itemXml(g200, "a")}${itemXml(g201, "Revenue &lt; $5B but margin &gt; 10%")}</channel></rss>`,
+				),
+			),
+		);
+		const c = new YahooRssNews(["JNJ"]);
+		const { news } = c.normalize(await c.fetch("2026-01-01"), FETCHED);
+		const ids = news.map((n) => n.id);
+		expect(ids).toContain(`yahoo:${g200}`);
+		const hashed = news.find((n) => n.id.startsWith("yahoo:sha256:"));
+		expect(hashed?.id).toMatch(/^yahoo:sha256:[0-9a-f]{16}$/);
+		expect(hashed?.title).toBe("Revenue < $5B but margin > 10%");
+		expect(hashed?.summary).toBe("x");
+		// stable across runs
+		expect(
+			c.normalize(await c.fetch("2026-01-01"), FETCHED).news.map((n) => n.id),
+		).toEqual(ids);
+	});
 });

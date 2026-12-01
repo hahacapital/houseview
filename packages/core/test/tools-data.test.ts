@@ -206,6 +206,63 @@ describe("news_query", () => {
 		expect(it?.ref).toBe("news:n1");
 		expect(resolveRef(ctx, it?.ref ?? "")).toBe(it?.title);
 	});
+	test("url must be http(s) and at most 2048 chars, else empty", () => {
+		const ctx = mk();
+		const long = `https://x.test/${"a".repeat(2040)}`;
+		ctx.events.addNews([
+			item("ok", { url: "https://x.test/a?b=1" }),
+			item("http", { url: "http://x.test/a" }),
+			item("js", { url: "javascript:alert(1)" }),
+			item("data", { url: "data:text/html,<b>x</b>" }),
+			item("rel", { url: "/relative" }),
+			item("long", { url: long }),
+			item("edge", { url: long.slice(0, 2048) }),
+		]);
+		const out = newsQuery(ctx, { since: "2026-07-01T00:00:00Z", limit: 50 });
+		const by = Object.fromEntries(out.items.map((i) => [i.id, i.url]));
+		expect(by).toEqual({
+			ok: "https://x.test/a?b=1",
+			http: "http://x.test/a",
+			js: "",
+			data: "",
+			rel: "",
+			long: "",
+			edge: long.slice(0, 2048),
+		});
+	});
+	test("comparison signs that are not tags survive", () => {
+		const ctx = mk();
+		const t = "Revenue < $5B but margin > 10%";
+		ctx.events.addNews([
+			item("n1", {
+				title: t,
+				summary: `<p>${t}</p><!-- c --><style>p{}</style> a<b`,
+			}),
+		]);
+		const [it] = newsQuery(ctx, {
+			since: "2026-07-01T00:00:00Z",
+			limit: 50,
+		}).items;
+		expect(it?.title).toBe(t);
+		expect(it?.summary).toBe(`${t} a`);
+	});
+	test("future as_of is clamped to now", () => {
+		const ctx = mk();
+		ctx.events.addNews([
+			item("late", {
+				publishedAt: "2026-07-21T10:00:00Z",
+				availableAt: "2026-07-21T10:00:00Z",
+				fetchedAt: "2026-07-21T11:00:00Z",
+			}),
+		]);
+		expect(
+			newsQuery(ctx, {
+				since: "2026-07-01T00:00:00Z",
+				as_of: "2030-01-01T00:00:00Z",
+				limit: 50,
+			}).items,
+		).toEqual([]);
+	});
 	test("not visible before as_of", () => {
 		const ctx = mk();
 		ctx.events.addNews([item("n1")]);
@@ -247,5 +304,23 @@ describe("calendar_query", () => {
 				as_of: "2026-06-01T00:00:00Z",
 			}).events,
 		).toEqual([]);
+	});
+	test("future as_of is clamped to now (calendar and series)", () => {
+		const ctx = mk();
+		const now = "2026-07-20T16:00:00Z";
+		const cal = calendarQuery(ctx, {
+			start: "2026-07-20",
+			end: "2026-08-30",
+			as_of: "2030-01-01T00:00:00Z",
+		});
+		expect(cal.asOf).toBe(now);
+		const ser = seriesQuery(ctx, {
+			ids: ["US.CPI"],
+			as_of: "2030-01-01T00:00:00Z",
+		});
+		expect(ser.asOf).toBe(now);
+		expect(
+			seriesQuery(ctx, { ids: ["US.CPI"], as_of: "2026-01-01T00:00:00Z" }).asOf,
+		).toBe("2026-01-01T00:00:00Z");
 	});
 });

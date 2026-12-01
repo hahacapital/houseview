@@ -9,7 +9,7 @@ import {
 } from "@houseview/protocol";
 import { Decimal } from "decimal.js";
 import { addDays, atEt, etDate, isoUtc, parseUtc } from "../time.js";
-import { ToolArgError, type ToolContext } from "./context.js";
+import { clampAsOf, ToolArgError, type ToolContext } from "./context.js";
 
 type PfField = Extract<RefParts, { kind: "pf" }>["field"];
 
@@ -17,11 +17,18 @@ export interface AccountView {
 	id: string;
 	name: string;
 	institution: string;
-	stateDate: string;
-	snapshotAsOf: string;
+	/** null when the account has no snapshot at or before asOf. */
+	stateDate: string | null;
+	snapshotAsOf: string | null;
 	stale: boolean;
-	staleReason: "disabled" | "old_snapshot" | "behind_others" | null;
-	cash: Num;
+	staleReason:
+		| "disabled"
+		| "old_snapshot"
+		| "behind_others"
+		| "no_snapshot"
+		| null;
+	/** null when the account has no snapshot at or before asOf. */
+	cash: Num | null;
 }
 
 export interface HoldingView {
@@ -75,7 +82,7 @@ export function portfolioGet(
 	ctx: ToolContext,
 	a: { as_of?: UtcString },
 ): PortfolioView {
-	const asOf = a.as_of ?? isoUtc(ctx.clock());
+	const asOf = clampAsOf(ctx, a.as_of);
 	const { accounts, authorizations } = ctx.ledger.readAccounts();
 	const picked = pickSnapshots(ctx, asOf);
 	const usable = accounts.filter((x) => picked.has(x.id));
@@ -91,8 +98,22 @@ export function portfolioGet(
 			parseUtc(snap.asOf) < atEt(snap.stateDate, "16:00").minus({ days: 1 });
 		return frozen || snap.stateDate <= m ? m : snap.stateDate;
 	}, "");
-	for (const acct of usable) {
-		const snap = picked.get(acct.id) as PositionSnapshot;
+	for (const acct of accounts) {
+		const snap = picked.get(acct.id);
+		if (snap === undefined) {
+			// Known account with nothing visible yet: say so instead of dropping it.
+			accountViews.push({
+				id: acct.id,
+				name: acct.name,
+				institution: acct.institution,
+				stateDate: null,
+				snapshotAsOf: null,
+				stale: true,
+				staleReason: "no_snapshot",
+				cash: null,
+			});
+			continue;
+		}
 		const auth = authorizations.find((x) => x.id === acct.authorizationId);
 		const close = atEt(snap.stateDate, "16:00");
 		// A dead connection shows up historically as a frozen asOf.
