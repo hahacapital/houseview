@@ -166,21 +166,36 @@ class PitSource:
                 values[dates < ex] /= ratio
         return pd.Series(values, index=pd.Index(list(dates), dtype=object), dtype="float64")
 
-    def backadjusted(self) -> tuple[pd.Series, pd.Series]:
-        """(B, A) for non-revised sources: B_t = raw_t / prod(ratios of all splits with ex > t),
-        A_t = available_at of obs_date t. Then observations_at(i) == B[A <= i] * scale_at(i).
-        Split vintages must be single-valued per ex-date (split revisions are unsupported here).
+    def fast_path_ok(self) -> bool:
+        """True when backadjusted()/scale_at() reproduce observations_at() exactly.
+
+        Requires: not revised; at most one vintage per split ex-date; and for every valid split, no
+        observation dated >= its ex-date becomes available before the split row itself (otherwise
+        that observation would be shown unadjusted at an instant where B*G would adjust it).
         """
         if self.revised:
-            raise ValueError("backadjusted() requires a non-revised source")
+            return False
+        splits = self._valid_split_rows()
+        if len({r[1] for r in splits}) != len(splits):
+            return False
+        return not any(o[1] >= sp[1] and o[3] < sp[3] for sp in splits for o in self._rows)
+
+    def _valid_split_rows(self) -> list[Row]:
+        return [r for r in self._split_rows if r[2] is not None and np.isfinite(r[2]) and r[2] > 0]
+
+    def backadjusted(self) -> tuple[pd.Series, pd.Series]:
+        """(B, A) for fast-path sources: B_t = raw_t / prod(ratios of all splits with ex > t),
+        A_t = available_at of obs_date t. Then observations_at(i) == B[A <= i] * scale_at(i).
+        Raises ValueError unless fast_path_ok(); callers then use observations_at().
+        """
+        if not self.fast_path_ok():
+            raise ValueError("backadjusted() not valid for this source; use observations_at()")
         pts = sorted((r[1], r[3], r[2]) for r in self._rows)
         dates = np.array([p[0] for p in pts], dtype=object)
         values = np.array([np.nan if p[2] is None else p[2] for p in pts], dtype="float64")
         if self.source.fn in ("close", "open") and len(pts):
-            if len({r[1] for r in self._split_rows}) != len(self._split_rows):
-                raise ValueError("revised split rows are not supported by backadjusted()")
-            for ex, ratio in self._all_splits():
-                values[dates < ex] /= ratio
+            for sp in self._valid_split_rows():
+                values[dates < sp[1]] /= float(sp[2])
         idx = pd.Index(list(dates), dtype=object)
         return (
             pd.Series(values, index=idx, dtype="float64"),
@@ -188,13 +203,18 @@ class PitSource:
         )
 
     def scale_at(self, instant: str) -> float:
-        """Product of ratios of splits not yet known at instant (ex-date > date(instant), or not
-        yet available), so the as-known adjusted price is B_t * scale_at(instant). 1.0 for non-price."""
+        """Product of ratios of splits not yet known at instant (row not available, or ex-date
+        after date(instant)). Splits are matched by row identity (obs_date, vintage).
+        1.0 for non-price sources. Only meaningful when fast_path_ok()."""
         if self.source.fn not in ("close", "open"):
             return 1.0
-        known = set(self._splits_at(instant))
+        known = {
+            (r[1], r[4])
+            for r in self._valid_split_rows()
+            if r[3] <= instant and r[1] <= instant[:10]
+        }
         g = 1.0
-        for sp in self._all_splits():
-            if sp not in known:
-                g *= sp[1]
+        for r in self._valid_split_rows():
+            if (r[1], r[4]) not in known:
+                g *= float(r[2])
         return g

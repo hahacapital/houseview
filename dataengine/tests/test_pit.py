@@ -245,3 +245,56 @@ def test_backadjusted_rejects_revised_and_scale_nonprice(con):
     with pytest.raises(ValueError):
         s.backadjusted()
     assert s.scale_at("2026-02-01T00:00:00Z") == 1.0
+
+
+def _fp(open_avail, split_avail, ex="2026-07-10"):
+    rows = [
+        ("yahoo:Q:open_raw", "2026-07-09", 80.0, "2026-07-09T13:30:00Z", "", "f"),
+        ("yahoo:Q:open_raw", ex, 21.0, open_avail, "", "f"),
+        ("yahoo:Q:split", ex, 4.0, split_avail, "", "f"),
+    ]
+    return pit.PitSource(Source("open", "Q"), rows)
+
+
+@pytest.mark.parametrize(
+    "open_avail,split_avail",
+    [
+        ("2026-07-10T14:30:00Z", "2026-07-10T15:00:00Z"),
+        ("2026-07-10T13:30:00Z", "2026-07-11T13:30:00Z"),
+    ],
+)
+def test_fast_path_refused(open_avail, split_avail):
+    s = _fp(open_avail, split_avail)
+    assert s.fast_path_ok() is False
+    with pytest.raises(ValueError):
+        s.backadjusted()
+
+
+@pytest.mark.parametrize(
+    "d,open_z,close_z", [("2026-07-10", "13:30", "20:00"), ("2026-01-12", "14:30", "21:00")]
+)
+def test_fast_path_normal_yahoo_layout(d, open_z, close_z):
+    prev = "2026-07-09" if d.startswith("2026-07") else "2026-01-09"
+    for fn, av in (("open", open_z), ("close", close_z)):
+        rows = [
+            (f"yahoo:Q:{fn}_raw", prev, 80.0, f"{prev}T{close_z}:00Z", "", "f"),
+            (f"yahoo:Q:{fn}_raw", d, 21.0, f"{d}T{av}:00Z", "", "f"),
+            ("yahoo:Q:split", d, 4.0, f"{d}T{open_z}:00Z", "", "f"),
+        ]
+        s = pit.PitSource(Source(fn, "Q"), rows)
+        assert s.fast_path_ok() is True
+        b, a = s.backadjusted()
+        h, m = map(int, open_z.split(":"))
+        insts = [
+            f"{d}T{h:02d}:{m - 1:02d}:59Z",
+            f"{d}T{open_z}:00Z",
+            f"{d}T{h:02d}:{m:02d}:01Z",
+            f"{d}T{close_z}:00Z",
+        ]
+        for i in insts:
+            got = s.observations_at(i)
+            exp = b[a <= i] * s.scale_at(i)
+            assert list(got.index) == list(exp.index)
+            assert got.to_numpy() == pytest.approx(exp.to_numpy(), rel=1e-12)
+        assert s.observations_at(insts[0])[prev] == 80.0
+        assert s.observations_at(insts[1])[prev] == 20.0
