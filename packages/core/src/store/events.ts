@@ -88,6 +88,7 @@ export class EventStore {
 	addNews(input: NewsItem[]): number {
 		const items = input.map((n) => zNewsItem.parse(n));
 		for (const n of items) {
+			// biome-ignore lint/complexity/useMathMinMax: ISO timestamp strings compare lexically
 			const want = n.publishedAt < n.fetchedAt ? n.publishedAt : n.fetchedAt;
 			if (n.availableAt !== want) {
 				throw new Error(
