@@ -153,7 +153,7 @@ class _Parser:
         self.params = params
         self.toks = _tokenize(text)
         self.i = 0
-        self.depth = 0
+        self.depth = -1  # the top-level parse_or consumes the first level
 
     # -- helpers
     @property
@@ -188,9 +188,15 @@ class _Parser:
         if name not in self.params:
             raise ExprError(f"missing parameter '{name}'", t.pos)
         v = self.params[name]
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-            raise ExprError(f"parameter '{name}' must be a finite number", t.pos)
-        return float(v)
+        try:
+            if isinstance(v, bool) or not isinstance(v, int | float):
+                raise TypeError
+            f = float(v)
+            if not math.isfinite(f):
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            raise ExprError(f"parameter '{name}' must be a finite number", t.pos) from None
+        return f
 
     def check_bool(self, node: Node, pos: int, what: str) -> None:
         if not is_boolean(node):

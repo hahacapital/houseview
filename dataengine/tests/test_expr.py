@@ -158,11 +158,11 @@ def test_param_validation():
 
 
 def test_depth_limit():
-    ok = "(" * 60 + "1" + ")" * 60
-    assert parse(ok, {}) == Num(1)
+    assert parse("(" * 64 + "1" + ")" * 64, {}) == Num(1)
+    assert "deep" in err("(" * 65 + "1" + ")" * 65).message
     bad = "(" * 200 + "1" + ")" * 200
     assert "deep" in err(bad).message
-    assert "deep" in err("-" * 300).message or len("-" * 300) <= 500
+    assert "deep" in err("-" * 300 + "1").message
     assert "deep" in err("not " * 100 + "1 > 0").message
     t = "sma(" * 100 + 'close("A")' + ", 2)" * 100
     assert err(t).message
@@ -186,3 +186,10 @@ def test_sources_dedupe_in_order():
         Source("open", "A"),
     ]
     assert sources(parse("1 + 2", {})) == []
+
+
+def test_huge_int_params_are_expr_errors():
+    big = {"x": 10**400}
+    assert err("{x}", big).pos == 0
+    t = 'sma(close("A"), {x})'
+    assert err(t, big).pos == t.index("{")
