@@ -1,0 +1,377 @@
+import { chmodSync, readFileSync, unlinkSync } from "node:fs";
+import net from "node:net";
+import { join } from "node:path";
+import {
+	RPC_ERR,
+	type Scope,
+	toolJsonSchema,
+	zRpcParams,
+	zRpcRequest,
+} from "@houseview/protocol";
+import { DateTime } from "luxon";
+import { ensureLayout } from "../paths.js";
+import { OutboxDispatcher } from "../state/dispatch.js";
+import type { OutboxRow } from "../state/queues.js";
+import { type RecoverReport, recover } from "../state/recover.js";
+import { ScopeError, StateStore } from "../state/store.js";
+import { EventStore } from "../store/events.js";
+import { Ledger } from "../store/ledger.js";
+import { SqliteSeriesStore } from "../store/series.js";
+import { type Clock, isoUtc } from "../time.js";
+import type { ToolContext } from "../tools/context.js";
+import { callTool, listTools, ToolError } from "../tools/registry.js";
+import { acquireLock, defaultIsAlive, type Lock } from "./lock.js";
+
+export type OutboxHandler = (row: OutboxRow) => Promise<void>;
+
+export interface Daemon {
+	socketPath: string;
+	pid: number;
+	recovered: RecoverReport;
+	/** Idempotent; resolves once sockets, dispatcher, databases and lock are released. */
+	close(): Promise<void>;
+	/** Resolves after close() completes (whoever triggered it, e.g. daemon.stop). */
+	closed: Promise<void>;
+}
+
+export interface StartOptions {
+	home: string;
+	clock?: Clock;
+	isAlive?: (pid: number) => boolean;
+	handlers?: Record<string, OutboxHandler>;
+}
+
+const MAX_LINE = 1024 * 1024;
+const TICK_MS = 1000;
+
+class RpcError extends Error {
+	constructor(
+		readonly code: number,
+		message: string,
+	) {
+		super(message);
+	}
+}
+
+type Reply =
+	| { id: unknown; result: unknown }
+	| { id: unknown; error: { code: number; message: string } };
+
+function socketPathFor(home: string): string {
+	return join(home, "run", "houseviewd.sock");
+}
+
+function checkSocketPath(p: string): void {
+	const limit = process.platform === "darwin" ? 103 : 107;
+	if (Buffer.byteLength(p) > limit)
+		throw new Error(
+			`socket path too long (${Buffer.byteLength(p)} > ${limit} bytes): ${p}`,
+		);
+}
+
+function coreVersion(): string {
+	const raw = readFileSync(
+		new URL("../../package.json", import.meta.url),
+		"utf8",
+	);
+	return (JSON.parse(raw) as { version: string }).version;
+}
+
+function removeIfExists(p: string): void {
+	try {
+		unlinkSync(p);
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+	}
+}
+
+export async function startDaemon(o: StartOptions): Promise<Daemon> {
+	const clock: Clock = o.clock ?? (() => DateTime.utc());
+	const isAlive = o.isAlive ?? defaultIsAlive;
+	const handlers = o.handlers ?? {};
+	const home = o.home;
+	const socketPath = socketPathFor(home);
+	// Checked before touching the filesystem so a bad path leaves nothing behind.
+	checkSocketPath(socketPath);
+	ensureLayout(home);
+	const lock: Lock = acquireLock(home, isAlive);
+
+	let state: StateStore | undefined;
+	let series: SqliteSeriesStore | undefined;
+	let events: EventStore | undefined;
+	let server: net.Server | undefined;
+	let timer: NodeJS.Timeout | undefined;
+	let ticking: Promise<void> | undefined;
+	const sockets = new Set<net.Socket>();
+
+	let closePromise: Promise<void> | undefined;
+	let resolveClosed!: () => void;
+	const closed = new Promise<void>((r) => {
+		resolveClosed = r;
+	});
+
+	const close = (): Promise<void> => {
+		closePromise ??= (async () => {
+			try {
+				if (timer) clearInterval(timer);
+				timer = undefined;
+				await ticking;
+				for (const s of sockets) s.destroy();
+				if (server?.listening)
+					await new Promise<void>((r) => server?.close(() => r()));
+				removeIfExists(socketPath);
+				for (const c of [state, series, events]) {
+					try {
+						c?.close();
+					} catch {
+						/* best effort */
+					}
+				}
+			} finally {
+				lock.release();
+				resolveClosed();
+			}
+		})();
+		return closePromise;
+	};
+
+	try {
+		// Only now that we own the lock is it safe to remove a leftover socket.
+		removeIfExists(socketPath);
+		const seriesPath = join(home, "series", "series.sqlite");
+		state = new StateStore(join(home, "state", "state.sqlite"), clock);
+		series = new SqliteSeriesStore(seriesPath);
+		events = new EventStore(seriesPath);
+		const ctx: ToolContext = {
+			ledger: new Ledger(home),
+			series,
+			events,
+			clock,
+		};
+		const recovered = recover(state, isAlive);
+		const store = state;
+		const startedAt = isoUtc(clock());
+		const version = coreVersion();
+
+		const authScopes = (token: unknown): Scope[] | "all" => {
+			if (token === undefined) return "all";
+			const info = typeof token === "string" ? store.verifyToken(token) : null;
+			if (!info)
+				throw new RpcError(RPC_ERR.unauthorized, "token 无效、过期或已作废");
+			return info.scopes;
+		};
+
+		const dispatch = async (
+			method: string,
+			rawParams: unknown,
+		): Promise<{ result: unknown; after?: () => void }> => {
+			if (!Object.hasOwn(zRpcParams, method))
+				throw new RpcError(RPC_ERR.method, `未知方法 ${method.slice(0, 100)}`);
+			const schema = zRpcParams[method as keyof typeof zRpcParams];
+			const parsed = schema.safeParse(rawParams ?? {});
+			if (!parsed.success)
+				throw new RpcError(
+					RPC_ERR.params,
+					parsed.error.issues
+						.slice(0, 5)
+						.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
+						.join("; "),
+				);
+			const p = parsed.data as Record<string, unknown>;
+			switch (method) {
+				case "daemon.status":
+					return {
+						result: { pid: process.pid, version, startedAt, home, recovered },
+					};
+				case "daemon.stop":
+					return {
+						result: { stopping: true },
+						after: () => void close(),
+					};
+				case "tools.list": {
+					const scopes = authScopes(p.token);
+					return {
+						result: {
+							tools: listTools(scopes).map((t) => ({
+								name: t.name,
+								description: t.description,
+								inputSchema: toolJsonSchema(t),
+							})),
+						},
+					};
+				}
+				case "tools.call": {
+					const scopes = authScopes(p.token);
+					try {
+						const result = await callTool(
+							ctx,
+							p.name as string,
+							p.arguments,
+							scopes,
+						);
+						return { result: { result } };
+					} catch (e) {
+						if (e instanceof ToolError)
+							throw new RpcError(e.rpcCode, e.message);
+						throw e;
+					}
+				}
+				case "token.issue": {
+					const raw = rawParams as Record<string, unknown> | null | undefined;
+					if (raw && typeof raw === "object" && "token" in raw)
+						throw new RpcError(
+							RPC_ERR.forbidden,
+							"token.issue 只允许主 agent 调用",
+						);
+					try {
+						const token = store.issueToken({
+							scopes: p.scopes as Scope[],
+							ttlSec: p.ttl_sec as number,
+							parentToken: p.parent_token as string | undefined,
+						});
+						return { result: { token } };
+					} catch (e) {
+						if (e instanceof ScopeError)
+							throw new RpcError(RPC_ERR.params, e.message);
+						throw e;
+					}
+				}
+			}
+			throw new RpcError(RPC_ERR.method, "未知方法");
+		};
+
+		const handleLine = async (
+			line: string,
+			reply: (r: Reply, after?: () => void) => void,
+		) => {
+			let json: unknown;
+			try {
+				json = JSON.parse(line);
+			} catch {
+				reply({
+					id: null,
+					error: { code: RPC_ERR.parse, message: "解析失败" },
+				});
+				return;
+			}
+			const req = zRpcRequest.safeParse(json);
+			if (!req.success) {
+				reply({
+					id: null,
+					error: { code: RPC_ERR.invalid, message: "请求无效" },
+				});
+				return;
+			}
+			const { id, method, params } = req.data;
+			const isNotification = id === undefined;
+			let after: (() => void) | undefined;
+			let out: Reply;
+			try {
+				const r = await dispatch(method, params);
+				after = r.after;
+				out = { id: id ?? null, result: r.result };
+			} catch (e) {
+				if (e instanceof RpcError)
+					out = { id: id ?? null, error: { code: e.code, message: e.message } };
+				else
+					out = {
+						id: id ?? null,
+						error: { code: RPC_ERR.toolFailed, message: "内部错误" },
+					};
+			}
+			if (isNotification) after?.();
+			else reply(out, after);
+		};
+
+		server = net.createServer((sock) => {
+			sockets.add(sock);
+			sock.on("close", () => sockets.delete(sock));
+			sock.on("error", () => sock.destroy());
+			const send = (r: Reply, after?: () => void) => {
+				if (sock.destroyed || !sock.writable) {
+					after?.();
+					return;
+				}
+				sock.write(`${JSON.stringify(r)}\n`, () => after?.());
+			};
+			let parts: Buffer[] = [];
+			let partLen = 0;
+			let discarding = false;
+			const run = (line: string) => {
+				handleLine(line, send).catch(() => {
+					/* handleLine reports its own errors */
+				});
+			};
+			sock.on("data", (chunk: Buffer) => {
+				let start = 0;
+				while (start < chunk.length) {
+					const nl = chunk.indexOf(0x0a, start);
+					const end = nl === -1 ? chunk.length : nl;
+					if (discarding) {
+						if (nl === -1) return;
+						discarding = false;
+						start = nl + 1;
+						continue;
+					}
+					const piece = chunk.subarray(start, end);
+					if (partLen + piece.length > MAX_LINE) {
+						parts = [];
+						partLen = 0;
+						send({
+							id: null,
+							error: { code: RPC_ERR.invalid, message: "请求行超过 1 MiB" },
+						});
+						if (nl === -1) {
+							discarding = true;
+							return;
+						}
+						start = nl + 1;
+						continue;
+					}
+					if (nl === -1) {
+						parts.push(Buffer.from(piece));
+						partLen += piece.length;
+						return;
+					}
+					const line = Buffer.concat([...parts, piece]).toString("utf8");
+					parts = [];
+					partLen = 0;
+					start = nl + 1;
+					if (line.trim() !== "") run(line);
+				}
+			});
+		});
+		server.on("error", () => {
+			/* per-connection errors are handled on the socket */
+		});
+
+		await new Promise<void>((resolve, reject) => {
+			server?.once("error", reject);
+			server?.listen(socketPath, () => {
+				server?.off("error", reject);
+				resolve();
+			});
+		});
+		chmodSync(socketPath, 0o600);
+
+		if (Object.keys(handlers).length > 0) {
+			const dispatcher = new OutboxDispatcher(store, handlers);
+			timer = setInterval(() => {
+				if (ticking) return;
+				ticking = dispatcher
+					.tick()
+					.then(() => undefined)
+					.catch(() => undefined)
+					.finally(() => {
+						ticking = undefined;
+					});
+			}, TICK_MS);
+			timer.unref();
+		}
+
+		return { socketPath, pid: process.pid, recovered, close, closed };
+	} catch (e) {
+		await close();
+		throw e;
+	}
+}

@@ -1,0 +1,366 @@
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DateTime } from "luxon";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { AlreadyRunning, acquireLock } from "../src/daemon/lock.js";
+import { type Daemon, startDaemon } from "../src/daemon/server.js";
+import { StateStore } from "../src/state/store.js";
+
+let home: string;
+const daemons: Daemon[] = [];
+const conns: net.Socket[] = [];
+const clock = () => DateTime.utc();
+
+beforeEach(() => {
+	home = mkdtempSync(join(tmpdir(), "hv-d-"));
+});
+afterEach(async () => {
+	for (const c of conns.splice(0)) c.destroy();
+	for (const d of daemons.splice(0)) await d.close();
+	rmSync(home, { recursive: true, force: true });
+});
+
+async function start(h = home): Promise<Daemon> {
+	const d = await startDaemon({ home: h, clock });
+	daemons.push(d);
+	return d;
+}
+
+type Msg = {
+	id: unknown;
+	// biome-ignore lint/suspicious/noExplicitAny: test helper reads arbitrary result shapes
+	result?: any;
+	error?: { code: number; message: string };
+};
+
+function open(
+	path: string,
+): Promise<{ sock: net.Socket; next: () => Promise<Msg> }> {
+	return new Promise((resolve, reject) => {
+		const sock = net.connect(path);
+		conns.push(sock);
+		const queue: Msg[] = [];
+		const waiters: ((m: Msg) => void)[] = [];
+		let buf = "";
+		sock.on("data", (d) => {
+			buf += d.toString();
+			let i = buf.indexOf("\n");
+			while (i >= 0) {
+				const m = JSON.parse(buf.slice(0, i)) as Msg;
+				buf = buf.slice(i + 1);
+				const w = waiters.shift();
+				if (w) w(m);
+				else queue.push(m);
+				i = buf.indexOf("\n");
+			}
+		});
+		sock.on("error", reject);
+		sock.on("connect", () =>
+			resolve({
+				sock,
+				next: () => {
+					const m = queue.shift();
+					if (m) return Promise.resolve(m);
+					return new Promise<Msg>((r) => waiters.push(r));
+				},
+			}),
+		);
+	});
+}
+
+async function rpc(
+	d: Daemon,
+	method: string,
+	params?: unknown,
+	id: number | string = 1,
+): Promise<Msg> {
+	const c = await open(d.socketPath);
+	c.sock.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+	const m = await c.next();
+	c.sock.destroy();
+	return m;
+}
+
+function openStore(): StateStore {
+	return new StateStore(join(home, "state", "state.sqlite"), clock);
+}
+
+describe("daemon", () => {
+	test("socket is 0600 and status works", async () => {
+		const d = await start();
+		expect(statSync(d.socketPath).mode & 0o777).toBe(0o600);
+		const r = await rpc(d, "daemon.status", {});
+		expect(r.result.pid).toBe(process.pid);
+		expect(r.result.home).toBe(home);
+		expect(typeof r.result.version).toBe("string");
+		expect(r.result.recovered.resetOutbox).toBe(0);
+	});
+
+	test("tools.list is scope filtered", async () => {
+		const d = await start();
+		const all = await rpc(d, "tools.list", {});
+		expect(all.result.tools).toHaveLength(8);
+		expect(all.result.tools[0].inputSchema).toBeTypeOf("object");
+		const store = openStore();
+		const tok = store.issueToken({ scopes: ["series"], ttlSec: 600 });
+		store.close();
+		const some = await rpc(d, "tools.list", { token: tok });
+		expect(some.result.tools).toHaveLength(2);
+	});
+
+	test("forbidden, unknown tool and bad args", async () => {
+		const d = await start();
+		const store = openStore();
+		const tok = store.issueToken({ scopes: ["news"], ttlSec: 600 });
+		store.close();
+		const f = await rpc(d, "tools.call", {
+			token: tok,
+			name: "portfolio_get",
+			arguments: {},
+		});
+		expect(f.error?.code).toBe(-32002);
+		const u = await rpc(d, "tools.call", { name: "nope", arguments: {} });
+		expect(u.error?.code).toBe(-32601);
+		const p = await rpc(d, "tools.call", { name: 5, arguments: {} });
+		expect(p.error?.code).toBe(-32602);
+		const a = await rpc(d, "tools.call", {
+			name: "series_query",
+			arguments: { bogus: 1 },
+		});
+		expect(a.error?.code).toBe(-32602);
+	});
+
+	test("main agent can call a tool without token", async () => {
+		const d = await start();
+		const r = await rpc(d, "tools.call", {
+			name: "series_search",
+			arguments: { q: "x" },
+		});
+		expect(r.error).toBeUndefined();
+		expect(r.result).toHaveProperty("result");
+	});
+
+	test("revoked token is unauthorized", async () => {
+		const d = await start();
+		const store = openStore();
+		const tok = store.issueToken({ scopes: ["news"], ttlSec: 600 });
+		const info = store.verifyToken(tok);
+		if (!info) throw new Error("no token");
+		store.revokeToken(info.id);
+		store.close();
+		const r = await rpc(d, "tools.list", { token: tok });
+		expect(r.error).toEqual({
+			code: -32001,
+			message: "token 无效、过期或已作废",
+		});
+	});
+
+	test("attempt-bound token is rejected after finishAttempt", async () => {
+		const d = await start();
+		const store = openStore();
+		const job = store.enqueueJob({ kind: "k", key: "k1", payload: {} });
+		const { attempt, token } = store.startAttempt(job.id, {
+			scopes: ["news"],
+			ttlSec: 600,
+		});
+		const ok = await rpc(d, "tools.list", { token });
+		expect(ok.result.tools).toHaveLength(1);
+		store.finishAttempt(attempt.id, { status: "succeeded" });
+		store.close();
+		const r = await rpc(d, "tools.list", { token });
+		expect(r.error?.code).toBe(-32001);
+	});
+
+	test("token.issue", async () => {
+		const d = await start();
+		const r = await rpc(d, "token.issue", { scopes: ["news"], ttl_sec: 60 });
+		expect(r.result.token).toMatch(/^hvt_/);
+		const withTok = await rpc(d, "token.issue", {
+			token: r.result.token,
+			scopes: ["news"],
+			ttl_sec: 60,
+		});
+		expect(withTok.error).toEqual({
+			code: -32002,
+			message: "token.issue 只允许主 agent 调用",
+		});
+		const bad = await rpc(d, "token.issue", {
+			scopes: ["news"],
+			ttl_sec: 60,
+			parent_token: "garbage",
+		});
+		expect(bad.error?.code).toBe(-32602);
+		const widen = await rpc(d, "token.issue", {
+			scopes: ["series"],
+			ttl_sec: 60,
+			parent_token: r.result.token,
+		});
+		expect(widen.error?.code).toBe(-32602);
+		const child = await rpc(d, "token.issue", {
+			scopes: ["news"],
+			ttl_sec: 60,
+			parent_token: r.result.token,
+		});
+		expect(child.result.token).toMatch(/^hvt_/);
+	});
+
+	test("bad input does not break the connection", async () => {
+		const d = await start();
+		const c = await open(d.socketPath);
+		const big = `${"x".repeat(2 * 1024 * 1024)}\n`;
+		c.sock.write(
+			`{"jsonrpc":"2.0","id":1,"method":"nope"}\n{bad json}\n${big}{"jsonrpc":"2.0","id":2,"method":"daemon.status","params":{}}\n`,
+		);
+		const got: Msg[] = [];
+		for (let i = 0; i < 4; i++) got.push(await c.next());
+		const codes = got
+			.map((g) => `${String(g.id)}:${g.error?.code ?? "ok"}`)
+			.sort();
+		expect(codes).toEqual(["1:-32601", "2:ok", "null:-32600", "null:-32700"]);
+		expect(got.find((g) => g.id === 2)?.result.pid).toBe(process.pid);
+	});
+
+	test("oversized line split across chunks is rejected once", async () => {
+		const d = await start();
+		const c = await open(d.socketPath);
+		for (let i = 0; i < 5; i++) c.sock.write("y".repeat(300 * 1024));
+		c.sock.write('\n{"jsonrpc":"2.0","id":7,"method":"daemon.status"}\n');
+		expect(await c.next()).toMatchObject({ id: null, error: { code: -32600 } });
+		expect(await c.next()).toMatchObject({ id: 7 });
+	});
+
+	test("invalid request shapes, notifications and concurrent requests", async () => {
+		const d = await start();
+		const c = await open(d.socketPath);
+		c.sock.write(
+			'[1,2]\n{"jsonrpc":"1.0","id":3,"method":"x"}\n{"jsonrpc":"2.0","method":"daemon.status"}\n',
+		);
+		c.sock.write(
+			'{"jsonrpc":"2.0","id":"a","method":"daemon.status"}\n{"jsonrpc":"2.0","id":"b","method":"tools.list"}\n',
+		);
+		const got = [
+			await c.next(),
+			await c.next(),
+			await c.next(),
+			await c.next(),
+		];
+		expect(got[0]?.error?.code).toBe(-32600);
+		expect(got[1]?.error?.code).toBe(-32600);
+		expect(
+			got
+				.map((g) => g.id)
+				.filter((i) => typeof i === "string")
+				.sort(),
+		).toEqual(["a", "b"]);
+	});
+
+	test("client destroying mid-request does not hurt the daemon", async () => {
+		const d = await start();
+		const c = await open(d.socketPath);
+		c.sock.write(
+			'{"jsonrpc":"2.0","id":1,"method":"tools.list","params":{}}\n',
+		);
+		c.sock.destroy();
+		const c2 = await open(d.socketPath);
+		c2.sock.write('{"jsonrpc":"2.0","id":1,"method":"daemon.sta');
+		c2.sock.destroy();
+		const r = await rpc(d, "daemon.status", {});
+		expect(r.result.pid).toBe(process.pid);
+	});
+
+	test("second daemon on same home is refused and first keeps working", async () => {
+		const d = await start();
+		await expect(startDaemon({ home, clock })).rejects.toBeInstanceOf(
+			AlreadyRunning,
+		);
+		expect((await rpc(d, "daemon.status", {})).result.pid).toBe(process.pid);
+		expect(existsSync(d.socketPath)).toBe(true);
+	});
+
+	test("stale lock and leftover socket do not block start", async () => {
+		mkdirSync(join(home, "run"), { recursive: true });
+		writeFileSync(join(home, "run", "houseviewd.lock"), "999999999");
+		writeFileSync(join(home, "run", "houseviewd.sock"), "");
+		const d = await startDaemon({ home, clock, isAlive: () => false });
+		daemons.push(d);
+		expect((await rpc(d, "daemon.status", {})).result.pid).toBe(process.pid);
+	});
+
+	test("recovery runs at start", async () => {
+		mkdirSync(join(home, "state"), { recursive: true });
+		const s = openStore();
+		const job = s.enqueueJob({
+			kind: "k",
+			key: "k1",
+			payload: {},
+			maxAttempts: 2,
+		});
+		const { attempt } = s.startAttempt(job.id, {
+			scopes: ["news"],
+			ttlSec: 600,
+		});
+		s.setAttemptPid(attempt.id, 4242);
+		s.close();
+		const d = await startDaemon({ home, clock, isAlive: () => false });
+		daemons.push(d);
+		expect(d.recovered.staleAttempts).toEqual([attempt.id]);
+		expect(d.recovered.requeuedJobs).toEqual([job.id]);
+	});
+
+	test("too-long socket path", async () => {
+		const long = join(home, "a".repeat(100));
+		await expect(startDaemon({ home: long, clock })).rejects.toThrow(
+			/socket path too long/,
+		);
+	});
+
+	test("daemon.stop replies then closes", async () => {
+		const d = await start();
+		const r = await rpc(d, "daemon.stop", {});
+		expect(r.result).toEqual({ stopping: true });
+		await d.closed;
+		expect(existsSync(d.socketPath)).toBe(false);
+		expect(existsSync(join(home, "run", "houseviewd.lock"))).toBe(false);
+		const again = await start();
+		expect((await rpc(again, "daemon.status", {})).result.pid).toBe(
+			process.pid,
+		);
+	});
+
+	test("outbox dispatcher runs handlers", async () => {
+		mkdirSync(join(home, "state"), { recursive: true });
+		const s = openStore();
+		s.outboxPut("ping", "k1", { a: 1 });
+		s.close();
+		const seen: unknown[] = [];
+		const d = await startDaemon({
+			home,
+			clock,
+			handlers: { ping: async (row) => void seen.push(row.payload) },
+		});
+		daemons.push(d);
+		await new Promise((r) => setTimeout(r, 1300));
+		expect(seen).toEqual([{ a: 1 }]);
+	});
+});
+
+describe("lock", () => {
+	test("acquire, refuse, release only own file", () => {
+		mkdirSync(join(home, "run"), { recursive: true });
+		const l = acquireLock(home);
+		expect(() => acquireLock(home)).toThrow(AlreadyRunning);
+		const path = join(home, "run", "houseviewd.lock");
+		writeFileSync(path, "1"); // someone else took over
+		l.release();
+		expect(existsSync(path)).toBe(true);
+	});
+});
