@@ -45,6 +45,8 @@ export const zScenarioScript = z.object({
 	seed: z.number().int(),
 	startDate: zIsoDate,
 	accounts: z.array(zAccountScript).min(1),
+	/** Instrument kind for universe symbols that are not in any initialPositions. */
+	kinds: z.record(z.string(), z.enum(["stock", "etf", "crypto"])).optional(),
 	faults: z.array(zFault),
 });
 

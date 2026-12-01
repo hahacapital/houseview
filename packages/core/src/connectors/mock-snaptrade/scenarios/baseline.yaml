@@ -45,6 +45,19 @@ accounts:
     universe: [BTC, ETH]
     tradeProb: 0.03
     fee: { perTrade: "0", pct: "0.006" }
+kinds:
+  VTI: etf
+  VXUS: etf
+  BND: etf
+  JNJ: stock
+  PG: stock
+  KO: stock
+  XOM: stock
+  JPM: stock
+  HD: stock
+  WMT: stock
+  BTC: crypto
+  ETH: crypto
 faults:
   - {
       kind: position_mismatch,
