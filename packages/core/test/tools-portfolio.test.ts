@@ -72,6 +72,10 @@ describe("portfolio_get", () => {
 	});
 
 	test("no lookahead: live accounts use the 07-15 file at 07-16T15:00Z", () => {
+		const file = ledger.readSnapshot("2026-07-16") ?? [];
+		const liveFile = file.filter((x) => x.accountId !== coinbaseId());
+		expect(liveFile).toHaveLength(2);
+		for (const x of liveFile) expect(x.asOf > AS_OF).toBe(true);
 		const v = portfolioGet(ctx, { as_of: AS_OF });
 		const live = v.accounts.filter((a) => a.id !== coinbaseId());
 		expect(live).toHaveLength(2);
@@ -211,6 +215,14 @@ describe("other tools", () => {
 		const all = transactionsQuery(ctx, {});
 		expect(all.truncated).toBe(false);
 		expectResolvable({ x: all.transactions.slice(0, 40) });
+	});
+
+	test("invalid limit and reversed range are rejected", () => {
+		for (const limit of [0, 1001, 1.5, Number.NaN])
+			expect(() => transactionsQuery(ctx, { limit })).toThrow();
+		expect(() =>
+			portfolioChanges(ctx, { from: "2026-07-16", to: "2026-07-10" }),
+		).toThrow();
 	});
 
 	test("portfolio_changes refs recompute", () => {

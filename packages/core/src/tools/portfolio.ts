@@ -60,7 +60,9 @@ function pickSnapshots(
 		.filter((d) => d <= cutoff)
 		.reverse();
 	const picked = new Map<string, PositionSnapshot>();
+	const known = ctx.ledger.readAccounts().accounts.length;
 	for (const d of dates) {
+		if (picked.size >= known) break;
 		for (const s of ctx.ledger.readSnapshot(d) ?? []) {
 			if (!picked.has(s.accountId) && s.asOf <= asOf)
 				picked.set(s.accountId, s);
@@ -306,8 +308,10 @@ export function transactionsQuery(
 		limit?: number;
 	},
 ): { transactions: TxnView[]; truncated: boolean } {
-	const all = txnViews(ctx, a);
 	const limit = a.limit ?? 200;
+	if (!Number.isInteger(limit) || limit < 1 || limit > 1000)
+		throw new Error("limit must be an integer between 1 and 1000");
+	const all = txnViews(ctx, a);
 	return { transactions: all.slice(0, limit), truncated: all.length > limit };
 }
 
@@ -326,6 +330,7 @@ export function portfolioChanges(
 	changes: ChangeView[];
 	transactions: TxnView[];
 } {
+	if (a.from > a.to) throw new Error("from must not be after to");
 	const at = (d: string) => isoUtc(atEt(d, "23:59:59"));
 	const before = portfolioGet(ctx, { as_of: at(a.from) });
 	const after = portfolioGet(ctx, { as_of: at(a.to) });
