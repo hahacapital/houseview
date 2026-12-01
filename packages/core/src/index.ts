@@ -14,6 +14,7 @@ export * from "./paths.js";
 export * from "./rng.js";
 export * from "./secrets.js";
 export * from "./snapshot.js";
+export * from "./state/store.js";
 export * from "./store/files.js";
 export * from "./store/ledger.js";
 export * from "./store/series.js";
