@@ -26,6 +26,7 @@ import { Ledger } from "../store/ledger.js";
 import { SqliteSeriesStore } from "../store/series.js";
 import { type Clock, isoUtc } from "../time.js";
 import type { ToolContext } from "../tools/context.js";
+import { resolveRef } from "../tools/refs.js";
 import { callTool, listTools, ToolError } from "../tools/registry.js";
 import {
 	AlreadyRunning,
@@ -70,7 +71,12 @@ export interface StartOptions {
 
 const MAX_LINE = 1024 * 1024;
 /** Methods only the token-less main agent may call. */
-const MAIN_ONLY = new Set(["daemon.status", "daemon.stop", "token.issue"]);
+const MAIN_ONLY = new Set([
+	"daemon.status",
+	"daemon.stop",
+	"token.issue",
+	"ref.resolve",
+]);
 const TICK_MS = 1000;
 
 class RpcError extends Error {
@@ -295,6 +301,15 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 					} catch (e) {
 						if (e instanceof ToolError)
 							throw new RpcError(e.rpcCode, e.message);
+						throw e;
+					}
+				}
+				case "ref.resolve": {
+					try {
+						return { result: { value: resolveRef(ctx, p.ref as string) } };
+					} catch (e) {
+						if (e instanceof Error)
+							throw new RpcError(RPC_ERR.params, e.message);
 						throw e;
 					}
 				}

@@ -48,8 +48,12 @@ export function defaultConnectors(
 	script: ScenarioScript,
 	secrets: SecretProvider,
 	now: Clock,
+	extra?: { symbols?: string[]; fred?: string[] },
 ): Connector[] {
-	const { equities, crypto } = scriptSymbols(script);
+	const { equities: scripted, crypto } = scriptSymbols(script);
+	const equities = [
+		...new Set([...scripted, ...(extra?.symbols ?? [])]),
+	].sort();
 	const out: Connector[] = [];
 	if (equities.length > 0) out.push(new YahooDaily(equities, now));
 	if (crypto.length > 0) {
@@ -64,7 +68,12 @@ export function defaultConnectors(
 		secrets.get("fred", "registry");
 		out.push(
 			new FredAlfred(
-				DEFAULT_MACRO.map((m) => m.id),
+				[
+					...new Set([
+						...DEFAULT_MACRO.map((m) => m.id),
+						...(extra?.fred ?? []),
+					]),
+				],
 				secrets,
 			),
 		);

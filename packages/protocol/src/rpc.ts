@@ -36,6 +36,7 @@ export const zRpcParams = {
 		name: z.string(),
 		arguments: z.record(z.string(), z.unknown()),
 	}),
+	"ref.resolve": z.object({ ref: z.string() }),
 	"token.issue": z.object({
 		scopes: z.array(zScope).min(1),
 		ttl_sec: z.number().int().min(TOKEN_TTL_MIN_SEC).max(TOKEN_TTL_MAX_SEC),

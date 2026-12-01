@@ -141,47 +141,67 @@ export async function run(
 		.description("fetch the default sources into the series store")
 		.requiredOption("--since <date>", "first observation date (YYYY-MM-DD)")
 		.option("--until <date>", "last observation date (YYYY-MM-DD)")
-		.action(async (o: { since: string; until?: string }) => {
-			const since = isoDate(o.since);
-			const until = o.until === undefined ? undefined : isoDate(o.until);
-			ensureLayout(home);
-			const now = () => DateTime.utc();
-			const connectors = (deps.connectors ?? defaultConnectors)(
-				loadScript(defaultScenario(home)),
-				new EnvSecretProvider(),
-				now,
-			);
-			const store = new SqliteSeriesStore(seriesDb(home));
-			const results: { connector: string; added?: number; error?: string }[] =
-				[];
-			try {
-				for (const c of connectors) {
-					try {
-						results.push({
-							connector: c.id,
-							added: await runConnector(c, store, since, until, now()),
-						});
-					} catch (e) {
-						results.push({
-							connector: c.id,
-							...(e instanceof PartialFetchError && e.added !== undefined
-								? { added: e.added }
-								: {}),
-							error: e instanceof Error ? e.message : String(e),
-						});
+		.option("--symbols <list>", "extra stock/ETF symbols, comma separated")
+		.option("--fred <list>", "extra FRED series ids, comma separated")
+		.action(
+			async (o: {
+				since: string;
+				until?: string;
+				symbols?: string;
+				fred?: string;
+			}) => {
+				const since = isoDate(o.since);
+				const until = o.until === undefined ? undefined : isoDate(o.until);
+				const list = (v: string | undefined, re: RegExp, flag: string) => {
+					if (v === undefined) return undefined;
+					const items = v.split(",").map((x) => x.trim());
+					for (const x of items) {
+						if (!re.test(x)) throw new Error(`invalid ${flag} value: ${x}`);
 					}
-				}
-			} finally {
-				store.close();
-			}
-			out(json(results));
-			const failed = results.filter((r) => r.error !== undefined);
-			if (failed.length > 0) {
-				throw new Error(
-					`series fetch failed for: ${failed.map((r) => `${r.connector} (${r.error})`).join("; ")}`,
+					return items;
+				};
+				const symbols = list(o.symbols, /^[A-Z][A-Z0-9.]{0,9}$/, "--symbols");
+				const fred = list(o.fred, /^[A-Z0-9_]{1,40}$/, "--fred");
+				ensureLayout(home);
+				const now = () => DateTime.utc();
+				const connectors = (deps.connectors ?? defaultConnectors)(
+					loadScript(defaultScenario(home)),
+					new EnvSecretProvider(),
+					now,
+					{ ...(symbols ? { symbols } : {}), ...(fred ? { fred } : {}) },
 				);
-			}
-		});
+				const store = new SqliteSeriesStore(seriesDb(home));
+				const results: { connector: string; added?: number; error?: string }[] =
+					[];
+				try {
+					for (const c of connectors) {
+						try {
+							results.push({
+								connector: c.id,
+								added: await runConnector(c, store, since, until, now()),
+							});
+						} catch (e) {
+							results.push({
+								connector: c.id,
+								...(e instanceof PartialFetchError && e.added !== undefined
+									? { added: e.added }
+									: {}),
+								error: e instanceof Error ? e.message : String(e),
+							});
+						}
+					}
+				} finally {
+					store.close();
+				}
+				out(json(results));
+				const failed = results.filter((r) => r.error !== undefined);
+				if (failed.length > 0) {
+					throw new Error(
+						`series fetch failed for: ${failed.map((r) => `${r.connector} (${r.error})`).join("; ")}`,
+					);
+				}
+			},
+		);
 	series
 		.command("query")
 		.description("print observations known as of a time")

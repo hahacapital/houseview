@@ -18,6 +18,7 @@ import { toolCallTimeoutMs } from "../src/daemon/client.js";
 import { AlreadyRunning, acquireLock } from "../src/daemon/lock.js";
 import { type Daemon, startDaemon } from "../src/daemon/server.js";
 import { StateStore } from "../src/state/store.js";
+import { buildLedgerHome } from "./support/ledger-home.js";
 
 const FAKE_ENGINE = fileURLToPath(
 	new URL("./support/fake-engine.mjs", import.meta.url),
@@ -606,5 +607,70 @@ describe("client rpc timeouts", () => {
 		expect(toolCallTimeoutMs("backtest_sweep")).toBe(330_000);
 		expect(toolCallTimeoutMs("series_search")).toBe(10_000);
 		expect(toolCallTimeoutMs("constructor")).toBe(10_000);
+	});
+
+	describe("ref.resolve", () => {
+		const firstNum = (
+			v: unknown,
+		): { value: unknown; ref: string } | undefined => {
+			if (Array.isArray(v)) {
+				for (const x of v) {
+					const r = firstNum(x);
+					if (r) return r;
+				}
+			} else if (v !== null && typeof v === "object") {
+				const o = v as Record<string, unknown>;
+				if (typeof o.ref === "string" && "value" in o)
+					return o as { value: unknown; ref: string };
+				for (const x of Object.values(o)) {
+					const r = firstNum(x);
+					if (r) return r;
+				}
+			}
+			return undefined;
+		};
+
+		test("ref.resolve returns the value a tool reported", async () => {
+			const built = await buildLedgerHome([["2026-07-10", "2026-07-20"]]);
+			try {
+				const d = await start(built.home);
+				const r = await rpc(d, "tools.call", {
+					name: "portfolio_get",
+					arguments: { as_of: "2026-07-16T15:00:00Z" },
+				});
+				expect(r.error).toBeUndefined();
+				const n = firstNum(r.result);
+				if (!n) throw new Error("no {value, ref} in portfolio_get result");
+				const res = await rpc(d, "ref.resolve", { ref: n.ref });
+				expect(res.error).toBeUndefined();
+				expect(res.result).toEqual({ value: n.value });
+			} finally {
+				for (const x of daemons.splice(0)) await x.close();
+				rmSync(built.home, { recursive: true, force: true });
+			}
+		}, 120000);
+
+		test("ref.resolve rejects a token", async () => {
+			const d = await start();
+			const store = openStore();
+			const tok = store.issueToken({ scopes: ["news"], ttlSec: 600 });
+			store.close();
+			const r = await rpc(d, "ref.resolve", {
+				token: tok,
+				ref: "pos:2026-01-01:nope:VTI:units",
+			});
+			expect(r.error?.code).toBe(-32002);
+		});
+
+		test("ref.resolve unknown ref", async () => {
+			const d = await start();
+			const r = await rpc(d, "ref.resolve", {
+				ref: "pos:2026-01-01:nope:VTI:units",
+			});
+			expect(r.error?.code).toBe(-32602);
+			expect(r.error?.message).toMatch(/ref not found/);
+			const bad = await rpc(d, "ref.resolve", { ref: "garbage" });
+			expect(bad.error?.code).toBe(-32602);
+		});
 	});
 });

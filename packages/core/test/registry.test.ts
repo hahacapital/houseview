@@ -36,6 +36,21 @@ test("equities go to Yahoo, crypto to Coinbase as {SYM}-USD", () => {
 	expect(ids(cs, "fred")).toContain("fred:CPIAUCSL");
 });
 
+test("extra symbols and fred ids are merged", () => {
+	vi.stubEnv("FRED_API_KEY", "k");
+	const cs = defaultConnectors(script, new EnvSecretProvider(), now, {
+		symbols: ["WMT", "JBHT", "WMT", "KO"],
+		fred: ["FRGEXPUSM649NCIS", "UNRATE"],
+	});
+	const yahoo = ids(cs, "yahoo");
+	for (const s of ["WMT", "JBHT", "KO"])
+		expect(yahoo.filter((i) => i === `yahoo:${s}:close_raw`)).toHaveLength(1);
+	const fred = ids(cs, "fred");
+	expect(fred.filter((i) => i === "fred:FRGEXPUSM649NCIS")).toHaveLength(1);
+	expect(fred.filter((i) => i === "fred:UNRATE")).toHaveLength(1);
+	expect(fred).toContain("fred:CPIAUCSL");
+});
+
 test("FRED is skipped with a stderr warning when the key is missing", () => {
 	vi.stubEnv("FRED_API_KEY", "");
 	const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
