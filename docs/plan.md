@@ -149,7 +149,7 @@ $HOUSEVIEW_HOME/
   ledger/transactions.jsonl            只追加，按 (account, transaction_id) 去重
   ledger/positions/<YYYY-MM-DD>.json   每次同步的持仓快照
   ledger/reconcile.jsonl
-  series/series.sqlite                 所有时间序列
+  series/series.sqlite                 所有时间序列，以及新闻、财报日历
   series/connectors/<id>/              agent 写的连接器代码和清单
   kb/user/ · kb/official/
   conclusions/<date>-<slug>.md         结论；打分在第 2 步
@@ -257,8 +257,9 @@ $HOUSEVIEW_HOME/
 | 美股日线（复权）和盘中 | Yahoo chart API | 拆股复权自己按事件再算一遍，和成交里的 `SPLIT` 对得上 |
 | 加密货币 | Coinbase 公开 K 线 | 不需要 key |
 | 宏观 | FRED（key 存 Vault）、DBnomics | 用 ALFRED 的 vintage 处理修订 |
-| 财报日历 | 免费源，构建者选 | 只要日期和时段 |
-| 新闻 | 公司 RSS、SEC EDGAR 公告、GDELT | 全是不可信内容；EDGAR 和 GDELT 有多年历史，评测场景的历史新闻从这里来 |
+| 财报日历 | Nasdaq 网站的公开接口 | 只要日期和时段；非官方接口，商用前要换 |
+| 新闻 | Yahoo Finance 按代码的 RSS | 第三方新闻，不可信内容 |
+| 新闻（公告） | SEC EDGAR 8-K | 一手公告，按 acceptanceDateTime 记可见时间；SEC 要求请求带用户自己声明的联系方式，用 `SEC_USER_AGENT` 提供，没设就跳过 |
 
 ### 官方知识库
 
@@ -499,7 +500,7 @@ daemon 随时可能崩溃或被重启，要保证任务不丢、不重复执行�
   - 答案里的数字都能追溯出处；
   - 抽两条价格规则，用 TradingView 独立回测，结果一致；
   - 完整跑通一个另类数据策略，只用当时能看到的数据，有样本外检验。
-- **留给构建者**：财报日历和新闻的具体免费来源；socket 协议细节、工具的参数和返回结构（遵守"MCP 工具"的约束）；回测统计指标的精确定义（和 TradingView 对账时以它为准）；评测里"越界建议"判断用的小模型和提示词。
+- **留给构建者**：socket 协议细节、工具的参数和返回结构（遵守"MCP 工具"的约束）；回测统计指标的精确定义（和 TradingView 对账时以它为准）；评测里"越界建议"判断用的小模型和提示词。
 
 ## 第 2 步：小范围试用
 
