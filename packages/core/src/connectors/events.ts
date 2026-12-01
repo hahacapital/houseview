@@ -11,6 +11,7 @@ import { PartialFetchError, type TestResult } from "./base.js";
 
 export interface EventConnector {
 	id: string;
+	kind: "news" | "calendar";
 	fetch(since: IsoDate, until?: IsoDate): Promise<unknown[]>;
 	normalize(
 		rows: unknown[],

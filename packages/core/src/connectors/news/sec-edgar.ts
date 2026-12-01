@@ -59,6 +59,7 @@ export interface SecOptions {
 
 export class SecEdgarNews implements EventConnector {
 	readonly id = "sec_edgar";
+	readonly kind = "news" as const;
 	private tickers: Map<string, number> | undefined;
 	private last: number | undefined;
 	private readonly sleep: (ms: number) => Promise<void>;

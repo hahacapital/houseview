@@ -1,24 +1,26 @@
 import type { CalendarEvent, IsoDate, UtcString } from "@houseview/protocol";
 import { DateTime } from "luxon";
 import { z } from "zod";
-import { addDays, type Clock } from "../../time.js";
+import { addDays } from "../../time.js";
 import { PartialFetchError, type TestResult } from "../base.js";
 import type { EventConnector } from "../events.js";
 import { getJson } from "../http.js";
 
 const zResponse = z.object({
-	data: z.object({
-		rows: z
-			.array(
-				z.object({
-					symbol: z.string(),
-					time: z.string().nullish(),
-					epsForecast: z.string().nullish(),
-					fiscalQuarterEnding: z.string().nullish(),
-				}),
-			)
-			.nullable(),
-	}),
+	data: z
+		.object({
+			rows: z
+				.array(
+					z.object({
+						symbol: z.string(),
+						time: z.string().nullish(),
+						epsForecast: z.string().nullish(),
+						fiscalQuarterEnding: z.string().nullish(),
+					}),
+				)
+				.nullable(),
+		})
+		.nullable(),
 });
 
 interface Row {
@@ -32,9 +34,10 @@ interface Row {
 /** "$2.41" -> 2.41, "($0.12)" -> -0.12, "" -> null. */
 export function parseEps(s: string): number | null {
 	const t = s.trim();
-	if (t === "") return null;
 	const neg = /^\(.*\)$/.test(t) || t.startsWith("-");
-	const n = Number(t.replace(/[()$,\s-]/g, ""));
+	const digits = t.replace(/[()$,\s-]/g, "");
+	if (digits === "") return null;
+	const n = Number(digits);
 	if (!Number.isFinite(n)) return null;
 	return neg ? -n : n;
 }
@@ -46,28 +49,57 @@ const timeOfDay = (t: string): CalendarEvent["timeOfDay"] =>
 			? "post"
 			: "unknown";
 
+export const MAX_RANGE_DAYS = 92;
+const SPACING_MS = 250;
+
+export interface NasdaqOptions {
+	sleep?: (ms: number) => Promise<void>;
+	nowMs?: () => number;
+}
+
 export class NasdaqEarnings implements EventConnector {
 	readonly id = "nasdaq_earnings";
+	readonly kind = "calendar" as const;
 
 	private readonly watch: Set<string>;
 
-	constructor(symbols: string[], _now: Clock) {
+	private last: number | undefined;
+	private readonly sleep: (ms: number) => Promise<void>;
+	private readonly nowMs: () => number;
+
+	constructor(symbols: string[], opts: NasdaqOptions = {}) {
 		this.watch = new Set(symbols);
+		this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+		this.nowMs = opts.nowMs ?? Date.now;
 	}
 
 	async fetch(since: IsoDate, until?: IsoDate): Promise<unknown[]> {
 		const end = until ?? addDays(since, 30);
+		const span = DateTime.fromISO(end, { zone: "utc" }).diff(
+			DateTime.fromISO(since, { zone: "utc" }),
+			"days",
+		).days;
+		if (span > MAX_RANGE_DAYS) {
+			throw new Error(
+				`nasdaq earnings range ${since}..${end} exceeds ${MAX_RANGE_DAYS} days`,
+			);
+		}
 		const out: Row[] = [];
 		const failed: string[] = [];
 		for (let d = since; d <= end; d = addDays(d, 1)) {
 			if (DateTime.fromISO(d, { zone: "utc" }).weekday > 5) continue;
 			try {
+				if (this.last !== undefined) {
+					const wait = this.last + SPACING_MS - this.nowMs();
+					if (wait > 0) await this.sleep(wait);
+				}
+				this.last = this.nowMs();
 				const body = zResponse.parse(
 					await getJson(
 						`https://api.nasdaq.com/api/calendar/earnings?date=${d}`,
 					),
 				);
-				for (const r of body.data.rows ?? []) {
+				for (const r of body.data?.rows ?? []) {
 					if (!this.watch.has(r.symbol)) continue;
 					out.push({
 						symbol: r.symbol,

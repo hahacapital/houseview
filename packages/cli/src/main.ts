@@ -191,6 +191,7 @@ export async function run(
 	/** Runs every default event connector over [since, until]; mirrors `series fetch`. */
 	async function fetchEvents(
 		label: string,
+		kind: "news" | "calendar",
 		since: string,
 		until: string | undefined,
 	): Promise<void> {
@@ -200,14 +201,14 @@ export async function run(
 			scriptSymbols(loadScript(defaultScenario(home))),
 			new EnvSecretProvider(),
 			now,
-		);
+		).filter((c) => c.kind === kind);
 		const store = new EventStore(seriesDb(home));
 		const results: { connector: string; added?: number; error?: string }[] = [];
 		try {
 			for (const c of connectors) {
 				try {
 					const r = await runEventConnector(c, store, since, until, now());
-					results.push({ connector: c.id, added: r.news + r.calendar });
+					results.push({ connector: c.id, added: r[kind] });
 				} catch (e) {
 					results.push({
 						connector: c.id,
@@ -240,6 +241,7 @@ export async function run(
 		.action(async (o: { since: string; until?: string }) => {
 			await fetchEvents(
 				"news fetch",
+				"news",
 				isoDate(o.since),
 				o.until === undefined ? undefined : isoDate(o.until),
 			);
@@ -252,14 +254,18 @@ export async function run(
 		.description("fetch upcoming earnings dates, starting today (US Eastern)")
 		.option("--days <n>", "days ahead", "30")
 		.action(async (o: { days: string }) => {
-			if (!/^\d+$/.test(o.days)) {
-				throw new Error(`--days must be a non-negative integer, got ${o.days}`);
+			const days = Number(o.days);
+			if (!/^\d+$/.test(o.days) || days < 1 || days > 90) {
+				throw new Error(
+					`--days must be an integer from 1 to 90, got ${o.days}`,
+				);
 			}
 			const since = etDate(DateTime.utc());
 			await fetchEvents(
 				"calendar fetch",
+				"calendar",
 				since,
-				addDays(since, Number(o.days)),
+				addDays(since, days),
 			);
 		});
 

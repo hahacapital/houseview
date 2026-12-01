@@ -20,7 +20,7 @@ const fx = (n: string) =>
 	);
 const small = fx("nasdaq_earnings_small.json");
 const empty = fx("nasdaq_earnings_empty.json");
-const NOW = () => DateTime.fromISO("2026-10-14T00:00:00Z", { zone: "utc" });
+const FAST = { sleep: async () => {} };
 const FETCHED = "2026-10-14T00:00:00Z";
 
 const server = setupServer();
@@ -33,11 +33,14 @@ describe("NasdaqEarnings", () => {
 		expect(parseEps("$2.41")).toBe(2.41);
 		expect(parseEps("($0.12)")).toBe(-0.12);
 		expect(parseEps("")).toBeNull();
+		for (const x of ["N/A", "-", "--", "$", "()"])
+			expect(parseEps(x)).toBeNull();
+		expect(parseEps("-$0.12")).toBe(-0.12);
 	});
 
 	test("parses 3 rows: time of day, eps, fiscal period, id", async () => {
 		server.use(http.get(/earnings/, () => HttpResponse.json(small)));
-		const c = new NasdaqEarnings(["JNJ", "KO", "PG"], NOW);
+		const c = new NasdaqEarnings(["JNJ", "KO", "PG"], FAST);
 		const { calendar } = c.normalize(
 			await c.fetch("2026-10-14", "2026-10-14"),
 			FETCHED,
@@ -68,11 +71,42 @@ describe("NasdaqEarnings", () => {
 				return HttpResponse.json(d === "2026-10-12" ? empty : small);
 			}),
 		);
-		const c = new NasdaqEarnings(["JNJ"], NOW);
+		const c = new NasdaqEarnings(["JNJ"], FAST);
 		// Fri 10-09 .. Tue 10-13: Sat/Sun skipped
 		const rows = await c.fetch("2026-10-09", "2026-10-13");
 		expect(dates).toEqual(["2026-10-09", "2026-10-12", "2026-10-13"]);
 		expect(rows).toHaveLength(2);
+	});
+
+	test("data: null is an empty day", async () => {
+		server.use(http.get(/earnings/, () => HttpResponse.json({ data: null })));
+		expect(
+			await new NasdaqEarnings(["JNJ"], FAST).fetch("2026-10-14", "2026-10-14"),
+		).toEqual([]);
+	});
+
+	test("rejects ranges over 92 days", async () => {
+		const c = new NasdaqEarnings(["JNJ"], FAST);
+		await expect(c.fetch("2026-01-01", "2026-04-04")).rejects.toThrow(
+			/92 days/,
+		);
+		server.use(http.get(/earnings/, () => HttpResponse.json(empty)));
+		await expect(c.fetch("2026-01-01", "2026-04-03")).resolves.toEqual([]);
+	});
+
+	test("spaces requests at least 250 ms apart", async () => {
+		server.use(http.get(/earnings/, () => HttpResponse.json(empty)));
+		const waits: number[] = [];
+		let t = 1000;
+		const c = new NasdaqEarnings(["JNJ"], {
+			sleep: async (ms) => {
+				waits.push(ms);
+				t += ms;
+			},
+			nowMs: () => t,
+		});
+		await c.fetch("2026-10-12", "2026-10-14");
+		expect(waits).toEqual([250, 250]);
 	});
 
 	test("a failing day yields a PartialFetchError with the good rows", async () => {
@@ -83,7 +117,7 @@ describe("NasdaqEarnings", () => {
 					: HttpResponse.json(small),
 			),
 		);
-		const c = new NasdaqEarnings(["JNJ"], NOW);
+		const c = new NasdaqEarnings(["JNJ"], FAST);
 		const e = await c.fetch("2026-10-12", "2026-10-13").catch((x) => x);
 		expect(e).toBeInstanceOf(PartialFetchError);
 		expect(e.rows).toHaveLength(1);
@@ -95,7 +129,7 @@ describe("NasdaqEarnings", () => {
 			join(mkdtempSync(join(tmpdir(), "hv-nq-")), "s.sqlite"),
 		);
 		try {
-			const c = new NasdaqEarnings(["JNJ"], NOW);
+			const c = new NasdaqEarnings(["JNJ"], FAST);
 			const jnj = {
 				data: { rows: [small.data.rows[0]] },
 			};

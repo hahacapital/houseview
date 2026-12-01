@@ -80,13 +80,13 @@ export function defaultConnectors(
 export function defaultEventConnectors(
 	symbols: { equities: string[]; crypto: string[] },
 	secrets: SecretProvider,
-	now: Clock,
+	_now: Clock,
 ): EventConnector[] {
 	const out: EventConnector[] = [
 		new YahooRssNews([...symbols.equities, ...symbols.crypto], symbols.crypto),
 	];
 	if (symbols.equities.length > 0) {
-		out.push(new NasdaqEarnings(symbols.equities, now));
+		out.push(new NasdaqEarnings(symbols.equities));
 	}
 	try {
 		secrets.get("sec_user_agent", "registry");

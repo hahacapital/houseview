@@ -351,8 +351,9 @@ const fakeEvents =
 	() => [
 		{
 			id: "fake_news",
+			kind: "news" as const,
 			fetch: async (since: string, until?: string) => {
-				calls.push([since, until]);
+				calls.push(["news", since, until]);
 				return [{}];
 			},
 			normalize: (_r: unknown[], fetchedAt: string) => ({
@@ -373,9 +374,47 @@ const fakeEvents =
 			}),
 			test: async () => ({ ok: true, detail: "" }),
 		},
+		{
+			id: "fake_cal",
+			kind: "calendar" as const,
+			fetch: async (since: string, until?: string) => {
+				calls.push(["calendar", since, until]);
+				return [{}];
+			},
+			normalize: (_r: unknown[], fetchedAt: string) => ({
+				news: [],
+				calendar: [
+					{
+						id: "fake:c1",
+						source: "fake",
+						symbol: "JNJ",
+						kind: "earnings" as const,
+						eventDate: "2025-12-10",
+						timeOfDay: "pre" as const,
+						fiscalPeriod: null,
+						epsForecast: null,
+						availableAt: fetchedAt,
+						fetchedAt,
+					},
+					{
+						id: "fake:c2",
+						source: "fake",
+						symbol: "KO",
+						kind: "earnings" as const,
+						eventDate: "2025-12-11",
+						timeOfDay: "post" as const,
+						fiscalPeriod: null,
+						epsForecast: null,
+						availableAt: fetchedAt,
+						fetchedAt,
+					},
+				],
+			}),
+			test: async () => ({ ok: true, detail: "" }),
+		},
 	];
 
-test("news fetch runs event connectors and stores rows", async () => {
+test("news fetch runs only news connectors and reports the news count", async () => {
 	const calls: unknown[][] = [];
 	await run(
 		["news", "fetch", "--since", "2025-12-01", "--until", "2025-12-05"],
@@ -386,7 +425,7 @@ test("news fetch runs event connectors and stores rows", async () => {
 	expect(JSON.parse(lines.join("\n"))).toEqual([
 		{ connector: "fake_news", added: 1 },
 	]);
-	expect(calls).toEqual([["2025-12-01", "2025-12-05"]]);
+	expect(calls).toEqual([["news", "2025-12-01", "2025-12-05"]]);
 	const store = new EventStore(join(home, "series", "series.sqlite"));
 	try {
 		expect(store.getNews("fake:1")?.title).toBe("t");
@@ -395,7 +434,7 @@ test("news fetch runs event connectors and stores rows", async () => {
 	}
 });
 
-test("calendar fetch uses today (ET) and --days", async () => {
+test("calendar fetch runs only calendar connectors, today (ET) and --days", async () => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	vi.setSystemTime(new Date("2025-12-09T03:00:00Z")); // Mon 22:00 ET 12-08
 	try {
@@ -406,9 +445,22 @@ test("calendar fetch uses today (ET) and --days", async () => {
 			(s) => lines.push(s),
 			{ eventConnectors: fakeEvents(calls) as never },
 		);
-		expect(calls).toEqual([["2025-12-08", "2025-12-15"]]);
+		expect(calls).toEqual([["calendar", "2025-12-08", "2025-12-15"]]);
+		expect(JSON.parse(lines.join("\n"))).toEqual([
+			{ connector: "fake_cal", added: 2 },
+		]);
 	} finally {
 		vi.useRealTimers();
+	}
+});
+
+test("calendar fetch rejects --days outside 1..90", async () => {
+	for (const d of ["0", "91", "-1", "abc", "1.5"]) {
+		await expect(
+			run(["calendar", "fetch", "--days", d], env(), (s) => lines.push(s), {
+				eventConnectors: fakeEvents() as never,
+			}),
+		).rejects.toThrow(/1 to 90/);
 	}
 });
 
@@ -416,6 +468,7 @@ test("news fetch reports a failing event connector and fails", async () => {
 	const failing = () => [
 		{
 			id: "boom",
+			kind: "news" as const,
 			fetch: async () => {
 				throw new Error("network down");
 			},

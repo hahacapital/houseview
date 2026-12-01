@@ -177,6 +177,7 @@ describe("YahooRssNews", () => {
 		const later = "2026-12-01T00:00:00Z";
 		const stub: EventConnector = {
 			id: "stub",
+			kind: "news",
 			fetch: async () => [],
 			normalize: () => ({
 				news: [

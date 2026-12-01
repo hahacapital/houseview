@@ -29,6 +29,7 @@ const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
 export class YahooRssNews implements EventConnector {
 	readonly id = "yahoo_rss";
+	readonly kind = "news" as const;
 
 	private readonly crypto: Set<string>;
 
