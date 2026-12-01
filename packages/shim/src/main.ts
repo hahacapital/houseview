@@ -10,3 +10,7 @@ if (process.env.HOUSEVIEW_HOME === "") {
 const token = process.env.HOUSEVIEW_TOKEN || undefined;
 const server = createShim({ home: houseviewHome(), token });
 await server.connect(new StdioServerTransport());
+const quit = (): void => process.exit(0);
+server.onclose = quit;
+process.stdin.on("end", quit);
+process.on("SIGTERM", quit);

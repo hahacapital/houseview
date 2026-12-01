@@ -1,4 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,14 +68,25 @@ describe("daemon running", () => {
 		const c = await connect(runHome, await seriesToken());
 		expect((await c.listTools()).tools).toHaveLength(2);
 	});
-	test("series_search succeeds", async () => {
+	test("series_search succeeds, array result wrapped", async () => {
 		const c = await connect(runHome);
 		const r = await c.callTool({
 			name: "series_search",
 			arguments: { q: "CPI" },
 		});
 		expect(r.isError).toBeFalsy();
-		expect(r.structuredContent).toBeDefined();
+		const parsed = JSON.parse(text(r));
+		expect(Array.isArray(parsed)).toBe(true);
+		expect(r.structuredContent).toEqual({ result: parsed });
+	});
+	test("every listed tool has object inputSchema", async () => {
+		const c = await connect(runHome);
+		for (const t of (await c.listTools()).tools)
+			expect(t.inputSchema.type).toBe("object");
+	});
+	test("bad token lists nothing", async () => {
+		const c = await connect(runHome, "hvt_bad.token");
+		expect((await c.listTools()).tools).toHaveLength(0);
 	});
 	test("out-of-scope tool is an error mentioning 范围", async () => {
 		const c = await connect(runHome, await seriesToken());
@@ -86,7 +99,9 @@ describe("daemon running", () => {
 describe("daemon down", () => {
 	test("lists static 8 tools", async () => {
 		const c = await connect(downHome);
-		expect((await c.listTools()).tools).toHaveLength(8);
+		const tools = (await c.listTools()).tools;
+		expect(tools).toHaveLength(8);
+		for (const t of tools) expect(t.inputSchema.type).toBe("object");
 	});
 	test("call returns error with start hint", async () => {
 		const c = await connect(downHome);
@@ -100,5 +115,41 @@ describe("daemon down", () => {
 	test("with a token lists nothing", async () => {
 		const c = await connect(downHome, "hvt_x.y");
 		expect((await c.listTools()).tools).toHaveLength(0);
+	});
+});
+
+describe("robustness", () => {
+	test("connection closed by daemon gives isError, shim survives", async () => {
+		const h = mkdtempSync(join(tmpdir(), "hv-s-"));
+		mkdirSync(join(h, "run"));
+		const srv = net.createServer((s) => s.destroy());
+		await new Promise<void>((r) =>
+			srv.listen(join(h, "run", "houseviewd.sock"), r),
+		);
+		try {
+			const c = await connect(h);
+			for (let i = 0; i < 2; i++) {
+				const r = await c.callTool({ name: "series_search", arguments: {} });
+				expect(r.isError).toBe(true);
+				expect(text(r).length).toBeGreaterThan(0);
+			}
+			expect((await c.listTools()).tools).toHaveLength(0);
+		} finally {
+			await new Promise((r) => srv.close(r));
+			rmSync(h, { recursive: true, force: true });
+		}
+	});
+	test("empty HOUSEVIEW_HOME exits 1", () => {
+		const r = spawnSync(process.execPath, ["--import", "tsx", MAIN], {
+			env: {
+				PATH: process.env.PATH,
+				HOME: process.env.HOME,
+				HOUSEVIEW_HOME: "",
+			},
+			encoding: "utf8",
+		});
+		expect(r.status).toBe(1);
+		expect(r.stdout).toBe("");
+		expect(r.stderr).toContain("HOUSEVIEW_HOME");
 	});
 });
