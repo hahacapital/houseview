@@ -179,5 +179,40 @@
 			"limit": 1
 		},
 		"expect": ["b"]
+	},
+	{
+		"name": "future-dated published_at is visible from fetch time",
+		"rows": [
+			{
+				"id": "a",
+				"source": "t",
+				"symbols": ["X"],
+				"title": "T a",
+				"summary": "S",
+				"url": "https://example.com/a",
+				"publishedAt": "2024-03-01T10:00:00Z",
+				"availableAt": "2024-03-01T10:00:00Z",
+				"fetchedAt": "2024-03-01T10:00:00Z"
+			},
+			{
+				"id": "f",
+				"source": "t",
+				"symbols": ["X"],
+				"title": "T f",
+				"summary": "S",
+				"url": "https://example.com/f",
+				"publishedAt": "2024-03-03T09:00:00Z",
+				"availableAt": "2024-03-02T09:00:00Z",
+				"fetchedAt": "2024-03-02T09:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": ["X"],
+			"since": "2024-03-01T00:00:00Z",
+			"until": "2024-03-04T00:00:00Z",
+			"asOf": "2024-03-02T12:00:00Z",
+			"limit": 10
+		},
+		"expect": ["f", "a"]
 	}
 ]
