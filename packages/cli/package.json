@@ -1,0 +1,10 @@
+{
+	"name": "@houseview/cli",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@houseview/core": "workspace:*",
+		"@houseview/protocol": "workspace:*"
+	}
+}
