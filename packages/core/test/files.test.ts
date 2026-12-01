@@ -1,14 +1,24 @@
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import {
+	appendFileSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zDecimal } from "@houseview/protocol/decimal";
 import { Decimal } from "decimal.js";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { ensureLayout, houseviewHome } from "../src/paths.js";
 import { appendJsonl, atomicWriteText, readJsonl } from "../src/store/files.js";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "hv-"));
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
 
 test("decimal roundtrip exact", () => {
 	const p = join(tmp(), "d.jsonl");
@@ -83,4 +93,50 @@ test("stringify writes plain notation for exponent-prone Decimals", () => {
 	const r = z.object({ u: zDecimal, v: zDecimal }).parse(readJsonl(p)[0]);
 	expect(r.u.equals(tiny)).toBe(true);
 	expect(r.v.equals(huge)).toBe(true);
+});
+
+test("readJsonl skips a torn (unterminated, unparseable) last line with a warning", () => {
+	const p = join(tmp(), "t.jsonl");
+	appendJsonl(p, [{ a: 1 }, { a: 2 }]);
+	appendFileSync(p, '{"a":3,"b"');
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	expect(readJsonl(p)).toEqual([{ a: 1 }, { a: 2 }]);
+	expect(warn).toHaveBeenCalledTimes(1);
+	expect(String(warn.mock.calls[0]?.[0])).toContain(p);
+});
+
+test("readJsonl keeps an unterminated last line that parses", () => {
+	const p = join(tmp(), "u.jsonl");
+	writeFileSync(p, '{"a":1}\n{"a":2}');
+	expect(readJsonl(p)).toEqual([{ a: 1 }, { a: 2 }]);
+});
+
+test("readJsonl throws on a malformed line elsewhere, naming path and line", () => {
+	const p = join(tmp(), "m.jsonl");
+	writeFileSync(p, '{"a":1}\n{"a":\n{"a":3}\n');
+	expect(() => readJsonl(p)).toThrow(new RegExp(`${p}:2`));
+	// a terminated last line is corruption, not a torn append
+	const q = join(tmp(), "n.jsonl");
+	writeFileSync(q, '{"a":1}\n{"a":\n');
+	expect(() => readJsonl(q)).toThrow(new RegExp(`${q}:2`));
+});
+
+test("appendJsonl drops a torn tail before appending", () => {
+	const p = join(tmp(), "t.jsonl");
+	appendJsonl(p, [{ a: 1 }]);
+	appendFileSync(p, '{"a":2,"b"');
+	expect(appendJsonl(p, [{ a: 3 }])).toBe(1);
+	expect(readFileSync(p, "utf8")).toBe('{"a":1}\n{"a":3}\n');
+	expect(readJsonl(p)).toEqual([{ a: 1 }, { a: 3 }]);
+});
+
+test("appendJsonl terminates a complete but unterminated last line", () => {
+	const p = join(tmp(), "c.jsonl");
+	writeFileSync(p, '{"a":1}\n{"a":2}');
+	appendJsonl(p, [{ a: 3 }]);
+	expect(readJsonl(p)).toEqual([{ a: 1 }, { a: 2 }, { a: 3 }]);
+	const torn = join(tmp(), "only.jsonl");
+	writeFileSync(torn, '{"a"');
+	appendJsonl(torn, [{ a: 4 }]);
+	expect(readFileSync(torn, "utf8")).toBe('{"a":4}\n');
 });
