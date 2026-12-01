@@ -436,14 +436,27 @@ export async function run(
 		.command("stop")
 		.description("stop the daemon")
 		.action(async () => {
+			let pid: number | undefined;
 			try {
-				await rpc(home, "daemon.stop");
+				const r = (await rpc(home, "daemon.stop")) as { pid?: unknown };
+				if (typeof r.pid === "number" && r.pid > 0) pid = r.pid;
 			} catch (e) {
 				fail(e);
 			}
+			const alive = (p: number): boolean => {
+				try {
+					process.kill(p, 0);
+					return true;
+				} catch (e) {
+					// EPERM: the process exists but belongs to someone else.
+					return (e as NodeJS.ErrnoException).code === "EPERM";
+				}
+			};
+			// Wait for the process itself to exit, not just its socket, so an
+			// immediate `daemon start` never meets the old lock holder.
 			const deadline = Date.now() + 10_000;
 			const sock = join(home, "run", "houseviewd.sock");
-			while (existsSync(sock)) {
+			while (existsSync(sock) || (pid !== undefined && alive(pid))) {
 				if (Date.now() > deadline)
 					throw new Error("daemon did not stop within 10s");
 				await sleep(100);

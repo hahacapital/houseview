@@ -71,4 +71,14 @@ test("daemon lifecycle, tool call and token scoping", {
 	const stop = hv("daemon", "stop");
 	expect(stop.code, stop.err).toBe(0);
 	expect(hv("daemon", "status").code).toBe(1);
+	// stop returned only after the old process exited, so a restart is clean.
+	const pid1 = Number(start.out.trim());
+	expect(() => process.kill(pid1, 0)).toThrow();
+	const restart = hv("daemon", "start");
+	expect(restart.code, restart.err).toBe(0);
+	expect(restart.out).not.toContain("already running");
+	expect(Number(restart.out.trim())).not.toBe(pid1);
+	const stop2 = hv("daemon", "stop");
+	expect(stop2.code, stop2.err).toBe(0);
+	expect(() => process.kill(Number(restart.out.trim()), 0)).toThrow();
 });

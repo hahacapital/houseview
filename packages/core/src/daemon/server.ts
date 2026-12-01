@@ -79,11 +79,12 @@ function socketPathFor(home: string): string {
 	return join(home, "run", "houseviewd.sock");
 }
 
-function checkSocketPath(p: string): void {
+/** Throws if `p` exceeds the platform limit; the message names `shown`. */
+function checkSocketPath(p: string, shown: string = p): void {
 	const limit = process.platform === "darwin" ? 103 : 107;
 	if (Buffer.byteLength(p) > limit)
 		throw new Error(
-			`socket path too long (${Buffer.byteLength(p)} > ${limit} bytes): ${p}`,
+			`socket path too long (${Buffer.byteLength(shown)} > ${limit} bytes): ${shown}`,
 		);
 }
 
@@ -111,11 +112,13 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 	const socketPath = socketPathFor(home);
 	// Checked before touching the filesystem so a bad path leaves nothing behind.
 	// The socket is bound to a private temp name first, then renamed into place.
-	const tmpPath = join(home, "run", `houseviewd.${process.pid}.sock`);
+	// The temp name is no longer than the final one, so the final path's limit
+	// is the binding one and errors always name the final path.
+	const tmpPath = join(home, "run", `.hvd.${process.pid}`);
 	checkSocketPath(socketPath);
-	checkSocketPath(tmpPath);
+	checkSocketPath(tmpPath, socketPath);
 	ensureLayout(home);
-	chmodSync(join(home, "run"), 0o700);
+	for (const dir of ["run", "state", "logs"]) chmodSync(join(home, dir), 0o700);
 	const lock: Lock = acquireLock(home, isAlive);
 	let boundIno: number | undefined; // inode of the socket this daemon bound
 	let renamed = false; // tmpPath has been renamed onto socketPath
@@ -239,7 +242,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 					};
 				case "daemon.stop":
 					return {
-						result: { stopping: true },
+						result: { stopping: true, pid: process.pid },
 						after: () => void close().catch(() => undefined),
 					};
 				case "tools.list": {

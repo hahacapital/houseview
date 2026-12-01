@@ -1,4 +1,5 @@
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -349,17 +350,41 @@ describe("daemon", () => {
 		expect(d.recovered.requeuedJobs).toEqual([job.id]);
 	});
 
-	test("too-long socket path", async () => {
+	test("too-long socket path names the final socket path", async () => {
 		const long = join(home, "a".repeat(100));
-		await expect(startDaemon({ home: long, clock })).rejects.toThrow(
-			/socket path too long/,
-		);
+		const err = await startDaemon({ home: long, clock }).catch((e) => e);
+		expect(err.message).toMatch(/socket path too long/);
+		expect(err.message).toContain(join(long, "run", "houseviewd.sock"));
+		expect(err.message).not.toContain(".hvd.");
+	});
+
+	test("final socket path exactly at the limit starts (temp name is shorter)", async () => {
+		const limit = process.platform === "darwin" ? 103 : 107;
+		const tail = Buffer.byteLength(join("x", "run", "houseviewd.sock")) - 1;
+		const pad = limit - tail - Buffer.byteLength(home) - 1;
+		expect(pad).toBeGreaterThan(0);
+		const h = join(home, "p".repeat(pad));
+		const d = await start(h);
+		expect(Buffer.byteLength(d.socketPath)).toBe(limit);
+		expect((await rpc(d, "daemon.status", {})).result.pid).toBe(process.pid);
+		const tooLong = await startDaemon({ home: `${h}q`, clock }).catch((e) => e);
+		expect(tooLong.message).toMatch(/socket path too long/);
+	});
+
+	test("state/ and logs/ are 0700 after start", async () => {
+		mkdirSync(join(home, "state"), { recursive: true, mode: 0o755 });
+		mkdirSync(join(home, "logs"), { recursive: true, mode: 0o755 });
+		chmodSync(join(home, "state"), 0o755);
+		chmodSync(join(home, "logs"), 0o755);
+		await start();
+		for (const dir of ["state", "logs", "run"])
+			expect(statSync(join(home, dir)).mode & 0o777, dir).toBe(0o700);
 	});
 
 	test("daemon.stop replies then closes", async () => {
 		const d = await start();
 		const r = await rpc(d, "daemon.stop", {});
-		expect(r.result).toEqual({ stopping: true });
+		expect(r.result).toEqual({ stopping: true, pid: process.pid });
 		await d.closed;
 		expect(existsSync(d.socketPath)).toBe(false);
 		expect(existsSync(join(home, "run", "houseviewd.lock"))).toBe(false);
