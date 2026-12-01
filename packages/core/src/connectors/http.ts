@@ -1,0 +1,37 @@
+export class HttpError extends Error {
+	constructor(
+		readonly status: number,
+		readonly url: string,
+	) {
+		super(`HTTP ${status} for ${url}`);
+		this.name = "HttpError";
+	}
+}
+
+/** Replace the values of the listed query parameters with `***`. */
+export function redactUrl(url: string, redact: string[] = []): string {
+	let u: URL;
+	try {
+		u = new URL(url);
+	} catch {
+		return "<invalid url>";
+	}
+	for (const k of redact) {
+		if (u.searchParams.has(k)) u.searchParams.set(k, "***");
+	}
+	return u.toString().replace(/%2A%2A%2A/g, "***");
+}
+
+export async function getJson(
+	url: string,
+	opts: { redact?: string[] } = {},
+): Promise<unknown> {
+	const res = await fetch(url, {
+		headers: {
+			"user-agent": "Mozilla/5.0 houseview",
+			accept: "application/json",
+		},
+	});
+	if (!res.ok) throw new HttpError(res.status, redactUrl(url, opts.redact));
+	return res.json();
+}

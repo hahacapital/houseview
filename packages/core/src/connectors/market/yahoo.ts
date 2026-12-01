@@ -1,0 +1,196 @@
+import type {
+	IsoDate,
+	Observation,
+	SeriesMeta,
+	UtcString,
+} from "@houseview/protocol";
+import { DateTime } from "luxon";
+import { z } from "zod";
+import { atEt, type Clock, ET, isoUtc } from "../../time.js";
+import type { Connector, TestResult } from "../base.js";
+import { getJson } from "../http.js";
+
+const zNums = z.array(z.number().nullable());
+const zChart = z.object({
+	chart: z.object({
+		result: z
+			.array(
+				z.object({
+					timestamp: z.array(z.number()).default([]),
+					indicators: z.object({
+						quote: z.array(
+							z.object({
+								open: zNums.default([]),
+								close: zNums.default([]),
+							}),
+						),
+					}),
+					events: z
+						.object({
+							splits: z
+								.record(
+									z.string(),
+									z.object({
+										date: z.number().optional(),
+										numerator: z.number(),
+										denominator: z.number(),
+									}),
+								)
+								.default({}),
+							dividends: z
+								.record(
+									z.string(),
+									z.object({ date: z.number().optional(), amount: z.number() }),
+								)
+								.default({}),
+						})
+						.default({ splits: {}, dividends: {} }),
+				}),
+			)
+			.min(1),
+	}),
+});
+
+type Kind = "open_raw" | "close_raw" | "split" | "dividend_raw";
+interface Row {
+	symbol: string;
+	kind: Kind;
+	date: IsoDate;
+	value: number;
+}
+
+const KINDS: { kind: Kind; name: string; unit: string; freq: "D" | "E" }[] = [
+	{ kind: "open_raw", name: "open (unadjusted)", unit: "USD", freq: "D" },
+	{ kind: "close_raw", name: "close (unadjusted)", unit: "USD", freq: "D" },
+	{ kind: "split", name: "split ratio", unit: "ratio", freq: "E" },
+	{
+		kind: "dividend_raw",
+		name: "dividend per share (unadjusted)",
+		unit: "USD",
+		freq: "E",
+	},
+];
+
+const round6 = (x: number): number => Math.round(x * 1e6) / 1e6;
+const etDay = (epoch: number): IsoDate =>
+	DateTime.fromSeconds(epoch, { zone: ET }).toFormat("yyyy-MM-dd");
+
+export class YahooDaily implements Connector {
+	readonly id = "yahoo";
+
+	constructor(
+		private readonly symbols: string[],
+		private readonly now: Clock,
+	) {}
+
+	series(): SeriesMeta[] {
+		return this.symbols.flatMap((sym) =>
+			KINDS.map((k) => ({
+				id: `yahoo:${sym}:${k.kind}`,
+				name: `${sym} ${k.name}`,
+				source: "yahoo",
+				unit: k.unit,
+				freq: k.freq,
+				connectorHash: "",
+				license: "",
+			})),
+		);
+	}
+
+	private url(sym: string, since: IsoDate): string {
+		const p1 = Math.floor(atEt(since, "00:00").toSeconds());
+		const p2 = Math.ceil(this.now().toSeconds());
+		return `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?period1=${p1}&period2=${p2}&interval=1d&events=div,split`;
+	}
+
+	async fetch(since: IsoDate, until?: IsoDate): Promise<unknown[]> {
+		const out: Row[] = [];
+		for (const sym of this.symbols) {
+			const parsed = zChart.parse(await getJson(this.url(sym, since)));
+			const r = parsed.chart.result[0];
+			if (!r) continue;
+			const splits = Object.entries(r.events.splits).map(([k, s]) => ({
+				date: etDay(s.date ?? Number(k)),
+				ratio: s.numerator / s.denominator,
+			}));
+			// product of split ratios strictly after `d`
+			const factor = (d: IsoDate): number =>
+				splits.reduce((f, s) => (s.date > d ? f * s.ratio : f), 1);
+			const keep = (d: IsoDate): boolean =>
+				d >= since && (until === undefined || d <= until);
+			const q = r.indicators.quote[0];
+			r.timestamp.forEach((ts, i) => {
+				const d = etDay(ts);
+				if (!keep(d)) return;
+				const f = factor(d);
+				const open = q?.open[i];
+				const close = q?.close[i];
+				if (open != null)
+					out.push({
+						symbol: sym,
+						kind: "open_raw",
+						date: d,
+						value: round6(open * f),
+					});
+				if (close != null)
+					out.push({
+						symbol: sym,
+						kind: "close_raw",
+						date: d,
+						value: round6(close * f),
+					});
+			});
+			for (const s of splits) {
+				if (keep(s.date))
+					out.push({
+						symbol: sym,
+						kind: "split",
+						date: s.date,
+						value: round6(s.ratio),
+					});
+			}
+			for (const [k, dv] of Object.entries(r.events.dividends)) {
+				const d = etDay(dv.date ?? Number(k));
+				if (keep(d))
+					out.push({
+						symbol: sym,
+						kind: "dividend_raw",
+						date: d,
+						value: round6(dv.amount * factor(d)),
+					});
+			}
+		}
+		return out;
+	}
+
+	normalize(rows: unknown[], fetchedAt: UtcString): Observation[] {
+		return (rows as Row[]).map((r) => ({
+			seriesId: `yahoo:${r.symbol}:${r.kind}`,
+			obsDate: r.date,
+			availableAt: isoUtc(
+				atEt(r.date, r.kind === "close_raw" ? "16:00" : "09:30"),
+			),
+			value: r.value,
+			vintage: "",
+			fetchedAt,
+		}));
+	}
+
+	async test(): Promise<TestResult> {
+		const sym = this.symbols[0];
+		if (!sym) return { ok: false, detail: "no symbols configured" };
+		try {
+			const since = this.now()
+				.minus({ days: 5 })
+				.setZone(ET)
+				.toFormat("yyyy-MM-dd");
+			const rows = await this.fetch(since);
+			return {
+				ok: rows.length > 0,
+				detail: `${sym}: ${rows.length} rows in last 5 days`,
+			};
+		} catch (e) {
+			return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+		}
+	}
+}
