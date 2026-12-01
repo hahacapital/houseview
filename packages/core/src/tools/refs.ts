@@ -1,6 +1,7 @@
 import { decimalString, parseRef } from "@houseview/protocol";
 import type { Decimal } from "decimal.js";
 import type { ToolContext } from "./context.js";
+import { clean } from "./data.js";
 import { portfolioChanges, portfolioGet } from "./portfolio.js";
 
 export class RefNotFound extends Error {
@@ -68,6 +69,26 @@ export function resolveRef(
 			);
 			if (c === undefined) throw miss();
 			return c[p.field].value;
+		}
+		case "series": {
+			const pt = ctx.series
+				.query([p.seriesId], p.asOf, p.obsDate, p.obsDate)
+				[p.seriesId]?.find(
+					(x) => x.obsDate === p.obsDate && x.vintage === p.vintage,
+				);
+			if (pt === undefined) throw miss();
+			return pt.value;
+		}
+		case "cal": {
+			const e = ctx.events.getCalendar(p.eventId);
+			// visible only if the event was already known at asOf
+			if (e === null || e.availableAt > p.asOf) throw miss();
+			return e.epsForecast;
+		}
+		case "news": {
+			const n = ctx.events.getNews(p.newsId);
+			if (n === null) throw miss();
+			return clean(n.title, 300);
 		}
 		default:
 			throw miss();
