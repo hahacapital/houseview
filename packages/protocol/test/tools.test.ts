@@ -33,6 +33,14 @@ describe("tool specs", () => {
 		for (const t of TOOL_SPECS)
 			expect(toolJsonSchema(t)).toMatchObject({ type: "object" });
 	});
+	it("input json schema leaves defaulted fields optional", () => {
+		const req = (n: string) =>
+			(toolJsonSchema(spec(n)) as { required?: string[] }).required ?? [];
+		expect(req("transactions_query")).not.toContain("limit");
+		expect(req("news_query")).not.toContain("limit");
+		expect(req("news_query")).toContain("since");
+		expect(req("series_query")).toContain("ids");
+	});
 	it("limits are enforced", () => {
 		const tq = spec("transactions_query");
 		expect(tq.input.safeParse({ limit: 5000 }).success).toBe(false);

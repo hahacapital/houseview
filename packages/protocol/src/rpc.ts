@@ -33,7 +33,7 @@ export const zRpcParams = {
 		arguments: z.record(z.string(), z.unknown()),
 	}),
 	"token.issue": z.object({
-		scopes: z.array(zScope),
+		scopes: z.array(zScope).min(1),
 		ttl_sec: z.number().int().positive(),
 		parent_token: z.string().optional(),
 	}),

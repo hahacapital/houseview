@@ -11,6 +11,11 @@ describe("rpc", () => {
 				.success,
 		).toBe(true);
 	});
+	it("token.issue needs at least one scope", () => {
+		expect(
+			zRpcParams["token.issue"].safeParse({ scopes: [], ttl_sec: 60 }).success,
+		).toBe(false);
+	});
 	it("codes and params", () => {
 		expect(RPC_ERR.forbidden).toBe(-32002);
 		expect(

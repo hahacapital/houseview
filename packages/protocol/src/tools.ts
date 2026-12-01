@@ -98,5 +98,5 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
 ];
 
 export function toolJsonSchema(spec: ToolSpec): object {
-	return z.toJSONSchema(spec.input);
+	return z.toJSONSchema(spec.input, { io: "input" });
 }

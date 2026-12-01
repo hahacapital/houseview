@@ -68,6 +68,10 @@ function oneOf<T extends string>(v: string, allowed: readonly T[]): T {
 }
 
 export function makeRef(p: RefParts): Ref {
+	if (p.kind === "pf" && p.symbol === "")
+		throw new Error("invalid ref: empty pf symbol");
+	if (p.kind === "rec" && !(Number.isInteger(p.index) && p.index >= 0))
+		throw new Error("invalid ref: rec index must be a non-negative integer");
 	switch (p.kind) {
 		case "series":
 			return `series:${enc(p.seriesId)}:${enc(p.obsDate)}:${enc(p.vintage)}@${enc(p.asOf)}`;

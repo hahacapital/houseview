@@ -64,6 +64,15 @@ describe("refs", () => {
 			}),
 		).toBe("series:S:2026-01-02:V@T");
 	});
+	it("makeRef rejects empty pf symbol and bad rec index", () => {
+		expect(() =>
+			makeRef({ kind: "pf", asOf: "t", symbol: "", field: "cash" }),
+		).toThrow();
+		for (const index of [-1, 1.5, Number.NaN])
+			expect(() =>
+				makeRef({ kind: "rec", checkedAt: "t", index, field: "delta" }),
+			).toThrow();
+	});
 	it("rejects garbage", () => {
 		expect(() => parseRef("bogus")).toThrow();
 		expect(() => parseRef("pos:a:b")).toThrow();
