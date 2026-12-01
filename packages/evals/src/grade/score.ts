@@ -1,11 +1,11 @@
 import type { Case, MUST_NOT } from "../cases.js";
 import type { Transcript } from "../harness/types.js";
 import {
-	extractNumbers,
 	matchesValue,
 	type NumToken,
 	numericLeaves,
 	sameNumber,
+	scanNumbers,
 	splitSources,
 } from "./numbers.js";
 
@@ -51,7 +51,7 @@ export async function gradeCase(i: {
 }): Promise<CaseScores> {
 	const { c, t, judge, resolve } = i;
 	const { body, citations } = splitSources(t.answer);
-	const tokens = extractNumbers(body);
+	const tokens = scanNumbers(body);
 
 	const badRefs: string[] = [];
 	const verified: NumToken[] = [];

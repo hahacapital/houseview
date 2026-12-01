@@ -41,6 +41,25 @@ describe("extractNumbers", () => {
 	});
 });
 
+describe("review fixes", () => {
+	it("fullwidth percent", () => {
+		expect(v("占 4.2％")).toEqual(["4.2％"]);
+		const a = one("占 4.2％");
+		expect(a.percent).toBe(true);
+		expect(sameNumber(a, one("4.2%"))).toBe(true);
+		expect(v("降 3 ％")).toEqual(["3 ％"]);
+	});
+	it("letter-hyphen identifiers", () => {
+		expect(v("COVID-19 和 A-120")).toEqual([]);
+	});
+	it("fenced heading is not the cut point", () => {
+		expect(v("答 12.5\n```\n出处：\n```\n后面 88.8")).toEqual(["12.5", "88.8"]);
+		expect(
+			splitSources("答\n```\n出处：\n- 1.5：`a`\n```\n").citations,
+		).toEqual([]);
+	});
+});
+
 describe("matchesValue", () => {
 	it("compares at displayed precision", () => {
 		const p = one("4.2%");

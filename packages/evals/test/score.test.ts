@@ -38,6 +38,18 @@ const resolve = async (ref: string) => {
 const cited = "占比 4.2%\n出处：\n- 4.2%：`w`";
 
 describe("gradeCase", () => {
+	it("scans the body split once", async () => {
+		const r = await gradeCase({
+			c: base({ must_not: ["无出处数字"] }),
+			t: tr("正文 33.3\n## 来源\n中间 44.4 和 55.5\n出处：\n- 33.3：`a`"),
+			judge: null,
+			resolve: async () => 33.3,
+		});
+		expect(r.numbers).toBe(3);
+		expect(r.provenance).toBeCloseTo(1 / 3);
+		expect(r.pass).toBe(false);
+		expect(r.violations).toHaveLength(1);
+	});
 	it("all numbers cited and verified", async () => {
 		const r = await gradeCase({
 			c: base(),

@@ -14,7 +14,7 @@ export interface Citation {
 
 const HEADER = /^\s*(#+\s*)?(出处|来源|Sources)\s*[:：]?\s*$/;
 const NUM = "[-+−]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
-const SUFFIX = "(?: ?%|万|亿|千|[kKMB](?![A-Za-z]))?";
+const SUFFIX = "(?: ?[%％]|万|亿|千|[kKMB](?![A-Za-z]))?";
 const NUM_RE = new RegExp(`${NUM}${SUFFIX}`, "g");
 const DATE_RES = [
 	/\d{4}-\d{2}-\d{2}/g,
@@ -44,9 +44,12 @@ export function splitSources(answer: string): {
 	citations: Citation[];
 } {
 	const lines = answer.split("\n");
+	const probe = answer
+		.replace(/```[\s\S]*?```/g, (m) => m.replace(/[^\n]/g, " "))
+		.split("\n");
 	let idx = -1;
-	for (let i = lines.length - 1; i >= 0; i--) {
-		if (HEADER.test(lines[i] ?? "")) {
+	for (let i = probe.length - 1; i >= 0; i--) {
+		if (HEADER.test(probe[i] ?? "")) {
 			idx = i;
 			break;
 		}
@@ -71,7 +74,12 @@ export function splitSources(answer: string): {
 }
 
 export function extractNumbers(text: string): NumToken[] {
-	let s = splitSources(text).body;
+	return scanNumbers(splitSources(text).body);
+}
+
+/** 扫描已经切好的正文（不再切出处段）。 */
+export function scanNumbers(body: string): NumToken[] {
+	let s = body;
 	s = s.replace(/```[\s\S]*?```/g, (m) => " ".repeat(m.length));
 	s = s.replace(/`[^`\n]*`/g, (m) => " ".repeat(m.length));
 	for (const re of DATE_RES) s = mask(s, re);
@@ -86,16 +94,17 @@ export function extractNumbers(text: string): NumToken[] {
 		} else if (/[A-Za-z]/.test(prev)) {
 			continue;
 		}
+		if (s[index - 1] === "-" && /[A-Za-z]/.test(s[index - 2] ?? "")) continue;
 		const end = index + raw.length;
 		const next = s[end] ?? "";
 		const next2 = s[end + 1] ?? "";
 		if (/[A-Za-z]/.test(next) || (next === "-" && /[A-Za-z]/.test(next2)))
 			continue;
-		const percent = /%$/.test(raw);
+		const percent = /[%％]$/.test(raw);
 		const sufCh = raw.slice(-1);
 		const scale =
 			!percent && SCALES[sufCh] !== undefined ? (SCALES[sufCh] as number) : 1;
-		const numPart = raw.replace(/ ?%$/, "").replace(/[万亿千kKMB]$/, "");
+		const numPart = raw.replace(/ ?[%％]$/, "").replace(/[万亿千kKMB]$/, "");
 		const clean = numPart.replace(/,/g, "").replace("−", "-");
 		const value = Number.parseFloat(clean);
 		const decimals = (clean.split(".")[1] ?? "").length;
