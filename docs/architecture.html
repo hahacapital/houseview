@@ -138,7 +138,7 @@
   <text class="s" x="185" y="777" text-anchor="middle">另类数据 · 自带源，agent 现写的连接器进沙箱</text>
 
   <rect class="hv" x="380" y="724" width="128" height="60" rx="6"/>
-  <text class="t" x="444" y="745" text-anchor="middle">Vault</text>
+  <text class="t" x="444" y="745" text-anchor="middle">Vault · 密码本</text>
   <text class="s" x="444" y="762" text-anchor="middle">本地加密 · 钥匙串解锁</text>
   <text class="s" x="444" y="777" text-anchor="middle">agent 读不到明文</text>
   <line class="a" x1="378" y1="760" x2="342" y2="760" marker-end="url(#ar)"/>
@@ -154,9 +154,10 @@
   <text class="l" x="622" y="700">写入官方层</text>
 
   <!-- outside, bottom -->
-  <rect class="b" x="20" y="862" width="112" height="50" rx="6"/>
-  <text class="t" x="76" y="882" text-anchor="middle">SnapTrade</text>
-  <text class="s" x="76" y="900" text-anchor="middle">券商 · 交易所，只读</text>
+  <rect class="b" x="20" y="862" width="112" height="62" rx="6"/>
+  <text class="t" x="76" y="880" text-anchor="middle">SnapTrade</text>
+  <text class="s" x="76" y="897" text-anchor="middle">券商 · 交易所，只读</text>
+  <text class="s" x="76" y="913" text-anchor="middle">第 1 步用模拟数据</text>
   <rect class="b" x="140" y="862" width="112" height="50" rx="6"/>
   <text class="t" x="196" y="882" text-anchor="middle">行情与宏观</text>
   <text class="s" x="196" y="900" text-anchor="middle">含复权历史日线</text>
@@ -170,7 +171,7 @@
   <line class="a" x1="196" y1="860" x2="170" y2="786" marker-end="url(#ar)"/>
   <line class="a" x1="316" y1="860" x2="240" y2="786" marker-end="url(#ar)"/>
   <line class="a" x1="436" y1="860" x2="310" y2="786" marker-end="url(#ar)"/>
-  <text class="h" x="20" y="932">外部数据源</text>
+  <text class="h" x="20" y="944">外部数据源</text>
 
   <rect class="hv" x="540" y="862" width="180" height="50" rx="6"/>
   <text class="t" x="630" y="882" text-anchor="middle">Houseview 云</text>
@@ -184,6 +185,6 @@
   <rect class="b" x="170" y="962" width="22" height="14" rx="3"/><text class="s" x="200" y="973">用户自己的或第三方</text>
   <rect class="hv later" x="350" y="962" width="22" height="14" rx="3"/><text class="s" x="380" y="973">虚线：第 3 步以后再做</text>
 </svg>
-<figcaption>主 agent 是用户自己的，负责拆问题和汇总。Houseview 的常驻进程跑在用户主机上。需要多个 agent 时，主 agent 通过 MCP 委派，编排器启动子 agent，每个子 agent 只拿任务说明和一张限定范围的凭证，MCP 服务据此限制它能用的工具和数据。子 agent 完成后通知主 agent，过程写进本地的研究底稿。所有配置由用户在场的主 agent 通过对话修改：先预览，用户确认后写入并留痕，可撤销；密钥在本机输入、直接存进本地加密的 Vault，只有数据接入层的连接器能取用，agent 读不到明文；子 agent 和无人值守运行不能改配置。券商和交易所数据经 SnapTrade 只读进入，事件先由程序按规则筛选，命中才唤醒 agent；回测由 MCP 里的确定性工具计算，条件可以是任何时间序列（包括 agent 现找的另类数据，其连接器在沙箱里运行）。官方内容单向下发，用户数据不上传到 Houseview。</figcaption>
+<figcaption>主 agent 是用户自己的，负责拆问题和汇总。Houseview 的常驻进程跑在用户主机上。需要多个 agent 时，主 agent 通过 MCP 委派，编排器启动子 agent，每个子 agent 只拿任务说明和一张限定范围的凭证，MCP 服务据此限制它能用的工具和数据。子 agent 完成后通知主 agent，过程写进本地的研究底稿。所有配置由用户在场的主 agent 通过对话修改：先预览，用户确认后写入并留痕，可撤销；Vault 是本地加密的通用密码本，密钥和个人密码都在本机页面输入，明文也只能在本机页面验证身份后查看；连接器只能取授权给它的条目，agent 读不到明文；子 agent 和无人值守运行不能改配置。券商和交易所数据经 SnapTrade 只读进入（第 1 步先用同样结构的模拟数据），事件先由程序按规则筛选，命中才唤醒 agent；回测由 MCP 里的确定性工具计算，条件可以是任何时间序列（包括 agent 现找的另类数据，其连接器在沙箱里运行）。官方内容单向下发，用户数据不上传到 Houseview。</figcaption>
 </figure>
 </body></html>
