@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000000"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"我会调用 Houseview 的 `series_search` 搜索 CPI，并用一句话概括结果。"}}
+{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"houseview","tool":"series_search","arguments":{"q":"CPI"},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"houseview","tool":"series_search","arguments":{"q":"CPI"},"result":{"content":[{"type":"text","text":"[]"}],"structured_content":{"result":[]}},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"Houseview 的 `series_search` 搜索 CPI 后没有返回匹配的数据序列。"}}
+{"type":"turn.completed","usage":{"input_tokens":54854,"cached_input_tokens":39680,"cache_write_input_tokens":0,"output_tokens":123,"reasoning_output_tokens":0}}
