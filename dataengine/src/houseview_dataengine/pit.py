@@ -123,7 +123,11 @@ class PitSource:
         is_price = source.fn in ("close", "open")
         self._split_rows = [r for r in rows if is_price and str(r[0]).endswith(":split")]
         self._rows = [r for r in rows if not (is_price and str(r[0]).endswith(":split"))]
-        self.change_points: list[str] = sorted({r[3] for r in rows})
+        # Instants at which observations_at() can change: every row's available_at, plus the start of
+        # each split ex-date (a split row may be available before its ex-date takes effect).
+        self.change_points: list[str] = sorted(
+            {r[3] for r in rows} | {f"{r[1]}T00:00:00Z" for r in self._split_rows}
+        )
         seen: set[tuple[str, str]] = set()
         revised = False
         for r in self._rows:

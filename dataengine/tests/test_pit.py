@@ -1,62 +1,11 @@
-import json
 import sqlite3
 from datetime import date, datetime
 
 import pytest
+from conftest import DAYS, rows_for
 
 from houseview_dataengine import db, pit
 from houseview_dataengine.expr import Source
-
-DAYS = [
-    "2026-01-05",
-    "2026-01-06",
-    "2026-01-07",
-    "2026-01-08",
-    "2026-01-09",
-    "2026-01-12",
-    "2026-01-13",
-]  # day 6 (index 5) is the 1-for-4 ex-date
-
-
-def make_db() -> sqlite3.Connection:
-    con = sqlite3.connect(":memory:")
-    con.executescript(db.sql("schema_series.sql"))
-    obs = []
-
-    def add(sid, d, avail, value, vintage="", fetched="2026-02-01T00:00:00Z"):
-        obs.append((sid, d, avail, value, vintage, fetched))
-
-    # equity ABC: raw closes 100.. ; the ex-date close/open are already post-split
-    raw = [100.0, 102.0, 104.0, 106.0, 108.0, 27.5, 28.0]
-    for d, v in zip(DAYS, raw, strict=True):
-        add("yahoo:ABC:close_raw", d, f"{d}T21:00:00Z", v)
-        add("yahoo:ABC:open_raw", d, f"{d}T14:30:00Z", v - 1)
-    add("yahoo:ABC:split", "2026-01-12", "2026-01-12T14:30:00Z", 4.0)
-    con.execute(
-        "INSERT INTO series VALUES ('yahoo:ABC:close_raw','ABC','yahoo','USD','daily',NULL,'','')"
-    )
-    # crypto XYZ
-    for i, d in enumerate(DAYS):
-        nxt = date.fromisoformat(d).toordinal() + 1
-        add("coinbase:XYZ-USD:close", d, f"{date.fromordinal(nxt).isoformat()}T00:00:00Z", 10.0 + i)
-        add("coinbase:XYZ-USD:open", d, f"{d}T00:00:00Z", 9.0 + i)
-    # revised monthly series, two vintages for 2026-01-01
-    add("macro:M", "2025-12-01", "2026-01-10T00:00:00Z", 1.0, "v1", "2026-01-10T00:00:00Z")
-    add("macro:M", "2026-01-01", "2026-02-10T00:00:00Z", 2.0, "v1", "2026-02-10T00:00:00Z")
-    add("macro:M", "2026-01-01", "2026-03-10T00:00:00Z", 2.5, "v2", "2026-03-10T00:00:00Z")
-    con.executemany("INSERT INTO observations VALUES (?,?,?,?,?,?)", obs)
-    return con
-
-
-def rows_for(con, ids):
-    return con.execute(
-        db.sql("pit_rows.sql"), {"ids": json.dumps(ids), "as_of": "9999-12-31T00:00:00Z"}
-    ).fetchall()
-
-
-@pytest.fixture
-def con():
-    return make_db()
 
 
 def abc(con, fn="close"):
@@ -139,6 +88,8 @@ def test_change_points_include_splits(con):
     cps = s.change_points
     assert cps == sorted(set(cps))
     assert "2026-01-12T14:30:00Z" in cps and "2026-01-05T21:00:00Z" in cps
+    # a split becomes effective at its ex-date even if its row was available earlier
+    assert "2026-01-12T00:00:00Z" in cps
 
 
 def test_empty_view(con):
