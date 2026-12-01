@@ -30,7 +30,7 @@ Houseview 是一个投资研究 agent，跑在用户自己的 agent 订阅上。
   - 和 financial-frontline 完全解耦：不读它的数据、wiki 和持仓，不依赖它的代码，不共用 bot；只借鉴做法。
   - 官方知识库只提供我们写的方法和从公开一手数据加工的事实，不提供第三方观点；整包下载，在本机查询。见"官方知识库"。
   - 模拟持仓和你的真实持仓、关注标的无关，是一个虚构的通用组合。
-- **技术选择〔我定〕**：Python 3.12，用 `uv` 管理和分发（数据计算顺手）；先支持 Linux（你的 EC2）和 macOS，Windows 以后；数据都在 `HOUSEVIEW_HOME`（默认 `~/.houseview`）。
+- **技术选择〔我定〕**：核心用 TypeScript（Node 22 LTS，pnpm monorepo），以后的 Electron app 共用同一套运行时和类型；数值分析放在单独的 Python 进程 DataEngine（pandas，`uv` 管理），见"DataEngine"。先支持 Linux（你的 EC2）和 macOS，Windows 以后；数据都在 `HOUSEVIEW_HOME`（默认 `~/.houseview`）。本机数据库用 SQLite（不用另装服务，整个目录打包就能迁移）；云端生产流程和以后的托管版用 Postgres；存储和检索各留一层接口，换实现不动上层。
 - 其他待定事项见第 0 步。
 
 ## 用户故事
@@ -71,16 +71,17 @@ S11"该不该加仓"和 S14"点评具体交易"已去掉。
 |---|---|---|---|
 | 分析方法与流程 | skill：每日简报、事件影响、回测解读、月度体检；固定流程：事件影响分析（S10）、月度体检 | Markdown skill，Claude Code 和 Codex 共用；固定流程用 YAML 定义，按步骤启动子 agent，每步输出用 JSON schema 校验 | 1 |
 | 评测 | 固定问题集加预期要点；每次改 skill、工具或上下文后重跑，和上一版比 | 见"评测" | 1 |
-| 对话配置 | 提议、预览、试连、确认后写入；改动记录和撤销 | pydantic 校验的 YAML；确认靠 harness 权限弹窗；改动追加进 JSONL | 1 |
-| Vault | 通用密码本；连接器只取授权给它的条目；明文只在本机页面查看，agent 读不到 | PyNaCl 加密文件；口令派生主密钥，钥匙串缓存；本机 localhost 页面 | 1 |
+| 对话配置 | 提议、预览、试连、确认后写入；改动记录和撤销 | zod 校验的 YAML；确认靠 harness 权限弹窗；改动追加进 JSONL | 1 |
+| Vault | 通用密码本；连接器只取授权给它的条目；明文只在本机页面查看，agent 读不到 | libsodium 加密文件；口令派生主密钥，钥匙串缓存；本机 localhost 页面 | 1 |
 | 安全配置 | 工具白名单、禁止下单、开工自检；接入时确认只读；agent 写的连接器进沙箱 | 为两家 harness 生成权限设置；只读检查调用券商或交易所的权限查询接口；bubblewrap 加域名白名单代理 | 1 |
 | 调度与编排 | 定时；事件先由程序筛，命中才唤醒 agent；规则提醒；推送；委派；花费和推送条数上限；子 agent 最多 2 层 | 常驻进程内置调度器；无人值守用 `claude -p`、`codex exec`；推送接口可插拔，第 1 步只有 Telegram | 1（临时委派在 2） |
 | MCP 服务 | 按凭证限定工具和数据；回测工具；结论、底稿只追加；第 2 步对外部 agent 开放 | stdio 薄壳转发给常驻进程；每个子 agent 一个短期 token；第 2 步加 HTTP | 1 |
+| DataEngine | 回测、参数扫描、规则求值、事件研究、组合统计 | Python + pandas 子进程，stdio JSON-RPC，只读数据库；云端生产官方知识库也用它 | 1 |
 | 本地数据目录 | 成交、持仓、时间序列、配置及改动记录、两层知识库、结论与打分、研究底稿、运行与花费记录 | 见"数据目录" | 1 |
 | 数据接入层 | 统一接口；券商和交易所走 SnapTrade（第 1 步模拟）；行情、宏观、新闻、另类数据、用户自带源 | 每个来源一个连接器，实现同一接口；另类数据连接器由 agent 现写，在沙箱里运行 | 1 |
-| 官方知识库 | 方法库和事实库，见"官方知识库" | 方法用 Markdown，事实用 SQLite；本机全文检索，`kb_search` 工具 | 1（方法和本机小事实集）、2（官方包） |
+| 官方知识库 | 方法库和事实库，见"官方知识库" | 方法用 Markdown，事实用 SQLite；FTS5 加 sqlite-vec 混合检索，`kb_search` 工具 | 1（方法和本机小事实集）、2（官方包） |
 | 官方内容同步 | 从云端只拉取官方数据、知识库和流程更新，校验版本 | 所有人拉同一个带签名的版本包，之后只拉增量；本地验签后写入官方层 | 2 |
-| Houseview 云 | 生产和托管官方内容；第 3 步加中继（只转发，不存储） | 官方知识库的生产流程（见"官方知识库"）加静态托管；中继用 WebSocket 转发，端到端加密 | 2–3 |
+| Houseview 云 | 生产和托管官方内容；第 3 步加中继（只转发，不存储） | 官方知识库的生产流程（见"官方知识库"，Postgres）加静态托管；中继用 WebSocket 转发，端到端加密 | 2–3 |
 | Houseview 客户端 | 桌面、手机、网页 | 第 3 步再定：基于 T3 Code 或 Paseo 改，还是自己写 | 3 |
 
 ## 架构
@@ -98,23 +99,28 @@ Claude Code / Codex ──stdio──> houseview-mcp（薄壳）
                                    │  $HOUSEVIEW_HOME/run/houseviewd.sock（0600，JSON-RPC）
 houseview CLI ─────────────────────┤
                                    ▼
-houseviewd ─ store · vault · connectors · calc · config · scheduler · runner · orchestrator · push · web
+houseviewd ─ store · vault · connectors · ledger · config · scheduler · runner · orchestrator · push · web
+     ├─ DataEngine（Python 子进程，stdio JSON-RPC，只读 series.sqlite）
      └─ 无人值守时启动 `claude -p` / `codex exec`，它们再通过薄壳连回来
 ```
 
 ```
-pyproject.toml
-src/houseview/
-  daemon/        进程入口、socket 服务、启动自检
-  shim/          stdio MCP 薄壳（官方 mcp SDK）；工具列表从 daemon 取
-  store/         JSONL 只追加、SQLite、原子写
-  vault/
-  connectors/    base · mock_snaptrade · market · macro · news · altdata（沙箱）
-  calc/          holdings · reconcile · backtest · signals · events · provenance · spend
-  config/        pydantic 模型 + propose/apply/undo
-  scheduler/ runner/ orchestrator/ push/
-  web/           本机页面：密钥输入、Vault 查看
-  cli.py         houseview daemon|unlock|install|eval|...
+package.json · pnpm-workspace.yaml
+packages/
+  protocol/      zod schema：socket JSON-RPC、MCP 工具参数、配置、DataEngine 接口；daemon 和以后的 app 共用
+  core/          houseviewd
+    daemon/      进程入口、socket 服务、启动自检
+    store/       JSONL 只追加、SQLite（better-sqlite3）、原子写
+    connectors/  base · mock-snaptrade · market · macro · news · altdata（沙箱）
+    ledger/      同步 · 对账 · 持仓
+    vault/ config/ provenance/ spend/ scheduler/ runner/ orchestrator/ push/
+    dataengine/  启动和看护 DataEngine 子进程、JSON-RPC 客户端
+    web/         本机页面：密钥输入、Vault 查看
+  shim/          stdio MCP 薄壳（官方 TypeScript MCP SDK）；工具列表从 daemon 取
+  cli/           houseview daemon|unlock|install|eval|...
+dataengine/      Python（uv）：backtest · signals · events · stats；包名 houseview_dataengine
+  sql/as_of.sql        "当时能看到什么"的唯一定义，TS 和 Python 共用
+  tests/conformance/   两边都要通过的输入和期望输出
 plugin/
   claude/        .claude-plugin/plugin.json · .mcp.json · skills/
   codex/         skills/ + config.toml 片段（由 houseview install codex 写入）
@@ -122,6 +128,12 @@ evals/           scenarios/ · cases/ · graders/ · results/
 tests/
 ```
 
+- **DataEngine**：所有用 pandas 的数值分析都在这里，常驻进程第一次用到时启动它并复用，走 stdio JSON-RPC。
+  - 接口：`backtest_run`、`backtest_sweep`、`signals_eval`、`event_study`、`portfolio_stats`，入参带 `as_of`，结果里的数字带 `ref`。
+  - 只读打开 `series.sqlite`，不联网、不碰 Vault、不写数据；常驻进程仍是唯一写入方。账本对账只是十进制加减，留在 TS（decimal.js）。
+  - "当时能看到什么"只在 `sql/as_of.sql` 定义一次，两边共用，加一组两边都要通过的一致性用例。
+  - 分发：安装包带 `uv`，首次启动用 `uv sync --frozen` 把 Python 和依赖装进 `$HOUSEVIEW_HOME/runtime/`，不依赖系统 Python；首次启动要联网。
+  - 挂了：同步、对账、推送照常；回测类工具返回明确错误；规则提醒停了就推送告警，常驻进程自动重启它。
 - **装成服务**：`houseview daemon install` 生成 systemd user unit 或 launchd plist。
 - **daemon 没起时**：薄壳的每个工具都返回"Houseview 没在运行，执行 `houseview daemon start`"。
 - **身份**：薄壳读环境变量 `HOUSEVIEW_TOKEN` 转给 daemon。没有 token 就是"交互主 agent"；无人值守运行和子 agent 一律由 daemon 发 token。同一系统用户内的进程互相信任，这是边界。
@@ -156,7 +168,7 @@ $HOUSEVIEW_HOME/
 适用于所有配置：数据源、定时任务、事件和提醒规则、推送渠道、花费上限、IPS。
 
 1. **配置是数据目录里的普通 YAML 文件**。用户不用手改，但能直接看；手改了也会被检测到，照样记进改动记录。
-2. **提议**：主 agent 调 `config_propose(change)`，daemon 用 pydantic 校验，返回 `proposal_id` 和预览：
+2. **提议**：主 agent 调 `config_propose(change)`，daemon 用 zod 校验，返回 `proposal_id` 和预览：
    - 改了什么（前后对比）、下次运行时间；
    - 预计每月 token 和金额（有历史按历史，没有按默认值，标"估算"）；
    - 新数据源或推送先试连一次；
@@ -175,9 +187,9 @@ $HOUSEVIEW_HOME/
 
 通用密码本：Houseview 连接外部服务用的密码、API key、OAuth token，以及你自己的网站账号密码和备注。
 
-1. **本地加密文件**：PyNaCl（libsodium）XChaCha20-Poly1305 加密整个文件〔我定〕，放在数据目录里，可以随数据目录备份。
+1. **本地加密文件**：libsodium（sodium-native）XChaCha20-Poly1305 加密整个文件〔我定〕，放在数据目录里，可以随数据目录备份。
    - 设置时定一个 Vault 口令，用 Argon2id 派生主密钥。
-   - 有系统钥匙串的机器（macOS Keychain、Windows 凭据管理器、Linux Secret Service，用 `keyring` 库）缓存派生后的密钥，开机自动解锁。
+   - 有系统钥匙串的机器（macOS Keychain、Windows 凭据管理器、Linux Secret Service，用 `@napi-rs/keyring`）缓存派生后的密钥，开机自动解锁。
    - 没有钥匙串的 Linux（你的 EC2）：daemon 启动后是锁定状态，在终端执行 `houseview unlock` 输入口令。锁定时用不到密钥的任务照常跑，要用的排队等解锁，对话里任何工具都提示"Vault 锁着"。
 2. **agent 永远拿不到明文**。
    - MCP 里没有读取明文的工具。agent 只看得到名称、网址、类型、添加时间、上次使用时间、过期时间。
@@ -226,7 +238,7 @@ $HOUSEVIEW_HOME/
   - `GET /accounts/{id}/positions/all` → `AllAccountPositionsResponse`（`results[]` 是 `AccountPosition`，按 `instrument.kind` 区分股票和加密货币；数值是十进制字符串；带 `data_freshness.as_of`）
   - `GET /accounts/{id}/balances` → `Balance[]`
   - `GET /accounts/{id}/transactions` → `AccountTransactionsResponse`（`data[]` 是 `Activity`：`transaction_id`、`type`、`date`、`units`、`price`、`amount`、`fee`…）
-- **实现**：`MockSnapTradeClient` 和以后的真客户端实现同一个 Python 接口；下游只认标准化后的内部模型，切换只改 `sources.yaml`。
+- **实现**：`MockSnapTradeClient` 和以后的真客户端实现同一个 TS 接口；下游只认标准化后的内部模型，切换只改 `sources.yaml`。
 - **场景由脚本生成**，固定随机种子：
   - 三个账户："Mock IBKR"（美股、ETF）、"Mock Robinhood"（含碎股）、"Mock Coinbase"（BTC、ETH）。
   - 一份成交剧本：起始持仓加约一年的买卖、分红、入金。持仓由剧本推出，价格用真实行情，所以市值每天变。
@@ -261,9 +273,10 @@ $HOUSEVIEW_HOME/
 为什么这样分：公共领域数据加自写方法，版权干净；第三方观点带买卖倾向，正好落在"不给建议"的边界上；带发布延迟和修订的宏观数据直接支撑"只用当时能看到的数据"，别人少有、难自建；每页上线前用评测比较有它和没它的得分，提不了分就不收。
 
 **交付**
-- 所有人下载同一个签名包，之后只拉增量；查询全在本机（SQLite 全文检索，以后加本地向量）。服务器不知道用户问了什么、持有什么；也因此不按持仓下载子集。默认覆盖美股主要指数成分股（约 1500 家）和主流加密资产。
+- 所有人下载同一个签名包，之后只拉增量；查询全在本机。服务器不知道用户问了什么、持有什么；也因此不按持仓下载子集。默认覆盖美股主要指数成分股（约 1500 家）和主流加密资产。
 - 方法是 Markdown，事实是 SQLite 或 Parquet；每条事实带来源、`as_of` 和版本号，可直接当出处核对的 `ref`。
 - `kb/official/` 只读，`kb/user/` 放用户的笔记和标注；两边冲突时并列展示，各注来源。
+- **检索**：结构化事实用 SQL 和专门的工具查，不走向量。方法页和文字内容做混合检索：FTS5 关键词（中文用 trigram 或 jieba 分词）加 sqlite-vec 语义，用 RRF 合并。向量由我们用固定的小型多语种 embedding 模型算好，随包下发；提问的向量和用户层笔记在本机用同一个模型算，查询不出本机。换模型要重发全部向量。规模大到暴力扫描不够时，先量化（int8、二值加重排），再换 SQLite 的近似索引扩展，都在检索接口后面换。
 
 **生产流程（在我们这边）**：抓公开来源 → 计算事实和事件研究 → 模型起草方法页 → 人工审核 → 评测把关 → 签名发布。事实每天更新，方法按版本发布。
 
@@ -307,7 +320,7 @@ $HOUSEVIEW_HOME/
    ```
 
    - `signal` 是一个小表达式语言，自己写解析器，只允许比较、逻辑运算和白名单函数（`close`、`open`、`series`、`sma`、`ema`、`pct_change`、`rank_pct`、`lag`），不用 `eval`。
-   - 计算用 pandas 自己写，固定依赖版本〔我定：单标的买卖用现成回测库太重，结果也不好对账〕。
+   - 在 DataEngine 里用 pandas 自己写，固定依赖版本〔我定：单标的买卖用现成回测库太重，结果也不好对账〕。
 4. **默认假设**：按收盘价算信号，第二天开盘成交；行情按拆股复权；计入手续费和滑点。agent 先给默认值，用户只改不满意的。
 5. **只用当时能看到的数据**：每次取数都按 `as_of = 信号当天收盘` 查询，发布延迟和修订自动生效。每条序列都记下来源、抓取时间、处理代码和发布延迟，能追溯、能复现。
 6. **输出**：资金曲线和每笔交易；年化、最大回撤、夏普、胜率、交易次数、持仓时间占比；和一直持有比较；数据说明（历史长度、每条序列的发布延迟、有没有修订）。
