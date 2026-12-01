@@ -33,12 +33,15 @@ export interface DataEngineOptions {
 	timeouts?: Partial<Record<string, number>>;
 	/** Delay before the next start is allowed after the n-th (0-based) consecutive failure. */
 	restartBackoffMs?: (n: number) => number;
+	/** Test seam: how to find the dataengine directory for the default command. */
+	locateDir?: () => string;
 }
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
 export const DEFAULT_METHOD_TIMEOUTS: Record<string, number> = {
 	backtest_sweep: 300_000,
 };
+const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_LINE_BYTES = 64 * 1024 * 1024;
 const STDERR_LINES = 200;
 const CLOSE_GRACE_MS = 2000;
@@ -64,19 +67,26 @@ export function sanitizedEnv(
 ): NodeJS.ProcessEnv {
 	const out: NodeJS.ProcessEnv = {};
 	for (const [k, v] of Object.entries(env)) {
-		if (/^(ANTHROPIC|OPENAI)_API_KEY$/.test(k)) continue;
-		if (/(_TOKEN|_KEY|SECRET)/i.test(k)) continue;
+		if (/^(ANTHROPIC|OPENAI)_API_KEY$/i.test(k)) continue;
+		// UV_* settings are kept (uv needs them) unless they carry a credential.
+		const re = /^UV_/i.test(k)
+			? /(_TOKEN|_PASSWORD)$/i
+			: /(_KEY|_TOKEN|_SECRET|_PASSWORD)$/i;
+		if (re.test(k)) continue;
 		out[k] = v;
 	}
 	return out;
 }
 
-export function defaultCommand(dbPath: string): string[] {
+export function defaultCommand(
+	dbPath: string,
+	locate: () => string = findDataEngineDir,
+): string[] {
 	return [
 		"uv",
 		"run",
 		"--project",
-		findDataEngineDir(),
+		locate(),
 		"--frozen",
 		"--quiet",
 		"python",
@@ -90,7 +100,8 @@ export function defaultCommand(dbPath: string): string[] {
 interface Pending {
 	resolve: (v: unknown) => void;
 	reject: (e: Error) => void;
-	timer: NodeJS.Timeout;
+	timeout: number;
+	timer?: NodeJS.Timeout;
 }
 
 interface Running {
@@ -103,7 +114,9 @@ interface Running {
 }
 
 export class DataEngine {
-	private readonly command: string[];
+	private command: string[] | undefined;
+	private readonly dbPath: string;
+	private readonly locateDir: () => string;
 	private readonly timeoutMs: number;
 	private readonly timeouts: Partial<Record<string, number>>;
 	private readonly backoff: (n: number) => number;
@@ -115,7 +128,9 @@ export class DataEngine {
 	private stderr: string[] = [];
 
 	constructor(opts: DataEngineOptions) {
-		this.command = opts.command ?? defaultCommand(opts.dbPath);
+		this.command = opts.command;
+		this.dbPath = opts.dbPath;
+		this.locateDir = opts.locateDir ?? findDataEngineDir;
 		this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		this.timeouts = { ...DEFAULT_METHOD_TIMEOUTS, ...opts.timeouts };
 		this.backoff = opts.restartBackoffMs ?? defaultBackoff;
@@ -131,24 +146,43 @@ export class DataEngine {
 		return this.run?.child.pid;
 	}
 
+	/** The timeout that applies to a method. */
+	timeoutFor(method: string): number {
+		return this.timeouts[method] ?? this.timeoutMs;
+	}
+
 	call(method: string, params: unknown): Promise<unknown> {
 		if (this.closed) return Promise.reject(new DataEngineUnavailable("已关闭"));
+		const id = this.nextId++;
+		const line = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
+		if (Buffer.byteLength(line) > MAX_REQUEST_BYTES) {
+			return Promise.reject(new DataEngineError(-32602, "请求太大"));
+		}
 		let run: Running;
 		try {
 			run = this.ensureStarted();
 		} catch (e) {
 			return Promise.reject(e);
 		}
-		const id = this.nextId++;
-		const timeout = this.timeouts[method] ?? this.timeoutMs;
+		const timeout = this.timeoutFor(method);
 		return new Promise<unknown>((resolve, reject) => {
-			const timer = setTimeout(() => this.fail(run, "超时"), timeout);
-			run.pending.set(id, { resolve, reject, timer });
-			const line = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
+			run.pending.set(id, { resolve, reject, timeout });
+			this.armHead(run);
 			run.child.stdin?.write(line, (err) => {
 				if (err) this.fail(run, "进程退出");
 			});
 		});
+	}
+
+	/**
+	 * The engine handles requests one at a time, so a request's clock starts when it reaches
+	 * the head of the line, not when it is queued behind a long-running one.
+	 */
+	private armHead(run: Running): void {
+		const head = run.pending.values().next().value as Pending | undefined;
+		if (head && !head.timer) {
+			head.timer = setTimeout(() => this.fail(run, "超时"), head.timeout);
+		}
 	}
 
 	async close(): Promise<void> {
@@ -168,7 +202,14 @@ export class DataEngine {
 		if (Date.now() < this.notBefore) {
 			throw new DataEngineUnavailable("正在重启，请稍后再试");
 		}
-		const [cmd, ...args] = this.command;
+		let command: string[];
+		try {
+			this.command ??= defaultCommand(this.dbPath, this.locateDir);
+			command = this.command;
+		} catch {
+			throw new DataEngineUnavailable("无法启动");
+		}
+		const [cmd, ...args] = command;
 		if (!cmd) throw new DataEngineUnavailable("无法启动");
 		const child = spawn(cmd, args, {
 			stdio: ["pipe", "pipe", "pipe"],
@@ -243,6 +284,7 @@ export class DataEngine {
 			m && typeof m === "object" && typeof m.id === "number"
 				? run.pending.get(m.id)
 				: undefined;
+		if ((!p || typeof m.id !== "number") && this.closed) return true;
 		if (!p || typeof m.id !== "number") {
 			this.fail(run, "协议错误");
 			return false;
@@ -250,6 +292,7 @@ export class DataEngine {
 		run.pending.delete(m.id);
 		clearTimeout(p.timer);
 		this.failures = 0;
+		this.armHead(run);
 		if (m.error) {
 			const code = typeof m.error.code === "number" ? m.error.code : -32603;
 			const text =

@@ -165,13 +165,94 @@ describe("DataEngine supervisor", () => {
 			PATH: "/bin",
 			HOME: "/h",
 			UV_CACHE_DIR: "/c",
+			UV_KEYRING_PROVIDER: "subprocess",
+			UV_PUBLISH_TOKEN: "t",
+			UV_INDEX_X_PASSWORD: "p",
 			ANTHROPIC_API_KEY: "a",
 			OPENAI_API_KEY: "b",
 			GITHUB_TOKEN: "c",
-			MY_SECRET_THING: "d",
+			FOO_SECRET: "d",
+			FOO_PASSWORD: "d",
 			FRED_API_KEY: "e",
 		});
-		expect(Object.keys(env).sort()).toEqual(["HOME", "PATH", "UV_CACHE_DIR"]);
+		expect(Object.keys(env).sort()).toEqual([
+			"HOME",
+			"PATH",
+			"UV_CACHE_DIR",
+			"UV_KEYRING_PROVIDER",
+		]);
+	});
+
+	it("does not charge queue wait to a request's timeout", async () => {
+		const e = mk({
+			timeouts: { slowseq: 2000, quick: 300 },
+			command: [process.execPath, fake, "sequential"],
+		});
+		const [a, b] = await Promise.all([
+			e.call("slowseq", { ms: 600 }),
+			e.call("quick", { ms: 0 }),
+		]);
+		expect(a).toEqual({ ms: 600 });
+		expect(b).toEqual({ ms: 0 });
+	});
+
+	it("still times out a head request that is itself too slow", async () => {
+		const e = mk({
+			timeouts: { slowseq: 200 },
+			command: [process.execPath, fake, "sequential"],
+		});
+		await expect(e.call("slowseq", { ms: 3000 })).rejects.toMatchObject({
+			reason: "超时",
+		});
+	});
+
+	it("does not throw from the constructor when dataengine/ cannot be found", async () => {
+		const e = new DataEngine({
+			dbPath: "x",
+			locateDir: () => {
+				throw new Error("cannot locate dataengine/");
+			},
+		});
+		engines.push(e);
+		await expect(e.call("ping", {})).rejects.toMatchObject({
+			name: "DataEngineUnavailable",
+			reason: "无法启动",
+		});
+	});
+
+	it("rejects an oversized request locally without starting the process", async () => {
+		const e = mk();
+		const err = await e
+			.call("echo", { s: "x".repeat(1024 * 1024) })
+			.catch((x) => x);
+		expect(err).toBeInstanceOf(DataEngineError);
+		expect(err).toMatchObject({ code: -32602, message: "请求太大" });
+		expect(e.pid).toBeUndefined();
+	});
+
+	it("ignores unknown ids after close() starts and still exits cleanly", async () => {
+		const e = mk({
+			command: [
+				process.execPath,
+				"-e",
+				"process.stdin.on('end',()=>{console.log(JSON.stringify({jsonrpc:'2.0',id:999,result:1}));setTimeout(()=>process.exit(0),300)});process.stdin.resume()",
+			],
+		});
+		void e.call("x", {}).catch(() => {});
+		await sleep(200);
+		const pid = e.pid as number;
+		const t0 = Date.now();
+		await e.close();
+		expect(Date.now() - t0).toBeGreaterThanOrEqual(250); // not killed early by the stray id
+		expect(alive(pid)).toBe(false);
+	});
+
+	it("uses 300 s for backtest_sweep and 120 s for everything else by default", () => {
+		const e = mk();
+		expect(e.timeoutFor("backtest_sweep")).toBe(300_000);
+		expect(e.timeoutFor("backtest_run")).toBe(120_000);
+		expect(e.timeoutFor("signals_eval")).toBe(120_000);
+		expect(e.timeoutFor("ping")).toBe(120_000);
 	});
 });
 

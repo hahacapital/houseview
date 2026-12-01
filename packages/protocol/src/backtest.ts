@@ -69,7 +69,7 @@ const zCurve = z.array(z.object({ date: zIsoDate, value: zNum }));
 
 export const zBacktestData = z.object({
 	id: z.string(),
-	source: z.string(),
+	source: z.string().nullable(),
 	first_obs: zIsoDate.nullable(),
 	last_obs: zIsoDate.nullable(),
 	release_lag: z.string().nullable(),
