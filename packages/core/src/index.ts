@@ -20,5 +20,6 @@ export * from "./state/store.js";
 export * from "./store/events.js";
 export * from "./store/files.js";
 export * from "./store/ledger.js";
-export * from "./store/series.js";
+export type { SeriesStore } from "./store/series.js";
+export { SqliteSeriesStore } from "./store/series.js";
 export * from "./time.js";

@@ -87,6 +87,14 @@ export class EventStore {
 
 	addNews(input: NewsItem[]): number {
 		const items = input.map((n) => zNewsItem.parse(n));
+		for (const n of items) {
+			const want = n.publishedAt < n.fetchedAt ? n.publishedAt : n.fetchedAt;
+			if (n.availableAt !== want) {
+				throw new Error(
+					`news ${n.id}: availableAt must equal min(publishedAt, fetchedAt)`,
+				);
+			}
+		}
 		const ins = this.db.prepare(
 			`INSERT OR IGNORE INTO news
 			   (id, source, title, summary, url, published_at, available_at, fetched_at)
@@ -138,6 +146,9 @@ export class EventStore {
 		asOf: UtcString;
 		limit: number;
 	}): NewsItem[] {
+		if (!Number.isInteger(q.limit) || q.limit < 1) {
+			throw new Error("limit must be a positive integer");
+		}
 		zUtc.parse(q.since);
 		zUtc.parse(q.asOf);
 		if (q.until !== undefined) zUtc.parse(q.until);

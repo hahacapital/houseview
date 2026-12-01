@@ -138,6 +138,30 @@ describe("EventStore", () => {
 		a.close();
 		b.close();
 	});
+	test("addNews rejects availableAt != min(publishedAt, fetchedAt)", () => {
+		const s = new EventStore(":memory:");
+		expect(() =>
+			s.addNews([
+				news({
+					fetchedAt: "2024-03-02T00:00:00Z",
+					availableAt: "2024-03-02T00:00:00Z",
+				}),
+			]),
+		).toThrow(/availableAt/);
+		expect(s.addNews([news({ fetchedAt: "2024-03-02T00:00:00Z" })])).toBe(1);
+	});
+	test("queryNews validates limit", () => {
+		const s = new EventStore(":memory:");
+		for (const limit of [0, -1, 1.5, Number.NaN]) {
+			expect(() =>
+				s.queryNews({
+					since: "2024-01-01T00:00:00Z",
+					asOf: "2024-12-01T00:00:00Z",
+					limit,
+				}),
+			).toThrow(/limit/);
+		}
+	});
 	test("rejects non-canonical timestamps", () => {
 		const s = new EventStore(":memory:");
 		expect(() => s.addNews([news({ availableAt: "2024-03-01" })])).toThrow();

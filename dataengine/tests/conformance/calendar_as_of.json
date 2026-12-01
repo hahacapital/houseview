@@ -214,5 +214,29 @@
 			"asOf": "2024-04-30T00:00:00Z"
 		},
 		"expect": ["e2", "e1"]
+	},
+	{
+		"name": "start and end equal to event date are inclusive",
+		"rows": [
+			{
+				"id": "e1",
+				"source": "t",
+				"symbol": "AAPL",
+				"kind": "earnings",
+				"eventDate": "2024-05-02",
+				"timeOfDay": "pre",
+				"fiscalPeriod": "2024Q1",
+				"epsForecast": null,
+				"availableAt": "2024-04-01T00:00:00Z",
+				"fetchedAt": "2024-04-01T00:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": ["AAPL"],
+			"start": "2024-05-02",
+			"end": "2024-05-02",
+			"asOf": "2024-04-30T00:00:00Z"
+		},
+		"expect": ["e1"]
 	}
 ]
