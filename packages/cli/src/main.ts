@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+	addDays,
 	defaultConnectors,
 	EnvSecretProvider,
 	ensureLayout,
@@ -13,13 +14,16 @@ import {
 	loadScript,
 	MockSnapTradeClient,
 	PartialFetchError,
+	type PriceSource,
 	parseUtc,
 	runConnector,
 	runDailyReconcile,
 	type ScenarioName,
+	type ScenarioScript,
 	SeriesPriceSource,
 	SqliteSeriesStore,
 	scenarioPath,
+	scriptSymbols,
 	stateDate,
 	syncBrokerage,
 } from "@houseview/core";
@@ -45,6 +49,39 @@ function isoDate(s: string): string {
 
 function utc(s: string): ReturnType<typeof parseUtc> {
 	return parseUtc(s);
+}
+
+/**
+ * The generator decides each day from the prices visible now, so running it
+ * before that day's closes are stored would write a history that changes
+ * once they arrive. Refuses unless a close is stored for the latest weekday
+ * <= stateDate(now) (some equity) and for the previous UTC day (some crypto).
+ */
+function requireLatestCloses(
+	script: ScenarioScript,
+	prices: PriceSource,
+	now: DateTime,
+): void {
+	const { equities, crypto } = scriptSymbols(script);
+	const missing: string[] = [];
+	if (equities.length > 0) {
+		let d = stateDate(now);
+		while (DateTime.fromISO(d, { zone: "utc" }).weekday > 5) d = addDays(d, -1);
+		if (!equities.some((s) => prices.rawClose(s, d) !== null)) {
+			missing.push(`an equity close for ${d}`);
+		}
+	}
+	if (crypto.length > 0) {
+		const d = addDays(now.toUTC().toFormat("yyyy-MM-dd"), -1);
+		if (!crypto.some((s) => prices.rawClose(s, d) !== null)) {
+			missing.push(`a crypto close for ${d} (UTC)`);
+		}
+	}
+	if (missing.length > 0) {
+		throw new Error(
+			`the series store has no ${missing.join(" and no ")} yet; run \`houseview series fetch --since <date>\` first, then mock sync`,
+		);
+	}
 }
 
 /** Builds and runs the CLI. Output goes through `out`; failures throw. */
@@ -177,6 +214,7 @@ export async function run(
 			const store = new SqliteSeriesStore(seriesDb(home));
 			try {
 				const prices = new SeriesPriceSource(store, isoUtc(now), script);
+				requireLatestCloses(script, prices, now);
 				const state = generate(script, prices, stateDate(now));
 				const ledger = new Ledger(home);
 				const sync = await syncBrokerage(

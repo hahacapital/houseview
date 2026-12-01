@@ -49,8 +49,13 @@ test("mock sync before mock init explains what to do", async () => {
 });
 
 const EQ = ["VTI", "VXUS", "BND", "JNJ", "PG", "KO", "XOM", "JPM", "HD"];
+const CR = ["BTC", "ETH"];
 
-/** Synthetic closes for weekdays 2025-12-01..05, every equity in the baseline. */
+/**
+ * Synthetic closes for every baseline symbol: equities on weekdays
+ * 2025-12-01..05, crypto on every day 2025-12-01..06 (visible at the next
+ * UTC midnight, like Coinbase).
+ */
 function seedCloses(): void {
 	const store = new SqliteSeriesStore(join(home, "series", "series.sqlite"));
 	const days = [
@@ -60,21 +65,23 @@ function seedCloses(): void {
 		"2025-12-04",
 		"2025-12-05",
 	];
-	for (const s of EQ) {
+	const idOf = (s: string) =>
+		CR.includes(s) ? `coinbase:${s}-USD:close` : `yahoo:${s}:close_raw`;
+	for (const s of [...EQ, ...CR]) {
 		store.upsertSeries({
-			id: `yahoo:${s}:close_raw`,
+			id: idOf(s),
 			name: s,
-			source: "yahoo",
+			source: CR.includes(s) ? "coinbase" : "yahoo",
 			unit: "USD",
 			freq: "D",
 			connectorHash: "",
 			license: "",
 		});
 	}
-	store.addObservations(
-		days.flatMap((d, i) =>
+	store.addObservations([
+		...days.flatMap((d, i) =>
 			EQ.map((s) => ({
-				seriesId: `yahoo:${s}:close_raw`,
+				seriesId: idOf(s),
 				obsDate: d,
 				availableAt: `${d}T21:00:00Z`,
 				value: 100 + i,
@@ -82,7 +89,17 @@ function seedCloses(): void {
 				fetchedAt: "2025-12-07T00:00:00Z",
 			})),
 		),
-	);
+		...[...days, "2025-12-06"].flatMap((d, i) =>
+			CR.map((s) => ({
+				seriesId: idOf(s),
+				obsDate: d,
+				availableAt: `${d.slice(0, 8)}${String(Number(d.slice(8)) + 1).padStart(2, "0")}T00:00:00Z`,
+				value: (s === "BTC" ? 90000 : 3000) + i,
+				vintage: "",
+				fetchedAt: "2025-12-08T00:00:00Z",
+			})),
+		),
+	]);
 	store.close();
 }
 
@@ -120,6 +137,26 @@ test("mock sync reports sync and reconcile", async () => {
 	).toHaveLength(2);
 });
 
+test("mock sync refuses until the latest closes are in the series store", async () => {
+	await cli("init");
+	await cli("mock", "init", "--scenario", "baseline");
+	seedCloses();
+	// Tue 07:00 ET: stateDate is Mon 2025-12-08, which has no equity close
+	await expect(
+		cli("mock", "sync", "--at", "2025-12-09T12:00:00Z"),
+	).rejects.toThrow(/2025-12-08.*houseview series fetch/s);
+	// Mon 07:00 ET: equities fall back to Fri 12-05 (present), but the
+	// 2025-12-07 crypto close (previous UTC day) is missing
+	await expect(
+		cli("mock", "sync", "--at", "2025-12-08T12:00:00Z"),
+	).rejects.toThrow(/crypto.*2025-12-07/s);
+	expect(existsSync(join(home, "ledger", "accounts.json"))).toBe(false);
+	// Sun: equities use Fri 12-05, crypto uses Sat 12-06; both present
+	lines = [];
+	await cli("mock", "sync", "--at", "2025-12-07T12:00:00Z");
+	expect(JSON.parse(lines.join("\n")).sync.stateDate).toBe("2025-12-06");
+});
+
 test("snapshot export writes a manifest and refuses a second run", async () => {
 	await cli("init");
 	seedCloses();
@@ -136,7 +173,7 @@ test("snapshot export writes a manifest and refuses a second run", async () => {
 	const m = JSON.parse(lines.join("\n"));
 	expect(m.scenario).toBe("baseline");
 	expect(m.asOf).toBe("2025-12-06T12:00:00Z");
-	expect(m.seriesCount).toBe(EQ.length);
+	expect(m.seriesCount).toBe(EQ.length + CR.length);
 	expect(JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"))).toEqual(
 		m,
 	);
