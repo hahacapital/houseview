@@ -1,7 +1,16 @@
 """Point-in-time views over all vintages of a series."""
 
+import sqlite3
 from collections.abc import Iterable, Sequence
+from datetime import date, datetime, timedelta
+from datetime import time as dtime
 from typing import Any
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+
+from .expr import Source
 
 Row = Sequence[Any]  # series_id, obs_date, value, available_at, vintage, fetched_at
 
@@ -23,3 +32,116 @@ def view_at(rows: Iterable[Row], instant: str) -> dict[str, list[tuple[str, floa
     for (series_id, obs_date), (_a, _f, _v, value) in sorted(best.items()):
         out.setdefault(series_id, []).append((obs_date, value))
     return out
+
+
+_NY = ZoneInfo("America/New_York")
+_UTC = ZoneInfo("UTC")
+_FMT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+class UnknownSource(Exception):
+    def __init__(self, id: str):
+        super().__init__(f"unknown source: {id}")
+        self.id = id
+
+
+def _exists(con: sqlite3.Connection, series_id: str) -> bool:
+    return (
+        con.execute(
+            "SELECT 1 FROM series WHERE id = ? UNION ALL "
+            "SELECT 1 FROM observations WHERE series_id = ? LIMIT 1",
+            (series_id, series_id),
+        ).fetchone()
+        is not None
+    )
+
+
+def asset_kind(sym: str, con: sqlite3.Connection) -> str:
+    """'crypto' when coinbase:<SYM>-USD:close exists, 'equity' for yahoo:<SYM>:close_raw."""
+    if _exists(con, f"coinbase:{sym}-USD:close"):
+        return "crypto"
+    if _exists(con, f"yahoo:{sym}:close_raw"):
+        return "equity"
+    raise UnknownSource(sym)
+
+
+def source_ids(fn: str, arg: str, kind: str) -> list[str]:
+    """Series ids feeding a source function; equity prices also need the split series."""
+    if fn == "series":
+        return [arg]
+    if fn not in ("close", "open"):
+        raise ValueError(f"unknown source function: {fn}")
+    if kind == "crypto":
+        return [f"coinbase:{arg}-USD:{fn}"]
+    if kind == "equity":
+        return [f"yahoo:{arg}:{fn}_raw", f"yahoo:{arg}:split"]
+    raise ValueError(f"unknown asset kind: {kind}")
+
+
+def _as_date(d: str | date) -> date:
+    return d if isinstance(d, date) else date.fromisoformat(d)
+
+
+def trading_days(kind: str, sym: str, start: str, end: str, rows: Iterable[Row]) -> list[date]:
+    """Dates in [start, end] on which the asset has a close observation (any vintage)."""
+    close_id = source_ids("close", sym, kind)[0]
+    out = {r[1] for r in rows if r[0] == close_id and start <= r[1] <= end}
+    return [date.fromisoformat(d) for d in sorted(out)]
+
+
+def asof(d: str | date, kind: str) -> str:
+    """Instant at which signal day d is evaluated: 16:00 New York (equity) or d+1 00:00Z (crypto)."""
+    day = _as_date(d)
+    if kind == "crypto":
+        return (datetime.combine(day + timedelta(days=1), dtime(0, 0), tzinfo=_UTC)).strftime(_FMT)
+    if kind == "equity":
+        return datetime.combine(day, dtime(16, 0), tzinfo=_NY).astimezone(_UTC).strftime(_FMT)
+    raise ValueError(f"unknown asset kind: {kind}")
+
+
+def split_factor_between(splits: Iterable[tuple[str, float]], t: str, d: str) -> float:
+    """Product of ratios of splits with t < ex_date <= d. Holdings shares multiply by this."""
+    f = 1.0
+    for ex, ratio in splits:
+        if t < ex <= d:
+            f *= ratio
+    return f
+
+
+class PitSource:
+    """All vintages of one source function's rows, viewable as of any instant."""
+
+    def __init__(self, source: Source, rows: Iterable[Row]):
+        self.source = source
+        rows = list(rows)
+        is_price = source.fn in ("close", "open")
+        self._split_rows = [r for r in rows if is_price and str(r[0]).endswith(":split")]
+        self._rows = [r for r in rows if not (is_price and str(r[0]).endswith(":split"))]
+        self.change_points: list[str] = sorted({r[3] for r in rows})
+        seen: set[tuple[str, str]] = set()
+        revised = False
+        for r in self._rows:
+            key = (r[0], r[1])
+            if key in seen:
+                revised = True
+                break
+            seen.add(key)
+        self.revised: bool = revised
+
+    def _splits_at(self, instant: str) -> list[tuple[str, float]]:
+        view = view_at(self._split_rows, instant)
+        return [(ex, float(v)) for pts in view.values() for ex, v in pts if v is not None]
+
+    def split_factor_between(self, t: str, d: str) -> float:
+        return split_factor_between(self._splits_at("9999-12-31T23:59:59Z"), t, d)
+
+    def observations_at(self, instant: str) -> pd.Series:
+        """Per obs_date value visible at instant, split-adjusted as known at instant."""
+        pts = [p for series in view_at(self._rows, instant).values() for p in series]
+        pts.sort(key=lambda p: p[0])
+        dates = np.array([p[0] for p in pts], dtype=object)
+        values = np.array([np.nan if p[1] is None else p[1] for p in pts], dtype="float64")
+        if self.source.fn in ("close", "open") and len(pts):
+            for ex, ratio in self._splits_at(instant):
+                values[dates < ex] /= ratio
+        return pd.Series(values, index=pd.Index(list(dates), dtype=object), dtype="float64")
