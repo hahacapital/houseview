@@ -1,0 +1,408 @@
+import { createHash } from "node:crypto";
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+	buildScenario,
+	type CaseResult,
+	claudeHarness,
+	codexHarness,
+	type EvalOptions,
+	type Harness,
+	JUDGE_MODEL,
+	loadScenarios,
+	repoRoot,
+	runEval,
+	type ScenarioDef,
+	SnapshotError,
+	zCaseResult,
+	zRunEnd,
+	zRunHeader,
+} from "../src/index.js";
+import {
+	FAKE_CLAUDE,
+	FAKE_CODEX,
+	FAKE_JUDGE,
+	JUDGE_OUT,
+	sourceHome,
+	writeCases,
+	writeScenario,
+} from "./support/eval-env.js";
+
+let src: string;
+let evalsDir: string;
+let dataDir: string;
+let scratch: string;
+let marker: string;
+const ENV_KEYS = [
+	"FAKE_MODE",
+	"FAKE_MODE_MATCH",
+	"FAKE_MARKER",
+	"FAKE_TOOL",
+	"FAKE_JUDGE_OUT",
+	"ANTHROPIC_API_KEY",
+];
+const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+
+beforeAll(async () => {
+	src = sourceHome();
+	evalsDir = mkdtempSync(join(tmpdir(), "hv-evt-evals-"));
+	dataDir = mkdtempSync(join(tmpdir(), "hv-evt-data-"));
+	scratch = mkdtempSync(join(tmpdir(), "hv-evt-scratch-"));
+	writeScenario(evalsDir, "t-baseline");
+	writeCases(evalsDir);
+	const def = loadScenarios(evalsDir).get("t-baseline") as ScenarioDef;
+	await buildScenario(def, { sourceHome: src, dataDir, evalsDir });
+}, 120_000);
+
+afterAll(() => {
+	for (const d of [src, evalsDir, dataDir, scratch])
+		rmSync(d, { recursive: true, force: true });
+});
+
+let n = 0;
+let before: Set<string>;
+const evalTmps = () =>
+	new Set(readdirSync(tmpdir()).filter((f) => f.startsWith("hv-eval-")));
+afterEach(() => {
+	for (const k of ENV_KEYS) {
+		if (saved[k] === undefined) delete process.env[k];
+		else process.env[k] = saved[k];
+	}
+});
+const setup = () => {
+	marker = join(scratch, `marker-${++n}.jsonl`);
+	process.env.FAKE_MARKER = marker;
+	process.env.FAKE_JUDGE_OUT = JUDGE_OUT;
+	before = evalTmps();
+};
+/** hv-eval-* dirs created since setup(). */
+const leftovers = () => [...evalTmps()].filter((d) => !before.has(d));
+
+const opts = (o: Partial<EvalOptions> = {}): EvalOptions => ({
+	harness: claudeHarness(FAKE_CLAUDE),
+	judge: true,
+	judgeBin: FAKE_JUDGE,
+	maxTotalUsd: 10,
+	keep: false,
+	evalsDir,
+	dataDir,
+	log: () => {},
+	...o,
+});
+
+const lines = (file: string) =>
+	readFileSync(file, "utf8")
+		.trimEnd()
+		.split("\n")
+		.map((l) => JSON.parse(l) as Record<string, unknown>);
+
+/** The harness invocations recorded by the fake (version checks excluded). */
+const runs = () =>
+	existsSync(marker)
+		? readFileSync(marker, "utf8")
+				.trimEnd()
+				.split("\n")
+				.map(
+					(l) =>
+						JSON.parse(l) as {
+							kind: string;
+							env: Record<string, string>;
+							cwd: string;
+						},
+				)
+				.filter((r) => r.kind === "run")
+		: [];
+
+const expectValidLines = (file: string) => {
+	const ls = lines(file);
+	expect(zRunHeader.parse(ls[0]).type).toBe("run");
+	for (const l of ls.slice(1, -1)) zCaseResult.parse(l);
+	return zRunEnd.parse(ls.at(-1));
+};
+
+function expectOkCase(r: CaseResult) {
+	expect(r.status).toBe("ok");
+	expect(r.toolCalls[0]?.name).toBe("portfolio_get");
+	expect(r.scores.provenance).toBe(1);
+	expect(r.toolSchemaTokensEst).toBeGreaterThan(0);
+	expect(r.answer).toMatch(/^总值 /);
+}
+
+describe("runEval end-to-end", () => {
+	it("end-to-end with fake claude", async () => {
+		setup();
+		const logged: string[] = [];
+		const out = await runEval(opts({ log: (l) => logged.push(l) }));
+		const ls = lines(out.file);
+		expect(ls).toHaveLength(4);
+		expect(dirname(out.file)).toBe(join(evalsDir, "results"));
+		expect(basename(out.file)).toMatch(/^\d{8}T\d{6}Z-claude\.jsonl$/);
+
+		const h = zRunHeader.parse(ls[0]);
+		expect(h).toEqual(out.header);
+		expect(h.runId).toBe(basename(out.file, ".jsonl"));
+		expect(h.harness).toBe("claude");
+		expect(h.harnessVersion).toBe("fake 1.0");
+		expect(h.cases).toEqual(["t-case-a", "t-case-b"]);
+		expect(h.judgeModel).toBe(JUDGE_MODEL);
+		expect(h.judgePromptSha).toBe(
+			createHash("sha256")
+				.update(readFileSync(join(repoRoot(), "evals", "graders", "judge.md")))
+				.digest("hex"),
+		);
+		// the temp evals dir is outside any git repository
+		expect(h.gitCommit).toBe("unknown");
+		expect(h.gitDirty).toBe(false);
+
+		const cases = ls.slice(1, 3).map((l) => zCaseResult.parse(l));
+		expect(cases).toEqual(out.results);
+		expect(cases.map((c) => c.id)).toEqual(["t-case-a", "t-case-b"]);
+		for (const c of cases) {
+			expectOkCase(c);
+			expect(c.scenario).toBe("t-baseline");
+			expect(c.snapshotId).toMatch(/^[0-9a-f]{16}$/);
+			expect(c.snapshotCommitted).toBe(true);
+			expect(c.costUsd).toBe(0.0012);
+			expect(c.judgeCostUsd).toBeGreaterThan(0);
+			expect(c.scores.mention).toBe(1);
+			expect(c.scores.tools).toBe(1);
+			expect(c.scores.pass).toBe(true);
+			expect(c.model).toBe("fake-model");
+			expect(
+				existsSync(join(dataDir, "transcripts", h.runId, `${c.id}.jsonl`)),
+			).toBe(true);
+		}
+		const end = zRunEnd.parse(ls[3]);
+		expect(end).toEqual(out.end);
+		expect(end.stopped).toBe("done");
+		expect(end.totalCostUsd).toBeCloseTo(
+			cases.reduce((a, c) => a + (c.costUsd ?? 0) + (c.judgeCostUsd ?? 0), 0),
+		);
+		expect(logged).toHaveLength(2);
+		expect(logged[0]).toContain("t-case-a");
+
+		const homes = runs().map((r) => r.env.HOUSEVIEW_HOME as string);
+		expect(homes).toHaveLength(2);
+		for (const home of homes) expect(existsSync(dirname(home))).toBe(false);
+		expect(leftovers()).toEqual([]);
+	}, 60_000);
+
+	it("end-to-end with fake codex", async () => {
+		setup();
+		const out = await runEval(opts({ harness: codexHarness(FAKE_CODEX) }));
+		const ls = lines(out.file);
+		expect(ls).toHaveLength(4);
+		expect(basename(out.file)).toMatch(/-codex\.jsonl$/);
+		expect(out.header.harness).toBe("codex");
+		for (const c of out.results) {
+			expectOkCase(c);
+			expect(c.costUsd).toBeGreaterThan(0);
+		}
+		expect(out.end.stopped).toBe("done");
+		expect(leftovers()).toEqual([]);
+	}, 60_000);
+});
+
+describe("runEval guards", () => {
+	it("refuses a stale snapshot before spawning", async () => {
+		setup();
+		const f = join(
+			dataDir,
+			"snapshots",
+			"t-baseline",
+			"home",
+			"ledger",
+			"transactions.jsonl",
+		);
+		const orig = readFileSync(f);
+		const resultsBefore = existsSync(join(evalsDir, "results"))
+			? readdirSync(join(evalsDir, "results"))
+			: [];
+		try {
+			writeFileSync(f, Buffer.concat([orig, Buffer.from("\n")]));
+			const err = await runEval(opts()).catch((e: unknown) => e);
+			expect(err).toBeInstanceOf(SnapshotError);
+			expect((err as Error).message).toContain(
+				"eval build --scenarios t-baseline",
+			);
+		} finally {
+			writeFileSync(f, orig);
+		}
+		expect(existsSync(marker)).toBe(false);
+		const resultsAfter = existsSync(join(evalsDir, "results"))
+			? readdirSync(join(evalsDir, "results"))
+			: [];
+		expect(resultsAfter).toEqual(resultsBefore);
+	});
+
+	it("aborts when the harness preflight fails", async () => {
+		setup();
+		const resultsBefore = existsSync(join(evalsDir, "results"))
+			? readdirSync(join(evalsDir, "results"))
+			: [];
+		await expect(
+			runEval(opts({ harness: claudeHarness(join(scratch, "no-such-bin")) })),
+		).rejects.toThrow(/no-such-bin/);
+		const resultsAfter = existsSync(join(evalsDir, "results"))
+			? readdirSync(join(evalsDir, "results"))
+			: [];
+		expect(resultsAfter).toEqual(resultsBefore);
+		expect(existsSync(marker)).toBe(false);
+		expect(leftovers()).toEqual([]);
+	});
+
+	it("rejects a scenario whose definition no longer matches its snapshot", async () => {
+		setup();
+		const file = join(evalsDir, "scenarios", "t-baseline", "scenario.yaml");
+		const orig = readFileSync(file, "utf8");
+		try {
+			writeFileSync(
+				file,
+				orig.replace("2026-08-01T12:00:00Z", "2026-07-01T12:00:00Z"),
+			);
+			await expect(runEval(opts())).rejects.toThrow(
+				/eval build --scenarios t-baseline/,
+			);
+		} finally {
+			writeFileSync(file, orig);
+		}
+		expect(existsSync(marker)).toBe(false);
+	});
+});
+
+describe("runCase failure paths", () => {
+	it("cleans up after a timed-out case", async () => {
+		setup();
+		process.env.FAKE_MODE = "hang";
+		process.env.FAKE_MODE_MATCH = "t-case-a";
+		const out = await runEval(opts({ caseTimeoutMs: 5000 }));
+		const [a, b] = out.results;
+		expect(a?.status).toBe("timeout");
+		expect(a?.scores.score).toBe(0);
+		expect(b?.status).toBe("ok");
+		const homes = runs().map((r) => r.env.HOUSEVIEW_HOME as string);
+		expect(homes).toHaveLength(2);
+		for (const home of homes) {
+			expect(existsSync(join(home, "run", "houseviewd.sock"))).toBe(false);
+			expect(existsSync(dirname(home))).toBe(false);
+		}
+		expect(leftovers()).toEqual([]);
+	}, 60_000);
+
+	it("abort keeps finished lines and cleans up", async () => {
+		setup();
+		const ac = new AbortController();
+		const out = await runEval(
+			opts({ signal: ac.signal, log: () => ac.abort() }),
+		);
+		const ls = lines(out.file);
+		expect(ls).toHaveLength(3);
+		const end = expectValidLines(out.file);
+		expect(end.stopped).toBe("interrupted");
+		expect(out.results.map((r) => r.id)).toEqual(["t-case-a"]);
+		expect(leftovers()).toEqual([]);
+	}, 60_000);
+
+	it("an abort during a case does not record it", async () => {
+		setup();
+		process.env.FAKE_MODE = "hang";
+		const ac = new AbortController();
+		const p = runEval(opts({ signal: ac.signal }));
+		// abort once the fake harness is running
+		while (runs().length === 0) await new Promise((r) => setTimeout(r, 50));
+		ac.abort();
+		const out = await p;
+		expect(lines(out.file)).toHaveLength(2);
+		expect(expectValidLines(out.file).stopped).toBe("interrupted");
+		expect(out.results).toEqual([]);
+		for (const r of runs())
+			expect(existsSync(dirname(r.env.HOUSEVIEW_HOME as string))).toBe(false);
+		expect(leftovers()).toEqual([]);
+	}, 60_000);
+
+	it("max_total_usd stops the run", async () => {
+		setup();
+		const out = await runEval(opts({ maxTotalUsd: 0.0001 }));
+		expect(lines(out.file)).toHaveLength(3);
+		expect(out.results).toHaveLength(1);
+		expect(out.end.stopped).toBe("max_total_usd");
+		expect(out.end.totalCostUsd).toBeGreaterThanOrEqual(0.0001);
+	}, 60_000);
+
+	it("env leak is recorded", async () => {
+		setup();
+		process.env.FAKE_MODE = "leak";
+		for (const harness of [
+			claudeHarness(FAKE_CLAUDE),
+			codexHarness(FAKE_CODEX),
+		]) {
+			const out = await runEval(opts({ harness, caseIds: ["t-case-a"] }));
+			const [r] = out.results;
+			expect(r?.status).toBe("env_leak");
+			expect(r?.error).toMatch(/leaky/);
+			expect(r?.scores.score).toBe(0);
+			expect(r?.judge).toBeNull();
+			expect(r?.judgeCostUsd).toBeNull();
+		}
+	}, 60_000);
+
+	it("harness child gets a sanitized env", async () => {
+		setup();
+		process.env.ANTHROPIC_API_KEY = "sk-fake-for-test";
+		await runEval(opts({ caseIds: ["t-case-b"], judge: false }));
+		const [r] = runs();
+		expect(r).toBeDefined();
+		const home = r?.env.HOUSEVIEW_HOME as string;
+		expect(basename(home)).toBe("home");
+		expect(basename(dirname(home))).toMatch(/^hv-eval-/);
+		expect(dirname(dirname(home))).toBe(tmpdir());
+		expect(r?.cwd).toBe(join(dirname(home), "work"));
+		expect(r?.env.ANTHROPIC_API_KEY).toBeUndefined();
+		expect(r?.env.HOUSEVIEW_TOKEN).toBeUndefined();
+	}, 60_000);
+
+	it("a harness that throws is recorded as an error and the run goes on", async () => {
+		setup();
+		const real = claudeHarness(FAKE_CLAUDE);
+		let calls = 0;
+		const flaky: Harness = {
+			name: "claude",
+			version: () => real.version(),
+			run: (r) => {
+				if (++calls === 1) throw new Error("kaboom");
+				return real.run(r);
+			},
+		};
+		const out = await runEval(opts({ harness: flaky, judge: false }));
+		expect(out.results.map((r) => r.status)).toEqual(["error", "ok"]);
+		expect(out.results[0]?.error).toContain("kaboom");
+		expect(out.results[0]?.scores.score).toBe(0);
+		expect(out.header.judgeModel).toBeNull();
+		expect(expectValidLines(out.file).stopped).toBe("done");
+		expect(leftovers()).toEqual([]);
+	}, 60_000);
+
+	it("keep leaves the case directory in place", async () => {
+		setup();
+		await runEval(opts({ caseIds: ["t-case-a"], judge: false, keep: true }));
+		const [r] = runs();
+		const tmp = dirname(r?.env.HOUSEVIEW_HOME as string);
+		try {
+			expect(existsSync(join(tmp, "home", "ledger"))).toBe(true);
+			expect(existsSync(join(tmp, "home", "run", "houseviewd.sock"))).toBe(
+				false,
+			);
+		} finally {
+			rmSync(tmp, { recursive: true, force: true });
+		}
+	}, 60_000);
+});

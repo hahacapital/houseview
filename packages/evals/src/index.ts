@@ -6,4 +6,7 @@ export * from "./harness/claude.js";
 export * from "./harness/codex.js";
 export * from "./harness/types.js";
 export * from "./paths.js";
+export * from "./results.js";
+export * from "./run.js";
+export * from "./snapshots.js";
 export * from "./spawn.js";
