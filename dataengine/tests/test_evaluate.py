@@ -186,7 +186,7 @@ def test_missing_price_carries_last_visible(force_slow):
 
 def test_no_rows_at_all_is_nan_not_crash():
     r = run_rows('close("Y") > 0 or 1 > 0', [], S5_DAYS)
-    assert r.signal == [True] * 5
+    assert r.signal == [False] * 5  # a NaN leaf masks the day, even through `or`
     assert r.values["0.lhs"] == [NAN] * 5
     assert r.warmup_end is None
 
@@ -194,12 +194,41 @@ def test_no_rows_at_all_is_nan_not_crash():
 # --- NaN / arithmetic / logic rules -------------------------------------------------------------
 
 
-def test_nan_comparisons_false_and_not_true():
+def test_nan_comparisons_false_and_not_masked():
     r = run_rows('lag(series("S"), 1) != 99 or not (lag(series("S"), 1) == 99)', S5, S5_DAYS[:2])
-    # day 0: lag is NaN -> != is False; == is False -> not(...) is True
-    assert r.signal == [True, True]
+    # day 0: lag is NaN -> != is False, not(==) would be True, but a NaN leaf masks the day
+    assert r.signal == [False, True]
     r = run_rows('lag(series("S"), 1) != 99', S5, S5_DAYS[:2])
     assert r.signal == [False, True]
+
+
+@pytest.mark.parametrize("force_slow", [False, True])
+def test_not_cannot_enter_before_warmup(con, force_slow):
+    r = run(con, 'not (close("ABC") < sma(close("ABC"), 3))', D, force_slow=force_slow)
+    assert r.warmup_end == D[2]
+    w = D.index(r.warmup_end)
+    assert r.signal[:w] == [False] * w  # unmasked logic would say True (not False)
+    lhs, rhs = r.values["0.lhs"], r.values["0.rhs"]
+    assert r.signal[w:] == [not (a < b) for a, b in zip(lhs[w:], rhs[w:], strict=True)]
+    assert r.signal == [False, False, True, True, True, True, True]
+
+
+@pytest.mark.parametrize("force_slow", [False, True])
+def test_late_starting_series_masks_days(force_slow):
+    # S is valued from day 0; T only from day 2: `or` would be True on days 0-1 without the mask
+    rows = S5 + daily_rows("T", [7.0, 8.0, 9.0], start=date(2026, 1, 7))
+    r = run_rows('series("S") > 0 or series("T") > 100', rows, S5_DAYS, force_slow=force_slow)
+    assert r.signal == [False, False, True, True, True]
+    assert r.values["1.lhs"] == [NAN, NAN, 7.0, 8.0, 9.0]
+
+
+@pytest.mark.parametrize("force_slow", [False, True])
+def test_mid_series_nan_leaf_masks_day(force_slow):
+    # pct_change: nan, 1, -1, 3/0 -> NaN (mid-series), 1/3
+    rows = daily_rows("S", [1.0, 2.0, 0.0, 3.0, 4.0])
+    r = run_rows('not (pct_change(series("S"), 1) > 5)', rows, S5_DAYS, force_slow=force_slow)
+    assert r.values["0.lhs"] == approx_list([NAN, 1.0, -1.0, NAN, 1 / 3])
+    assert r.signal == [False, True, True, False, True]
 
 
 def test_division_by_zero_is_nan_and_no_inf_leaks():

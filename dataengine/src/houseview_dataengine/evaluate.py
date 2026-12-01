@@ -19,7 +19,10 @@ carries its last visible value forward (a missing price on a trading day keeps t
 
 Arithmetic, comparisons and logic are vectorised over the day grid:
 - missing values are NaN; arithmetic propagates NaN; any non-finite result (x/0, overflow) is NaN;
-- a comparison with a NaN side is False; and/or/not work on the comparisons' booleans.
+- a comparison with a NaN side is False; and/or/not work on the comparisons' booleans;
+- on any day where some Source/Window chain is NaN the signal is False regardless of the logic, so
+  e.g. `not (close < sma(close, 120))` is False before warmup_end. Only chains mask: a NaN made by
+  arithmetic (x / 0) just makes its comparison False.
 
 EvalResult.values has, for each comparison of the top-level boolean tree (reached through and/or/not,
 numbered 0.. in left-to-right source order), keys "<i>.lhs" and "<i>.rhs" with the per-day operand
@@ -275,9 +278,9 @@ def _evaluate(
     hits = np.flatnonzero(ready_days)
     warmup_end = days[int(hits[0])] if len(hits) else None
 
-    return EvalResult(
-        signal=[bool(x) for x in memo[id(node)]], values=values, warmup_end=warmup_end
-    )
+    # A day on which any chain (source or window) is NaN never signals, whatever the logic (`not`).
+    signal = memo[id(node)] & ready_days
+    return EvalResult(signal=[bool(x) for x in signal], values=values, warmup_end=warmup_end)
 
 
 def _to_list(x: np.ndarray) -> list[float | None]:
