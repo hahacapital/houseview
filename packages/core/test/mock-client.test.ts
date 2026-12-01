@@ -2,6 +2,10 @@ import type { IsoDate } from "@houseview/protocol";
 import { Decimal } from "decimal.js";
 import type { DateTime } from "luxon";
 import { expect, test } from "vitest";
+import {
+	toTransaction,
+	unitEffect,
+} from "../src/connectors/brokerage/normalize.js";
 import { MockSnapTradeClient } from "../src/connectors/mock-snaptrade/client.js";
 import {
 	generate,
@@ -30,7 +34,12 @@ const SYMS = [
 	"ETH",
 ];
 
-function makePrices(start: IsoDate, end: IsoDate, skip: string[] = []) {
+function makePrices(
+	start: IsoDate,
+	end: IsoDate,
+	skip: string[] = [],
+	splits: Record<string, Record<string, string>> = {},
+) {
 	const closes: Record<string, Record<string, string>> = {};
 	let i = 0;
 	for (let d = start; d <= end; d = addDays(d, 1), i++) {
@@ -46,7 +55,7 @@ function makePrices(start: IsoDate, end: IsoDate, skip: string[] = []) {
 			);
 		}
 	}
-	return new DictPrices(closes);
+	return new DictPrices(closes, {}, splits);
 }
 
 const D = "2026-03-02"; // Monday
@@ -354,4 +363,40 @@ test("tiny crypto quantity is emitted in plain notation", async () => {
 	expect(units(pos, "BTC")).toBe("0.00000001");
 	const cost = (pos as Pos).results.find((r) => r.instrument.symbol === "BTC");
 	expect(cost?.cost_basis).toBe("90000");
+});
+
+test("transactions are returned newest first", async () => {
+	const c = clientAt(at("2026-08-31"));
+	for (const key of ["ibkr", "robinhood", "coinbase"]) {
+		const dates = (
+			(await c.getTransactions(acc(key))) as { data: { date: string }[] }
+		).data.map((t) => t.date);
+		expect(dates.length).toBeGreaterThan(1);
+		expect(dates).toEqual([...dates].sort().reverse());
+		const page = (
+			(await c.getTransactions(acc(key), { offset: 1, limit: 2 })) as {
+				data: { date: string }[];
+			}
+		).data.map((t) => t.date);
+		expect(page).toEqual(dates.slice(1, 3));
+	}
+});
+
+test("a reverse split keeps its negative units", async () => {
+	const DAY = "2026-04-10";
+	const sp = makePrices(BASE.startDate, "2026-08-31", [], {
+		JNJ: { [DAY]: "0.5" },
+	});
+	const st = generate(BASE, sp, "2026-08-31");
+	const split = st.events.find((e) => e.type === "SPLIT" && e.symbol === "JNJ");
+	if (!split) throw new Error("no JNJ split");
+	expect(split.units.isNegative()).toBe(true);
+	const r = (await clientAt(at("2026-08-31"), sp, st).getTransactions(ACC)) as {
+		data: { transaction_id: string; units: string }[];
+	};
+	const raw = r.data.find((x) => x.transaction_id === split.transactionId);
+	expect(raw?.units).toBe(split.units.toFixed());
+	const t = toTransaction(ACC, raw);
+	expect(unitEffect(t).equals(split.units)).toBe(true);
+	validate("AccountTransactionsResponse", r);
 });

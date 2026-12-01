@@ -145,3 +145,32 @@ test("pagination followed", async () => {
 		b.transactions().map(key).sort(),
 	);
 });
+
+test("pagination without total pages until a short page", async () => {
+	const now = atEt("2026-07-16", "07:00");
+	const inner = new MockSnapTradeClient(state, prices, () => now);
+	const requested: (number | undefined)[] = [];
+	const noTotal: typeof inner = Object.assign(Object.create(inner), {
+		async getTransactions(
+			id: string,
+			q: Parameters<typeof inner.getTransactions>[1],
+		) {
+			requested.push(q?.limit);
+			const r = (await inner.getTransactions(id, q)) as {
+				data: unknown[];
+				pagination: Record<string, unknown>;
+			};
+			const { total: _drop, ...pagination } = r.pagination;
+			return { data: r.data, pagination };
+		},
+	});
+	const a = tmp();
+	const b = tmp();
+	await syncBrokerage(noTotal, a, now, { pageSize: 2 });
+	await syncBrokerage(inner, b, now);
+	expect(b.transactions().length).toBeGreaterThan(2);
+	expect(a.transactions().map(key).sort()).toEqual(
+		b.transactions().map(key).sort(),
+	);
+	expect(requested.every((l) => l === 2)).toBe(true);
+});

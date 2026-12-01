@@ -202,7 +202,11 @@ export class MockSnapTradeClient implements SnapTradeClient {
 
 	private activity(a: AccountScript, e: MockEvent): Json {
 		const sym = e.symbol;
-		const units = decimalString(e.units.abs());
+		// Trades are reported unsigned (the type carries the direction); a
+		// SPLIT keeps its sign, so a reverse split removes units.
+		const units = decimalString(
+			e.type === "BUY" || e.type === "SELL" ? e.units.abs() : e.units,
+		);
 		return {
 			transaction_id: e.transactionId,
 			type: e.type,
@@ -234,13 +238,18 @@ export class MockSnapTradeClient implements SnapTradeClient {
 			const frozen = addDays(f.start, -1);
 			if (frozen < cutoff) cutoff = frozen;
 		}
-		const all = this.state.events.filter(
-			(e) =>
-				e.accountKey === a.key &&
-				e.tradeDate <= cutoff &&
-				(q.startDate === undefined || e.tradeDate >= q.startDate) &&
-				(q.endDate === undefined || e.tradeDate <= q.endDate),
-		);
+		// newest first, as SnapTrade returns them (stable within a day)
+		const all = this.state.events
+			.filter(
+				(e) =>
+					e.accountKey === a.key &&
+					e.tradeDate <= cutoff &&
+					(q.startDate === undefined || e.tradeDate >= q.startDate) &&
+					(q.endDate === undefined || e.tradeDate <= q.endDate),
+			)
+			.sort((x, y) =>
+				x.tradeDate > y.tradeDate ? -1 : x.tradeDate < y.tradeDate ? 1 : 0,
+			);
 		const offset = q.offset ?? 0;
 		const limit = Math.min(q.limit ?? 1000, this.opts.maxPageSize ?? Infinity);
 		return {

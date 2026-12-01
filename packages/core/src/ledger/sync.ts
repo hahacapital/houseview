@@ -42,11 +42,21 @@ function usdCash(raw: unknown): Decimal | null {
 	return usd?.cash == null ? null : new Decimal(String(usd.cash));
 }
 
+const PAGE_SIZE = 1000;
+
+/**
+ * Pulls authorizations, accounts, positions and transactions into the ledger.
+ * Transaction pages are followed until `pagination.total` is reached or, when
+ * the response has no total, until a page is empty or shorter than requested.
+ * Nothing depends on the order the transactions arrive in.
+ */
 export async function syncBrokerage(
 	client: SnapTradeClient,
 	ledger: Ledger,
 	now: DateTime,
+	opts: { pageSize?: number } = {},
 ): Promise<SyncReport> {
+	const limit = opts.pageSize ?? PAGE_SIZE;
 	const sd = stateDate(now);
 	const authorizations = (await client.listAuthorizations()).map(
 		toAuthorization,
@@ -78,6 +88,7 @@ export async function syncBrokerage(
 				await client.getTransactions(acct.id, {
 					...(startDate === undefined ? {} : { startDate }),
 					offset,
+					limit,
 				}),
 			);
 			const txns: Transaction[] = page.data.map((r) =>
@@ -85,9 +96,11 @@ export async function syncBrokerage(
 			);
 			newTransactions += ledger.appendTransactions(txns);
 			offset += page.data.length;
-			if (page.data.length === 0 || offset >= (page.pagination?.total ?? 0)) {
-				break;
-			}
+			const total = page.pagination?.total;
+			const done =
+				page.data.length === 0 ||
+				(total === undefined ? page.data.length < limit : offset >= total);
+			if (done) break;
 		}
 		if (disabled.has(acct.authorizationId)) staleAccounts.push(acct.id);
 	}
