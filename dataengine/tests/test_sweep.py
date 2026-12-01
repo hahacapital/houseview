@@ -297,3 +297,35 @@ def test_signals_eval_on_edt_day_at_exactly_asof(golden):
     assert (
         sweep.signals_eval(golden, "TST", sig, None, "2026-04-01T19:59:59Z")["date"] == "2026-03-31"
     )
+
+
+@pytest.mark.parametrize(
+    ("period", "train_end", "message"),
+    [
+        (
+            {"start": "2026-01-03", "end": DAYS[-1]},
+            "2026-01-04",
+            "train period: no trading days for TST between 2026-01-03 and 2026-01-04",
+        ),
+        (
+            {"start": DAYS[0], "end": "2026-04-26"},
+            DAYS[-1],
+            "test period: no trading days for TST between 2026-04-25 and 2026-04-26",
+        ),
+    ],
+)
+def test_segment_without_trading_days_is_an_error(tmp_path, period, train_end, message):
+    path = str(tmp_path / "s.db")
+    make_db(path).close()
+    p = params(rule={**SWEEP_RULE, "period": period}, split={"train_end": train_end})
+    assert handle(path, "backtest_sweep", p)["error"] == {"code": -32602, "message": message}
+
+
+def test_combination_error_names_the_combination(tmp_path):
+    path = str(tmp_path / "s.db")
+    make_db(path).close()
+    resp = handle(path, "backtest_sweep", params(grid={"n": [2, 2.5], "t": [0.5]}))
+    assert resp["error"] == {
+        "code": -32602,
+        "message": "combination {n: 2.5, t: 0.5}: signal error at 62: window size must be an integer",
+    }

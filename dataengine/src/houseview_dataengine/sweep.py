@@ -16,9 +16,12 @@ Sweep:
   has the same sign (> 0, < 0 or == 0) as best's; null when best's test sharpe is null.
 - warnings: the sample-size warning for the best combination's test trades when fewer than 20, then its
   other train and test warnings (deduplicated, in order); the train sample-size warning is dropped.
+- errors: a train or test period without trading days names the period ("train period: ..."); a
+  signal error that comes from one combination names it ("combination {n: 2.5}: signal error at ...").
 """
 
 import itertools
+import json
 import math
 import sqlite3
 from datetime import date, timedelta
@@ -58,6 +61,16 @@ def _grid(grid: Any) -> list[dict[str, float]]:
     return [
         dict(zip(keys, combo, strict=True)) for combo in itertools.product(*(grid[k] for k in keys))
     ]
+
+
+def _combination_error(combo: dict[str, float], e: RuleError) -> RuleError:
+    """A signal error caused by one grid combination, prefixed with it, e.g. "combination {n: 2.5}: ...".
+    Other errors do not depend on the combination and pass through unchanged."""
+    msg = str(e)
+    if not msg.startswith("signal error"):
+        return e
+    shown = ", ".join(f"{k}: {json.dumps(v)}" for k, v in combo.items())
+    return RuleError(f"combination {{{shown}}}: {msg}")
 
 
 def best_index(sharpes: list[float | None]) -> int:
@@ -105,7 +118,10 @@ def run_sweep(conn: sqlite3.Connection, rule: Any, grid: Any, split: Any, as_of:
         raise RuleError("params must be an object")
     rules = []
     for i, combo in enumerate(combos):
-        r = bt.validate({**rule, "params": {**defaults, **combo}}, as_of)
+        try:
+            r = bt.validate({**rule, "params": {**defaults, **combo}}, as_of)
+        except RuleError as e:
+            raise _combination_error(combo, e) from None
         if i == 0:  # validate parsed the signal, so param_names cannot fail
             used = set(param_names(rule["signal"]))
             for k in sorted(combo):
@@ -121,11 +137,21 @@ def run_sweep(conn: sqlite3.Connection, rule: Any, grid: Any, split: Any, as_of:
     test_start = (date.fromisoformat(train_end) + timedelta(days=1)).isoformat()
 
     ctx = bt.build_context(conn, first.asset, first.node, as_of)
+    for name, start, end in (("train", first.start, train_end), ("test", test_start, first.end)):
+        try:
+            bt.period_days(ctx, start, end)
+        except RuleError as e:
+            raise RuleError(f"{name} period: {e}") from None
     rows = []
     results = []
     for combo, r in zip(combos, rules, strict=True):
-        train = bt.run_period(ctx, r.node, r.start, train_end, r.fee, r.slippage, benchmark=False)
-        test = bt.run_period(ctx, r.node, test_start, r.end, r.fee, r.slippage, benchmark=False)
+        try:
+            train = bt.run_period(
+                ctx, r.node, r.start, train_end, r.fee, r.slippage, benchmark=False
+            )
+            test = bt.run_period(ctx, r.node, test_start, r.end, r.fee, r.slippage, benchmark=False)
+        except RuleError as e:
+            raise _combination_error(combo, e) from None
         params = {**defaults, **combo}
         rows.append(
             {

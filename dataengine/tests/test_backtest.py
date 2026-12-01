@@ -580,3 +580,24 @@ def test_params_substitute(golden):
 def test_database_not_found_over_rpc(server):
     r = server.call("backtest_run", {"rule": RULE, "as_of": AS_OF})
     assert r["error"] == {"code": -32602, "message": "database not found"}
+
+
+def test_period_end_after_as_of_names_the_cutoff(tmp_path):
+    path = str(tmp_path / "v.db")
+    make_db(path).close()
+    r = handle(path, {"rule": RULE, "as_of": "2026-01-15T23:59:59Z"})
+    assert r["error"] == {
+        "code": -32602,
+        "message": "period.end must not be after 2026-01-15 (data cutoff)",
+    }
+
+
+def test_period_without_trading_days_is_an_error(tmp_path):
+    path = str(tmp_path / "v.db")
+    make_db(path).close()
+    rule = rule_with(period={"start": "2026-01-17", "end": "2026-01-18"})  # a weekend
+    r = handle(path, {"rule": rule, "as_of": AS_OF})
+    assert r["error"] == {
+        "code": -32602,
+        "message": "no trading days for TST between 2026-01-17 and 2026-01-18",
+    }

@@ -168,7 +168,7 @@ def validate(rule: Any, as_of: Any) -> Rule:
     if start >= end:
         raise RuleError("period.start must be before period.end")
     if end > as_of[:10]:
-        raise RuleError("period.end must not be after the date of as_of")
+        raise RuleError(f"period.end must not be after {as_of[:10]} (data cutoff)")
     node = check_signal(rule["signal"], rule.get("params", {}))
     return Rule(
         asset=asset,
@@ -367,6 +367,14 @@ def evaluate_signal(ctx: Context, node: Node, days: list[date]) -> EvalResult:
         raise _signal_error(e) from None
 
 
+def period_days(ctx: Context, start: str, end: str) -> list[date]:
+    """The asset's trading days in [start, end]; raises RuleError when there are none."""
+    days = pit.trading_days(ctx.kind, ctx.asset, start, end, ctx.by_id[ctx.close_id])
+    if not days:
+        raise RuleError(f"no trading days for {ctx.asset} between {start} and {end}")
+    return days
+
+
 def run_period(
     ctx: Context,
     node: Node,
@@ -382,7 +390,7 @@ def run_period(
     Keys: days, warmup_end, metrics, benchmark, trades, equity, benchmark_equity, warnings. Without
     benchmark the two benchmark keys are left out.
     """
-    days = pit.trading_days(ctx.kind, ctx.asset, start, end, ctx.by_id[ctx.close_id])
+    days = period_days(ctx, start, end)
     ev = evaluate_signal(ctx, node, days)
     px = (ctx.opens, ctx.closes, ctx.splits, fee, slippage)
     strat = _simulate(days, ev.signal, *px)
