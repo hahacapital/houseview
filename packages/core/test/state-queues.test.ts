@@ -191,4 +191,17 @@ describe("recover", () => {
 		});
 		expect(store.outboxClaim(5)).toHaveLength(1);
 	});
+
+	test("getOutbox and getInbox read without changing status", () => {
+		const { store } = mk();
+		store.outboxPut("push", "k1", { a: 1 });
+		store.inboxPut("src", "e1", { b: 2 });
+		expect(store.getOutbox(1)?.status).toBe("pending");
+		expect(store.getOutbox(1)?.idemKey).toBe("k1");
+		expect(store.getInbox(1)?.status).toBe("pending");
+		expect(store.getInbox(1)?.eventKey).toBe("e1");
+		expect(store.getOutbox(99)).toBeNull();
+		expect(store.getInbox(99)).toBeNull();
+		expect(store.outboxClaim(5)).toHaveLength(1);
+	});
 });

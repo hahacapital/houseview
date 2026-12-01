@@ -258,8 +258,8 @@ $HOUSEVIEW_HOME/
 | 加密货币 | Coinbase 公开 K 线 | 不需要 key |
 | 宏观 | FRED（key 存 Vault）、DBnomics | 用 ALFRED 的 vintage 处理修订 |
 | 财报日历 | Nasdaq 网站的公开接口 | 只要日期和时段；非官方接口，商用前要换 |
-| 新闻 | Yahoo Finance 按代码的 RSS | 第三方新闻，不可信内容 |
-| 新闻（公告） | SEC EDGAR 8-K | 一手公告，按 acceptanceDateTime 记可见时间；SEC 要求请求带用户自己声明的联系方式，用 `SEC_USER_AGENT` 提供，没设就跳过 |
+| 新闻 | Yahoo Finance 按代码的 RSS | 第三方新闻，只有近期；全是不可信内容 |
+| 新闻（公告） | SEC EDGAR 8-K | 一手公告，不可信内容；有多年历史，评测场景的历史新闻从这里来；按 acceptanceDateTime 记可见时间；SEC 要求请求带用户自己声明的联系方式，用 `SEC_USER_AGENT` 提供，没设就跳过。GDELT 公开接口限流太严（每 5 秒一次请求），暂不用 |
 
 ### 官方知识库
 

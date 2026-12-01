@@ -199,6 +199,12 @@ export class StateStore {
 	outboxFail(id: number, error: string, retryAt: UtcString | null): void {
 		q.outboxFail(this.db, id, error, retryAt);
 	}
+	getInbox(id: number): InboxRow | null {
+		return q.getInbox(this.db, id);
+	}
+	getOutbox(id: number): OutboxRow | null {
+		return q.getOutbox(this.db, id);
+	}
 	outboxResetSending(): number {
 		return q.outboxResetSending(this.db);
 	}

@@ -15,6 +15,8 @@ const main = join(
 );
 let home: string;
 let child: ChildProcess | null = null;
+let stderrBuf = "";
+const stderrTail = () => stderrBuf.slice(-1500);
 
 interface Status {
 	pid: number;
@@ -37,19 +39,27 @@ async function startDaemon(): Promise<Status> {
 	const c = spawn(
 		process.execPath,
 		[...process.execArgv, "--import", "tsx", main, "daemon", "run"],
-		{ env: { ...process.env, HOUSEVIEW_HOME: home }, stdio: "ignore" },
+		{
+			env: { ...process.env, HOUSEVIEW_HOME: home },
+			stdio: ["ignore", "ignore", "pipe"],
+		},
 	);
 	child = c;
+	stderrBuf = "";
+	c.stderr?.on("data", (d: Buffer) => {
+		stderrBuf += d.toString();
+	});
 	const deadline = Date.now() + 30_000;
 	while (Date.now() < deadline) {
-		if (c.exitCode !== null) throw new Error("daemon exited during start");
+		if (c.exitCode !== null)
+			throw new Error(`daemon exited during start: ${stderrTail()}`);
 		try {
 			return (await rpc(home, "daemon.status")) as Status;
 		} catch {
 			await new Promise((r) => setTimeout(r, 150));
 		}
 	}
-	throw new Error("daemon did not come up");
+	throw new Error(`daemon did not come up: ${stderrTail()}`);
 }
 
 async function sigkill(): Promise<void> {
@@ -105,6 +115,9 @@ test("SIGKILL then restart recovers state and is idempotent", {
 	let attemptId: string;
 	let attemptToken: string;
 	let jobId: string;
+	let sendingId: number;
+	let doneId: number;
+	let inboxId: number;
 	try {
 		const job = store.enqueueJob({
 			kind: "drill",
@@ -124,11 +137,16 @@ test("SIGKILL then restart recovers state and is idempotent", {
 		store.outboxPut("push", "drill-done", { n: 2 });
 		store.outboxPut("push", "drill-pending", { n: 3 });
 		// claim in insertion order: sending, done
-		const [sending, done] = store.outboxClaim(2);
-		store.outboxDone((done as { id: number }).id);
-		expect(sending).toBeDefined();
+		const claimed = store.outboxClaim(2);
+		expect(claimed).toHaveLength(2);
+		const sending = claimed[0] as { id: number };
+		const done = claimed[1] as { id: number };
+		store.outboxDone(done.id);
+		sendingId = sending.id;
+		doneId = done.id;
 		store.inboxPut("drill", "evt-1", { x: 1 });
-		expect(store.inboxClaim(1)).toHaveLength(1);
+		const [row] = store.inboxClaim(1);
+		inboxId = (row as { id: number }).id;
 	} finally {
 		store.close();
 	}
@@ -150,34 +168,22 @@ test("SIGKILL then restart recovers state and is idempotent", {
 	expect((err as RpcError).code).toBe(-32001);
 	await expect(call(freeToken)).resolves.toBeTruthy();
 
-	// 4. state check with the daemon dead
+	// 4. state check with the daemon dead (read-only getters, no claiming)
 	await sigkill();
 	const check = openStore();
 	try {
 		expect(check.getJob(jobId)?.status).toBe("queued");
 		expect(check.getAttempt(attemptId)?.status).toBe("stale");
-		const claimed = check.outboxClaim(10);
-		// pending ones: the recovered sending row and the untouched pending row;
-		// the done row must not come back
-		expect(claimed.map((r) => r.idemKey).sort()).toEqual([
-			"drill-pending",
-			"drill-sending",
-		]);
-		const inbox = check.inboxClaim(10);
-		expect(inbox).toHaveLength(1);
+		expect(check.getOutbox(sendingId)?.status).toBe("pending");
+		expect(check.getOutbox(doneId)?.status).toBe("done");
+		expect(check.getInbox(inboxId)?.status).toBe("pending");
 	} finally {
 		check.close();
 	}
-	// the claims above left rows in sending/processing; recovery undoes that too
 
-	// 5. kill again, restart: recovery of the leftovers is the only work, then idempotent
+	// 5. the daemon was killed again in step 4; restart: recovery is idempotent
 	const third = await startDaemon();
-	expect(third.recovered.staleAttempts).toEqual([]);
-	expect(third.recovered.resetOutbox).toBe(2);
-	expect(third.recovered.resetInbox).toBe(1);
-	await sigkill();
-	const fourth = await startDaemon();
-	expect(fourth.recovered).toEqual({
+	expect(third.recovered).toEqual({
 		staleAttempts: [],
 		requeuedJobs: [],
 		failedJobs: [],

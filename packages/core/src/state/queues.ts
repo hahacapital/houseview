@@ -193,3 +193,16 @@ export function inboxResetProcessing(db: Database.Database): number {
 		.prepare("UPDATE inbox SET status='pending' WHERE status='processing'")
 		.run().changes;
 }
+
+export function getInbox(db: Database.Database, id: number): InboxRow | null {
+	const r = db.prepare("SELECT * FROM inbox WHERE id=?").get(id) as
+		| Row
+		| undefined;
+	return r ? toInbox(r) : null;
+}
+export function getOutbox(db: Database.Database, id: number): OutboxRow | null {
+	const r = db.prepare("SELECT * FROM outbox WHERE id=?").get(id) as
+		| Row
+		| undefined;
+	return r ? toOutbox(r) : null;
+}
