@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -178,4 +178,30 @@ test("reconcile append and read", () => {
 	expect(back).toHaveLength(2);
 	expect(back[0]?.issues[0]?.delta?.toString()).toBe("0.5");
 	expect(back[1]?.issues).toEqual([]);
+});
+
+test("failed append does not poison the id cache", () => {
+	const home = tmp();
+	const l = new Ledger(home);
+	const dir = join(home, "ledger");
+	mkdirSync(dir, { recursive: true });
+	chmodSync(dir, 0o500);
+	const batch = [txn("a1", "t1", "2026-01-02")];
+	try {
+		expect(() => l.appendTransactions(batch)).toThrow();
+	} finally {
+		chmodSync(dir, 0o700);
+	}
+	expect(l.appendTransactions(batch)).toBe(1);
+	expect(lines(home)).toBe(1);
+});
+
+test("tiny exponent-form quantity roundtrips", () => {
+	const l = new Ledger(tmp());
+	l.appendTransactions([txn("a1", "t1", "2026-01-02", "0.00000001")]);
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "0.00000001")]);
+	expect(l.transactions()[0]?.units.toFixed()).toBe("0.00000001");
+	expect(l.readSnapshot("2026-01-02")?.[0]?.positions[0]?.units.toFixed()).toBe(
+		"0.00000001",
+	);
 });

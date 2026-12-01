@@ -24,7 +24,12 @@ const zAccountsFile = z.object({
 const key = (t: { accountId: string; transactionId: string }) =>
 	`${t.accountId}\u0000${t.transactionId}`;
 
-/** Append-only ledger under `<home>/ledger`. */
+/**
+ * Append-only ledger under `<home>/ledger`.
+ *
+ * Assumes a single writer per home (houseviewd is the only writer): the
+ * known-id set is cached per instance and never re-read from disk.
+ */
 export class Ledger {
 	private knownIds: Set<string> | null = null;
 
@@ -49,14 +54,18 @@ export class Ledger {
 
 	appendTransactions(txns: Transaction[]): number {
 		const known = this.ids();
+		const seen = new Set<string>();
 		const fresh: Transaction[] = [];
 		for (const t of txns) {
 			const k = key(t);
-			if (known.has(k)) continue;
-			known.add(k);
+			if (known.has(k) || seen.has(k)) continue;
+			seen.add(k);
 			fresh.push(t);
 		}
-		return appendJsonl(this.path("transactions.jsonl"), fresh);
+		// Cache only after the write succeeded, so a failed append can be retried.
+		const n = appendJsonl(this.path("transactions.jsonl"), fresh);
+		for (const k of seen) known.add(k);
+		return n;
 	}
 
 	transactions(f?: {

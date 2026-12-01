@@ -69,3 +69,18 @@ test("houseviewHome honours HOUSEVIEW_HOME", () => {
 	expect(houseviewHome()).toMatch(/\.houseview$/);
 	if (old !== undefined) process.env.HOUSEVIEW_HOME = old;
 });
+
+test("stringify writes plain notation for exponent-prone Decimals", () => {
+	const p = join(tmp(), "e.jsonl");
+	const tiny = new Decimal("0.00000001");
+	const huge = new Decimal("1000000000000000000000");
+	appendJsonl(p, [{ u: tiny, v: huge, n: { w: [tiny] } }]);
+	expect(readJsonl(p)[0]).toEqual({
+		u: "0.00000001",
+		v: "1000000000000000000000",
+		n: { w: ["0.00000001"] },
+	});
+	const r = z.object({ u: zDecimal, v: zDecimal }).parse(readJsonl(p)[0]);
+	expect(r.u.equals(tiny)).toBe(true);
+	expect(r.v.equals(huge)).toBe(true);
+});

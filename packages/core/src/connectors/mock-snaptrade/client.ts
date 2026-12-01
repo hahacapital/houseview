@@ -1,4 +1,4 @@
-import type { IsoDate } from "@houseview/protocol";
+import { decimalString, type IsoDate } from "@houseview/protocol";
 import { Decimal } from "decimal.js";
 import {
 	addDays,
@@ -177,12 +177,12 @@ export class MockSnapTradeClient implements SnapTradeClient {
 				const price = this.price(sym, a);
 				return {
 					instrument: this.instrument(a, sym),
-					units: h.units.toFixed(),
-					price: price === null ? null : price.toFixed(),
+					units: decimalString(h.units),
+					price: price === null ? null : decimalString(price),
 					cost_basis:
 						missing.has(sym) || h.costPerUnit === null
 							? null
-							: h.costPerUnit.toDecimalPlaces(8).toFixed(),
+							: decimalString(h.costPerUnit.toDecimalPlaces(8)),
 					currency: USD.code,
 				};
 			});
@@ -201,7 +201,7 @@ export class MockSnapTradeClient implements SnapTradeClient {
 
 	private activity(a: AccountScript, e: MockEvent): Json {
 		const sym = e.symbol;
-		const units = e.units.abs().toFixed();
+		const units = decimalString(e.units.abs());
 		return {
 			transaction_id: e.transactionId,
 			type: e.type,
@@ -209,10 +209,10 @@ export class MockSnapTradeClient implements SnapTradeClient {
 			description: sym ? `${e.type} ${units} ${sym}` : e.type,
 			instrument: sym === null ? null : this.instrument(a, sym),
 			priced_in: { kind: "cash", code: USD.code },
-			amount: e.amount.toFixed(),
-			price: e.price === null ? null : e.price.toFixed(),
+			amount: decimalString(e.amount),
+			price: e.price === null ? null : decimalString(e.price),
 			units,
-			fee: e.fee.toFixed(),
+			fee: decimalString(e.fee),
 			fx_rate: null,
 		};
 	}

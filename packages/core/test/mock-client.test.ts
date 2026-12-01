@@ -335,3 +335,23 @@ test.each([
 		validate("AccountTransactionsResponse", await c.getTransactions(acc(key)));
 	}
 });
+
+test("tiny crypto quantity is emitted in plain notation", async () => {
+	const s = {
+		...state,
+		holdings: () =>
+			new Map([
+				[
+					"BTC",
+					{
+						units: new Decimal("0.00000001"),
+						totalCost: new Decimal("0.0009"),
+					},
+				],
+			]),
+	};
+	const pos = await clientAt(at(D), prices, s).getPositions(ACC);
+	expect(units(pos, "BTC")).toBe("0.00000001");
+	const cost = (pos as Pos).results.find((r) => r.instrument.symbol === "BTC");
+	expect(cost?.cost_basis).toBe("90000");
+});

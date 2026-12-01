@@ -22,3 +22,8 @@ export const zUtc = z
 
 export type IsoDate = string;
 export type UtcString = string;
+
+/** Plain-notation, full-precision string (never exponent form). Use for every Decimal -> JSON/string. */
+export function decimalString(d: Decimal): string {
+	return d.toFixed();
+}

@@ -12,10 +12,19 @@ import {
 	writeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { decimalString } from "@houseview/protocol";
+import { Decimal } from "decimal.js";
 
-/** JSON.stringify; Decimal serialises as a string via its own toJSON. */
+/**
+ * JSON.stringify; Decimal serialises as a plain-notation string. Decimal's own
+ * toJSON emits exponent form ("1e-8") which zDecimal rejects, so the replacer
+ * intercepts before toJSON runs (it sees the raw value via `this[key]`).
+ */
 export function stringify(x: unknown): string {
-	return JSON.stringify(x);
+	return JSON.stringify(x, function (this: Record<string, unknown>, k, v) {
+		const raw = this[k];
+		return Decimal.isDecimal(raw) ? decimalString(raw as Decimal) : v;
+	});
 }
 
 /** Write a same-directory temp file, fsync, then rename over the target. */
