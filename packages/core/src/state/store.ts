@@ -6,10 +6,13 @@ import {
 } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import type { Scope } from "@houseview/protocol";
+import type { Scope, UtcString } from "@houseview/protocol";
 import { isSubset } from "@houseview/protocol";
 import Database from "better-sqlite3";
+import type { DateTime } from "luxon";
 import { type Clock, isoUtc } from "../time.js";
+import type { InboxRow, OutboxRow } from "./queues.js";
+import * as q from "./queues.js";
 
 export class ScopeError extends Error {
 	constructor(message: string) {
@@ -31,6 +34,7 @@ export type JobStatus =
 	| "succeeded"
 	| "failed"
 	| "cancelled";
+export type { InboxRow, OutboxRow };
 export type AttemptStatus = "running" | "succeeded" | "failed" | "stale";
 
 export interface Job {
@@ -153,22 +157,61 @@ export class StateStore {
 		payload: unknown;
 		jobId?: string | null;
 		attemptId?: string | null;
-	}): void {
-		const now = this.now();
-		this.db
-			.prepare(
-				`INSERT OR IGNORE INTO outbox(kind,idem_key,payload,job_id,attempt_id,status,tries,next_at,created_at)
-				 VALUES (?,?,?,?,?,'pending',0,?,?)`,
-			)
-			.run(
-				o.kind,
-				o.idemKey,
-				JSON.stringify(o.payload),
-				o.jobId ?? null,
-				o.attemptId ?? null,
-				now,
-				now,
-			);
+	}): boolean {
+		return q.outboxPut(this.db, this.now(), o.kind, o.idemKey, o.payload, {
+			jobId: o.jobId ?? undefined,
+			attemptId: o.attemptId ?? undefined,
+		});
+	}
+
+	/** Current time from the injected clock. */
+	clockNow(): DateTime {
+		return this.clock();
+	}
+
+	transaction<T>(fn: () => T): T {
+		return this.db.transaction(fn)();
+	}
+
+	inboxPut(source: string, eventKey: string, payload: unknown): boolean {
+		return q.inboxPut(this.db, this.now(), source, eventKey, payload);
+	}
+	inboxClaim(limit: number): InboxRow[] {
+		return q.inboxClaim(this.db, limit);
+	}
+	inboxDone(id: number, error?: string): void {
+		q.inboxDone(this.db, this.now(), id, error);
+	}
+	outboxPut(
+		kind: string,
+		idemKey: string,
+		payload: unknown,
+		link?: { jobId?: string; attemptId?: string },
+	): boolean {
+		return q.outboxPut(this.db, this.now(), kind, idemKey, payload, link);
+	}
+	outboxClaim(limit: number, kinds?: string[]): OutboxRow[] {
+		return q.outboxClaim(this.db, this.now(), limit, kinds);
+	}
+	outboxDone(id: number): void {
+		q.outboxDone(this.db, this.now(), id);
+	}
+	outboxFail(id: number, error: string, retryAt: UtcString | null): void {
+		q.outboxFail(this.db, id, error, retryAt);
+	}
+	outboxResetSending(): number {
+		return q.outboxResetSending(this.db);
+	}
+	inboxResetProcessing(): number {
+		return q.inboxResetProcessing(this.db);
+	}
+
+	listRunningAttempts(): Attempt[] {
+		return (
+			this.db
+				.prepare("SELECT * FROM attempts WHERE status='running' ORDER BY rowid")
+				.all() as Row[]
+		).map(toAttempt);
 	}
 
 	enqueueJob(j: {
@@ -292,32 +335,47 @@ export class StateStore {
 		r: { status: "succeeded" | "failed"; costUsd?: string; error?: string },
 	): boolean {
 		return this.db.transaction(() => {
-			const a = this.getAttempt(id);
-			if (a?.status !== "running") return false;
-			const now = this.now();
-			this.db
-				.prepare(
-					"UPDATE attempts SET status=?, ended_at=?, cost_usd=?, error=? WHERE id=?",
-				)
-				.run(r.status, now, r.costUsd ?? null, r.error ?? null, id);
-			this.db
-				.prepare(
-					"UPDATE tokens SET revoked_at=? WHERE attempt_id=? AND revoked_at IS NULL",
-				)
-				.run(now, id);
-			const job = this.getJob(a.jobId) as Job;
-			if (job.status === "cancelled") return true;
-			const next: JobStatus =
-				r.status === "succeeded"
-					? "succeeded"
-					: a.n < job.maxAttempts
-						? "queued"
-						: "failed";
-			this.db
-				.prepare("UPDATE jobs SET status=?, updated_at=? WHERE id=?")
-				.run(next, now, a.jobId);
+			if (this.getAttempt(id)?.status !== "running") return false;
+			this.settleAttempt(id, r.status, r);
 			return true;
 		})();
+	}
+
+	/**
+	 * Close a running attempt: revoke its tokens and move the job on
+	 * (queued while attempts remain, else failed; cancelled jobs stay cancelled).
+	 * "stale" is treated like "failed" for the job transition.
+	 * Returns the job's resulting status. Caller must hold a transaction.
+	 */
+	settleAttempt(
+		id: string,
+		status: "succeeded" | "failed" | "stale",
+		r: { costUsd?: string; error?: string } = {},
+	): JobStatus {
+		const a = this.getAttempt(id) as Attempt;
+		const now = this.now();
+		this.db
+			.prepare(
+				"UPDATE attempts SET status=?, ended_at=?, cost_usd=?, error=? WHERE id=?",
+			)
+			.run(status, now, r.costUsd ?? null, r.error ?? null, id);
+		this.db
+			.prepare(
+				"UPDATE tokens SET revoked_at=? WHERE attempt_id=? AND revoked_at IS NULL",
+			)
+			.run(now, id);
+		const job = this.getJob(a.jobId) as Job;
+		if (job.status === "cancelled") return "cancelled";
+		const next: JobStatus =
+			status === "succeeded"
+				? "succeeded"
+				: a.n < job.maxAttempts
+					? "queued"
+					: "failed";
+		this.db
+			.prepare("UPDATE jobs SET status=?, updated_at=? WHERE id=?")
+			.run(next, now, a.jobId);
+		return next;
 	}
 
 	issueToken(o: {
