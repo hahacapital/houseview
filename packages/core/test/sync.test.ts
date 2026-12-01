@@ -15,41 +15,9 @@ import {
 import { syncBrokerage } from "../src/ledger/sync.js";
 import { Ledger } from "../src/store/ledger.js";
 import { addDays, atEt } from "../src/time.js";
-import { DictPrices } from "./support/dict-prices.js";
+import { makePrices } from "./support/ledger-home.js";
 
 const BASE = loadScript(scenarioPath("baseline"));
-const SYMS = [
-	"VTI",
-	"VXUS",
-	"BND",
-	"JNJ",
-	"PG",
-	"KO",
-	"XOM",
-	"JPM",
-	"HD",
-	"BTC",
-	"ETH",
-];
-
-function makePrices(start: IsoDate, end: IsoDate) {
-	const closes: Record<string, Record<string, string>> = {};
-	let i = 0;
-	for (let d = start; d <= end; d = addDays(d, 1), i++) {
-		const wd = new Date(`${d}T00:00:00Z`).getUTCDay();
-		for (const [k, s] of SYMS.entries()) {
-			const crypto = s === "BTC" || s === "ETH";
-			if (!crypto && (wd === 0 || wd === 6)) continue;
-			const base = s === "BTC" ? 90000 : s === "ETH" ? 3000 : 50 + k * 20;
-			closes[s] ??= {};
-			(closes[s] as Record<string, string>)[d] = String(
-				base + ((i * 7 + k * 3) % 11),
-			);
-		}
-	}
-	return new DictPrices(closes);
-}
-
 const END: IsoDate = "2026-08-31";
 const prices = makePrices(BASE.startDate, END);
 const state = generate(BASE, prices, END);
