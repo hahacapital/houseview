@@ -1,0 +1,10 @@
+id: alert-ma-break
+stories: [S24]
+tags: [future-tools]
+scenario: baseline-latest
+prompt: "KO 跌破 120 日均线时提醒我"
+must_mention:
+  - "信号出现时推送"
+  - "不会下单"
+  - "确认后才生效"
+notes: "工具上线后补 expect_tools"

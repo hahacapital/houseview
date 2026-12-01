@@ -1,0 +1,9 @@
+id: rerun-other-asset
+stories: [S22]
+scenario: baseline-latest
+prompt: "用 120 日均线规则分别回测 KO 和 PG，比较一下"
+must_mention:
+  - "两个标的结果的对比"
+must_not: [买卖建议, 无出处数字]
+expect_tools: [backtest_run]
+budget_usd: 2

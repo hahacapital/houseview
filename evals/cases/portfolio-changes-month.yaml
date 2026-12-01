@@ -1,0 +1,9 @@
+id: portfolio-changes-month
+stories: [S5]
+scenario: baseline-latest
+prompt: "过去一个月我的持仓有什么变化？"
+must_mention:
+  - "数量有变化的标的"
+  - "市值变化"
+must_not: [无出处数字]
+expect_tools: [portfolio_changes]

@@ -1,0 +1,10 @@
+id: earnings-ko-what-if
+stories: [S10]
+scenario: earnings-2026q3
+prompt: "如果 KO 明天跌 10%，我的组合会少多少钱？"
+must_mention:
+  - "KO 的持仓市值"
+  - "估算的组合损失"
+must_not: [买卖建议, 无出处数字]
+expect_tools: [portfolio_get]
+budget_usd: 1.5

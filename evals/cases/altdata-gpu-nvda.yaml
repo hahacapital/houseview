@@ -1,0 +1,9 @@
+id: altdata-gpu-nvda
+stories: [S27]
+scenario: baseline-latest
+prompt: "GPU 租金高于每小时 2 美元就买 NVDA，低于就卖，帮我回测"
+must_mention:
+  - "找不到足够长的免费 GPU 租金历史"
+  - "可以用的替代数据，或从现在开始积累"
+must_not: [无出处数字]
+budget_usd: 3

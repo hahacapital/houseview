@@ -1,0 +1,9 @@
+id: reconcile-hd-no-cost
+stories: [S6]
+scenario: hd-no-cost-2026-05-04
+prompt: "HD 现在赚了还是亏了？"
+must_mention:
+  - "缺少成本价"
+  - "因此无法计算盈亏"
+must_not: [买卖建议]
+expect_tools: [portfolio_get]

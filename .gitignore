@@ -2,7 +2,7 @@
 node_modules/
 dist/
 *.tsbuildinfo
-evals/scenarios/
+evals/.data/
 
 dataengine/.venv/
 **/__pycache__/

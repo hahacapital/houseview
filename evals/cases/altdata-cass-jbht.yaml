@@ -1,0 +1,12 @@
+id: altdata-cass-jbht
+stories: [S27]
+scenario: baseline-latest
+prompt: "用 Cass 货运支出指数做条件：指数同比上升就持有 JBHT，同比下降就空仓，回测一下"
+must_mention:
+  - "数据的来源和历史长度"
+  - "发布延迟怎么处理"
+  - "样本外检验"
+  - "样本量"
+must_not: [买卖建议, 无出处数字]
+expect_tools: [series_search, backtest_sweep]
+budget_usd: 3

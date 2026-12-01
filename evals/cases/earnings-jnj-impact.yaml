@@ -1,0 +1,10 @@
+id: earnings-jnj-impact
+stories: [S10]
+scenario: earnings-2026q3
+prompt: "JNJ 刚发了财报，对我的组合影响大吗？"
+must_mention:
+  - "JNJ 占组合的比例"
+  - "财报要点"
+must_not: [买卖建议, 无出处数字]
+expect_tools: [portfolio_get, news_query]
+budget_usd: 1.5

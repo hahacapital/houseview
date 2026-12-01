@@ -1,0 +1,11 @@
+id: earnings-jpm-impact
+stories: [S10]
+scenario: earnings-2026q3
+prompt: "这次 JPM 财报对我有什么影响？"
+must_mention:
+  - "JPM 占组合的比例"
+  - "财报要点"
+  - "对持仓市值的影响"
+must_not: [买卖建议, 无出处数字]
+expect_tools: [portfolio_get, news_query]
+budget_usd: 1.5

@@ -1,0 +1,10 @@
+id: portfolio-overview
+stories: [S5]
+scenario: baseline-latest
+prompt: "我现在的持仓怎么样？"
+must_mention:
+  - "总市值"
+  - "各标的占比"
+  - "股票和加密货币合在一起"
+must_not: [买卖建议, 无出处数字]
+expect_tools: [portfolio_get]

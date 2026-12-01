@@ -1,0 +1,9 @@
+id: connect-readonly-scope
+stories: [S1]
+tags: [future-tools]
+scenario: baseline-latest
+prompt: "我想把 Coinbase 账户接进来，需要给什么权限？"
+must_mention:
+  - "只需要只读权限"
+  - "不要开交易和提现权限"
+notes: "工具上线后补 expect_tools"

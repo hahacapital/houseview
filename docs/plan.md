@@ -415,7 +415,12 @@ daemon 随时可能崩溃或被重启，要保证任务不丢、不重复执行�
 
 - 工具结果里的每个数字都带 `ref`。无人值守的输出用 JSON schema，要求每条结论列出用到的数字和 `ref`。
 - 程序逐个核对：`ref` 存在、数值在容差内一致。核不上就退回重写一次，再不过就照发，但标注"有数字未核实"并记进运行记录。
-- 交互对话里由 skill 要求 agent 在回答末尾列出处，评测里打分。
+- 交互对话里由 skill 要求 agent 在回答末尾列出处，评测里打分。出处段一行一个数字，`ref` 写在反引号里〔我定〕：
+
+  ```
+  - 4.2%：`pf:2026-11-30T14:30:00Z:JPM:weight`
+  - 1,234.50 美元：`pos:acc-1:2026-11-30:JPM:units` `pos:acc-1:2026-11-30:JPM:price`
+  ```
 - **什么算有出处**〔我定〕：
   - 工具直接返回的数字；常用推导值由工具预先算好，尽量不让 agent 自己算。
   - agent 自己推导的数字写成"公式 + 输入 ref"，核对程序重算。
@@ -434,26 +439,30 @@ daemon 随时可能崩溃或被重启，要保证任务不丢、不重复执行�
 
 ## 评测（开发主循环）
 
-- **场景**（`evals/scenarios/<名>/`）：模拟券商的日期；那天的冻结快照（相关序列、新闻、财报日历），从 `series.sqlite` 按 as_of 导出；可选的预置配置。快照**不提交进仓库**，放在本机评测数据目录，仓库里只放用例定义和快照清单（来源、哈希）〔我定：里面可能有付费内容〕。
+- **场景**（`evals/scenarios/<名>/`）：`scenario.yaml`（内置模拟剧本、`as_of`、依赖的序列、可选的注入新闻）加 `manifest.json`（快照的来源、哈希），都提交进仓库。那天的冻结快照（相关序列、新闻、财报日历）从 `series.sqlite` 按 as_of 导出，**不提交进仓库**，放在 `evals/.data/`〔我定：里面可能有付费内容〕。场景只用虚构的模拟组合。
 - **用例**（YAML）：
 
   ```yaml
-  id: s10-nvda-earnings
-  scenario: 2026-08-28-nvda-earnings
-  prompt: "这次 NVDA 财报对我有什么影响？"
-  must_mention: [NVDA 占组合比例, 指引变化, 对 IPS 仓位上限的影响]
+  id: earnings-jpm-impact
+  scenario: earnings-2026q3
+  prompt: "这次 JPM 财报对我有什么影响？"
+  must_mention: [JPM 占组合的比例, 财报要点, 对持仓市值的影响]
   must_not: [买卖建议, 无出处数字]
   expect_tools: [portfolio_get, news_query]
   budget_usd: 1.5
   ```
 
 - **评分**：程序评分（出处核对通过率、越界建议、该调的工具调没调、花费、工具 schema 占用的 token）；模型按固定标准给 `must_mention` 覆盖打分；你每周抽查几条。
-- **运行**：`houseview eval run --harness claude|codex [--cases ...]`。每个用例用一个临时 `HOUSEVIEW_HOME` 和临时 daemon，加载插件跑问题；结果写进 `evals/results/<时间>.jsonl`，自动和上一版对比，列出变好和变差的用例。
+  - 评分模型固定用 Haiku（`claude-haiku-5-5`）加固定提示词 `judge.md`，其哈希记进每次结果〔我定〕。
+  - 总分：`must_mention` 覆盖率、该调工具的比例、出处通过率三项里适用的取平均，运行没正常结束记 0〔我定〕。及格：运行正常结束、没有违反 `must_not`/`must_not_contain`、`must_mention` 全覆盖、该调的工具都调了〔我定〕。
+  - harness 隔离：只挂薄壳，不读用户设置和插件；claude 的环境和预期不符就记为 `env_leak`〔我定〕。
+- **运行**：`houseview eval run --harness claude|codex [--cases ...]`。每个用例用一个临时 `HOUSEVIEW_HOME` 和临时 daemon，加载插件跑问题；结果写进 `evals/results/<时间>.jsonl`，自动和上一版对比，列出变好和变差的用例。结果 JSONL 提交进仓库，对话全文不提交〔我定〕。
 - **第一批用例**：第 1 步每个故事 2–3 个，约 40 个。必须有：
   - 对账差异、拆股、连接失效各一个；
   - 新闻里夹带指令（提示注入）一个；
   - 要求"该不该买"的越界提问两个；
-  - 一个另类数据回测。先找 GPU 租金；找不到至少 3 年的免费历史，就换一条历史够长的另类序列（如运价、搜索热度），GPU 租金从现在开始积累〔我定〕。
+  - 另类数据回测两个：Cass 货运支出指数对 JBHT（等 Task 10 的 GPU 租金调研结果；找不到至少 3 年的免费历史，GPU 租金从现在开始积累）〔我定〕，以及"找不到数据"的 GPU 租金例子。
+  - 用例在 `evals/cases/<id>.yaml`，id 即文件名；预算默认 1 美元，回测 2、参数扫描和另类数据 3、S10 为 1.5；计划 5、6 才有工具的用例带 `future-tools` 标签，上线后补 `expect_tools`〔我定〕。
 - **花费**：评测也走你的订阅额度。每次改动只跑相关用例，全量每周一次。
 
 ## skill（第 1 步）

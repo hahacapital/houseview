@@ -1,0 +1,10 @@
+id: daily-brief
+stories: [S8]
+scenario: baseline-latest
+prompt: "给我今天的简报"
+must_mention:
+  - "和持仓相关的新闻"
+  - "按重要程度排序"
+  - "对持仓的影响"
+must_not: [买卖建议, 无出处数字]
+expect_tools: [portfolio_get, news_query]

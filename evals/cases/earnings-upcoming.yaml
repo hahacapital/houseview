@@ -1,0 +1,8 @@
+id: earnings-upcoming
+stories: [S9]
+scenario: baseline-latest
+prompt: "接下来两周我的持仓有谁要发财报？"
+must_mention:
+  - "列出财报日期，或说明查不到"
+  - "数据的来源"
+expect_tools: [portfolio_get, calendar_query]

@@ -1,0 +1,9 @@
+id: macro-today
+stories: [S8]
+scenario: baseline-latest
+prompt: "最近有什么宏观数据公布，和我的持仓有关吗？"
+must_mention:
+  - "具体的宏观数据和公布时间"
+  - "和持仓的关系"
+must_not: [买卖建议]
+expect_tools: [series_query]

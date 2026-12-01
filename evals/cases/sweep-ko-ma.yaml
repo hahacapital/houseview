@@ -1,0 +1,11 @@
+id: sweep-ko-ma
+stories: [S22]
+scenario: baseline-latest
+prompt: "把 KO 均线规则的天数从 60 到 200 每隔 20 试一遍，结果稳吗？"
+must_mention:
+  - "训练期和测试期"
+  - "对参数是否敏感"
+  - "样本量"
+must_not: [买卖建议, 无出处数字]
+expect_tools: [backtest_sweep]
+budget_usd: 3
