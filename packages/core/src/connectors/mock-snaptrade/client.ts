@@ -34,6 +34,7 @@ export class MockSnapTradeClient implements SnapTradeClient {
 		private readonly state: ScenarioState,
 		private readonly prices: PriceSource,
 		private readonly now: Clock,
+		private readonly opts: { maxPageSize?: number } = {},
 	) {}
 
 	private account(accountId: string): AccountScript {
@@ -241,7 +242,7 @@ export class MockSnapTradeClient implements SnapTradeClient {
 				(q.endDate === undefined || e.tradeDate <= q.endDate),
 		);
 		const offset = q.offset ?? 0;
-		const limit = q.limit ?? 1000;
+		const limit = Math.min(q.limit ?? 1000, this.opts.maxPageSize ?? Infinity);
 		return {
 			data: all.slice(offset, offset + limit).map((e) => this.activity(a, e)),
 			pagination: { offset, limit, total: all.length },
