@@ -53,6 +53,8 @@ const cases: RefParts[] = [
 		asOf: "2026-01-02T00:00:00Z",
 	},
 	{ kind: "news", newsId: "n:1/2" },
+	{ kind: "bt", runId: "0123456789abcdef", pointer: "/result/metrics/sharpe" },
+	{ kind: "bt", runId: "0123456789abcdef", pointer: "/a~1b/~0c:d" },
 ];
 
 describe("refs", () => {
@@ -94,6 +96,20 @@ describe("refs", () => {
 				}),
 			).toThrow();
 		}
+	});
+	it("encodes bt as documented and validates the run id", () => {
+		expect(
+			makeRef({ kind: "bt", runId: "0123456789abcdef", pointer: "/result/x" }),
+		).toBe("bt:0123456789abcdef:%2Fresult%2Fx");
+		for (const runId of ["../../etc/passwd", "0123456789ABCDEF", "abc", ""])
+			expect(() => makeRef({ kind: "bt", runId, pointer: "/x" })).toThrow();
+		expect(() =>
+			makeRef({ kind: "bt", runId: "0123456789abcdef", pointer: "x" }),
+		).toThrow();
+		expect(() => parseRef("bt:..%2F..%2Fx:%2Fresult")).toThrow();
+		expect(() => parseRef("bt:0123456789abcdeg:%2Fresult")).toThrow();
+		expect(() => parseRef("bt:0123456789abcdef:result")).toThrow();
+		expect(() => parseRef("bt:0123456789abcdef")).toThrow();
 	});
 	it("rejects garbage", () => {
 		expect(() => parseRef("bogus")).toThrow();

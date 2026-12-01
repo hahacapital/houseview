@@ -1,5 +1,9 @@
 // Subpath import: the core barrel would pull in better-sqlite3 and the stores.
-import { DaemonNotRunning, rpc } from "@houseview/core/daemon/client";
+import {
+	DaemonNotRunning,
+	rpc,
+	toolCallTimeoutMs,
+} from "@houseview/core/daemon/client";
 import { TOOL_SPECS, toolJsonSchema } from "@houseview/protocol";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -57,11 +61,16 @@ export function createShim(o: { home: string; token?: string }): Server {
 
 	server.setRequestHandler(CallToolRequestSchema, async (req) => {
 		try {
-			const r = (await rpc(o.home, "tools.call", {
-				...auth,
-				name: req.params.name,
-				arguments: req.params.arguments ?? {},
-			})) as { result?: unknown };
+			const r = (await rpc(
+				o.home,
+				"tools.call",
+				{
+					...auth,
+					name: req.params.name,
+					arguments: req.params.arguments ?? {},
+				},
+				{ timeoutMs: toolCallTimeoutMs(req.params.name) },
+			)) as { result?: unknown };
 			return {
 				content: [
 					{ type: "text" as const, text: JSON.stringify(r.result ?? null) },

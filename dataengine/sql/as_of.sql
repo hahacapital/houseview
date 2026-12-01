@@ -10,7 +10,7 @@ FROM (
     o.vintage,
     ROW_NUMBER() OVER (
       PARTITION BY o.series_id, o.obs_date
-      ORDER BY o.available_at DESC, o.fetched_at DESC
+      ORDER BY o.available_at DESC, o.fetched_at DESC, o.vintage DESC
     ) AS rn
   FROM observations AS o
   WHERE o.series_id IN (SELECT value FROM json_each(:ids))

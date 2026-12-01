@@ -12,7 +12,12 @@ import { Decimal } from "decimal.js";
 import { afterEach, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { ensureLayout, houseviewHome } from "../src/paths.js";
-import { appendJsonl, atomicWriteText, readJsonl } from "../src/store/files.js";
+import {
+	appendJsonl,
+	atomicCreateText,
+	atomicWriteText,
+	readJsonl,
+} from "../src/store/files.js";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "hv-"));
 
@@ -139,4 +144,19 @@ test("appendJsonl terminates a complete but unterminated last line", () => {
 	writeFileSync(torn, '{"a"');
 	appendJsonl(torn, [{ a: 4 }]);
 	expect(readFileSync(torn, "utf8")).toBe('{"a":4}\n');
+});
+
+test("atomicCreateText writes once and never replaces", () => {
+	const d = join(tmp(), "runs");
+	const p = join(d, "r.json");
+	expect(atomicCreateText(p, "first")).toBe(true);
+	expect(atomicCreateText(p, "second")).toBe(false);
+	expect(readFileSync(p, "utf8")).toBe("first");
+	expect(readdirSync(d)).toEqual(["r.json"]); // no temp files left
+});
+
+test("ensureLayout creates runs/backtests", () => {
+	const h = tmp();
+	ensureLayout(h);
+	expect(readdirSync(join(h, "runs"))).toEqual(["backtests"]);
 });

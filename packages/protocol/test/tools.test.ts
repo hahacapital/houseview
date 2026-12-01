@@ -13,10 +13,12 @@ function spec(name: string) {
 }
 
 describe("tool specs", () => {
-	it("has exactly the 8 tools", () => {
+	it("has exactly the 10 tools", () => {
 		const names = TOOL_SPECS.map((t) => t.name);
 		expect([...names].sort()).toEqual(
 			[
+				"backtest_run",
+				"backtest_sweep",
 				"calendar_query",
 				"news_query",
 				"portfolio_changes",
@@ -28,6 +30,27 @@ describe("tool specs", () => {
 			].sort(),
 		);
 		expect(new Set(names).size).toBe(names.length);
+	});
+	it("backtest tools are in the backtest scope and warn they are not advice", () => {
+		for (const n of ["backtest_run", "backtest_sweep"]) {
+			expect(spec(n).scope).toBe("backtest");
+			expect(spec(n).description).toContain("不是投资建议");
+		}
+		const run = spec("backtest_run").input.parse({
+			rule: {
+				asset: "X",
+				signal: "1 > 0",
+				period: { start: "2026-01-01", end: "2026-02-01" },
+			},
+		}) as { rule: { costs: unknown } };
+		expect(run.rule.costs).toEqual({ fee_bps: 1, slippage_bps: 5 });
+		expect(spec("backtest_run").input.safeParse({ rule: {} }).success).toBe(
+			false,
+		);
+		expect(
+			(toolJsonSchema(spec("backtest_sweep")) as { required?: string[] })
+				.required,
+		).toEqual(expect.arrayContaining(["rule", "grid", "split"]));
 	});
 	it("json schemas are objects", () => {
 		for (const t of TOOL_SPECS)

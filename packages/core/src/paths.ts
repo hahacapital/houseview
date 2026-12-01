@@ -16,6 +16,7 @@ const LAYOUT = [
 	"kb/official",
 	"conclusions",
 	"runs",
+	"runs/backtests",
 	"run",
 	"logs",
 	"mock",

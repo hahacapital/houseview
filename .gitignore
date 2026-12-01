@@ -3,3 +3,8 @@ node_modules/
 dist/
 *.tsbuildinfo
 evals/scenarios/
+
+dataengine/.venv/
+**/__pycache__/
+dataengine/.ruff_cache/
+dataengine/.pytest_cache/
