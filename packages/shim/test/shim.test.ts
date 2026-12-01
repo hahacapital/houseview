@@ -1,0 +1,219 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { type Daemon, rpc, startDaemon } from "@houseview/core";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { createShim } from "../src/forward.js";
+
+const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+let runHome: string;
+let downHome: string;
+let daemon: Daemon;
+const clients: Client[] = [];
+
+beforeAll(async () => {
+	runHome = mkdtempSync(join(tmpdir(), "hv-s-"));
+	downHome = mkdtempSync(join(tmpdir(), "hv-s-"));
+	daemon = await startDaemon({ home: runHome });
+});
+afterEach(async () => {
+	for (const c of clients.splice(0)) await c.close();
+});
+afterAll(async () => {
+	await daemon.close();
+	rmSync(runHome, { recursive: true, force: true });
+	rmSync(downHome, { recursive: true, force: true });
+});
+
+async function connect(home: string, token?: string): Promise<Client> {
+	const env: Record<string, string> = {
+		PATH: process.env.PATH ?? "",
+		HOME: process.env.HOME ?? "",
+		HOUSEVIEW_HOME: home,
+	};
+	if (token) env.HOUSEVIEW_TOKEN = token;
+	const transport = new StdioClientTransport({
+		command: process.execPath,
+		args: ["--import", "tsx", MAIN],
+		env,
+		stderr: "ignore",
+	});
+	const client = new Client({ name: "test", version: "0.0.0" });
+	clients.push(client);
+	await client.connect(transport);
+	return client;
+}
+
+const text = (r: unknown): string =>
+	((r as { content: { text: string }[] }).content[0] as { text: string }).text;
+
+async function seriesToken(): Promise<string> {
+	const r = (await rpc(runHome, "token.issue", {
+		scopes: ["series"],
+		ttl_sec: 600,
+	})) as { token: string };
+	return r.token;
+}
+
+describe("daemon running", () => {
+	test("no token lists all 8 tools", async () => {
+		const c = await connect(runHome);
+		expect((await c.listTools()).tools).toHaveLength(8);
+	});
+	test("series token lists 2 tools", async () => {
+		const c = await connect(runHome, await seriesToken());
+		expect((await c.listTools()).tools).toHaveLength(2);
+	});
+	test("series_search succeeds, array result wrapped", async () => {
+		const c = await connect(runHome);
+		const r = await c.callTool({
+			name: "series_search",
+			arguments: { q: "CPI" },
+		});
+		expect(r.isError).toBeFalsy();
+		const parsed = JSON.parse(text(r));
+		expect(Array.isArray(parsed)).toBe(true);
+		expect(r.structuredContent).toEqual({ result: parsed });
+	});
+	test("every listed tool has object inputSchema", async () => {
+		const c = await connect(runHome);
+		for (const t of (await c.listTools()).tools)
+			expect(t.inputSchema.type).toBe("object");
+	});
+	test("bad token lists nothing", async () => {
+		const c = await connect(runHome, "hvt_bad.token");
+		expect((await c.listTools()).tools).toHaveLength(0);
+	});
+	test("out-of-scope tool is an error mentioning 范围", async () => {
+		const c = await connect(runHome, await seriesToken());
+		const r = await c.callTool({ name: "portfolio_get", arguments: {} });
+		expect(r.isError).toBe(true);
+		expect(text(r)).toContain("范围");
+	});
+});
+
+describe("daemon down", () => {
+	test("lists static 8 tools", async () => {
+		const c = await connect(downHome);
+		const tools = (await c.listTools()).tools;
+		expect(tools).toHaveLength(8);
+		for (const t of tools) expect(t.inputSchema.type).toBe("object");
+	});
+	test("call returns error with start hint", async () => {
+		const c = await connect(downHome);
+		const r = await c.callTool({
+			name: "series_search",
+			arguments: { q: "CPI" },
+		});
+		expect(r.isError).toBe(true);
+		expect(text(r)).toContain("houseview daemon start");
+	});
+	test("with a token lists nothing", async () => {
+		const c = await connect(downHome, "hvt_x.y");
+		expect((await c.listTools()).tools).toHaveLength(0);
+	});
+});
+
+describe("robustness", () => {
+	test("connection closed by daemon gives isError, shim survives", async () => {
+		const h = mkdtempSync(join(tmpdir(), "hv-s-"));
+		mkdirSync(join(h, "run"));
+		const srv = net.createServer((s) => s.destroy());
+		await new Promise<void>((r) =>
+			srv.listen(join(h, "run", "houseviewd.sock"), r),
+		);
+		try {
+			const c = await connect(h);
+			for (let i = 0; i < 2; i++) {
+				const r = await c.callTool({ name: "series_search", arguments: {} });
+				expect(r.isError).toBe(true);
+				expect(text(r).length).toBeGreaterThan(0);
+			}
+			expect((await c.listTools()).tools).toHaveLength(0);
+		} finally {
+			await new Promise((r) => srv.close(r));
+			rmSync(h, { recursive: true, force: true });
+		}
+	});
+	test("empty HOUSEVIEW_TOKEN exits 1 (fail closed, never main agent)", () => {
+		const r = spawnSync(process.execPath, ["--import", "tsx", MAIN], {
+			env: {
+				PATH: process.env.PATH,
+				HOME: process.env.HOME,
+				HOUSEVIEW_HOME: downHome,
+				HOUSEVIEW_TOKEN: "",
+			},
+			encoding: "utf8",
+		});
+		expect(r.status).toBe(1);
+		expect(r.stdout).toBe("");
+		expect(r.stderr).toContain("HOUSEVIEW_TOKEN");
+	});
+	test("createShim with an empty token sends it and gets nothing", async () => {
+		const server = createShim({ home: runHome, token: "" });
+		const [a, b] = InMemoryTransport.createLinkedPair();
+		await server.connect(a);
+		const c = new Client({ name: "test", version: "0.0.0" });
+		clients.push(c);
+		await c.connect(b);
+		expect((await c.listTools()).tools).toHaveLength(0);
+		const r = await c.callTool({ name: "series_search", arguments: {} });
+		expect(r.isError).toBe(true);
+		expect(text(r)).toContain("token");
+	});
+	test("shim module graph does not load core's storage (better-sqlite3)", () => {
+		const probe = (target: string) => {
+			const r = spawnSync(
+				process.execPath,
+				[
+					"--import",
+					"tsx",
+					"--input-type=module",
+					"-e",
+					`import { createRequire } from "node:module";
+const M = createRequire(import.meta.url)("node:module");
+await import(process.argv[1]);
+process.stdout.write(String(Object.keys(M._cache).some((k) => k.includes("better-sqlite3"))));`,
+					target,
+				],
+				{
+					encoding: "utf8",
+					cwd: fileURLToPath(new URL("..", import.meta.url)),
+				},
+			);
+			expect(r.status, r.stderr).toBe(0);
+			return r.stdout;
+		};
+		// Control: the full core barrel does load it, so the probe can see it.
+		expect(
+			probe(fileURLToPath(new URL("../../core/src/index.ts", import.meta.url))),
+		).toBe("true");
+		expect(
+			probe(fileURLToPath(new URL("../src/forward.ts", import.meta.url))),
+		).toBe("false");
+		// main.ts starts serving on import, so check its imports statically.
+		for (const f of ["../src/main.ts", "../src/forward.ts"])
+			expect(readFileSync(new URL(f, import.meta.url), "utf8")).not.toMatch(
+				/from "@houseview\/core"/,
+			);
+	});
+	test("empty HOUSEVIEW_HOME exits 1", () => {
+		const r = spawnSync(process.execPath, ["--import", "tsx", MAIN], {
+			env: {
+				PATH: process.env.PATH,
+				HOME: process.env.HOME,
+				HOUSEVIEW_HOME: "",
+			},
+			encoding: "utf8",
+		});
+		expect(r.status).toBe(1);
+		expect(r.stdout).toBe("");
+		expect(r.stderr).toContain("HOUSEVIEW_HOME");
+	});
+});

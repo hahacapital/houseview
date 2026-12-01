@@ -12,7 +12,10 @@ export class MissingSecret extends Error {
 /** Reads secrets from environment variables. Same signature as the future vault. */
 export class EnvSecretProvider implements SecretProvider {
 	constructor(
-		private readonly mapping: Record<string, string> = { fred: "FRED_API_KEY" },
+		private readonly mapping: Record<string, string> = {
+			fred: "FRED_API_KEY",
+			sec_user_agent: "SEC_USER_AGENT",
+		},
 	) {}
 
 	get(name: string, _caller: string): string {

@@ -11,7 +11,8 @@
 		"test:live": "vitest run live",
 		"typecheck": "tsc -b",
 		"lint": "biome check",
-		"houseview": "tsx packages/cli/src/main.ts"
+		"houseview": "tsx packages/cli/src/main.ts",
+		"houseview-mcp": "tsx packages/shim/src/main.ts"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.9",

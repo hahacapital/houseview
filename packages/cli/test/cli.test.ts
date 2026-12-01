@@ -3,7 +3,11 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PartialFetchError, SqliteSeriesStore } from "@houseview/core";
+import {
+	EventStore,
+	PartialFetchError,
+	SqliteSeriesStore,
+} from "@houseview/core";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { run } from "../src/main.js";
 
@@ -340,4 +344,156 @@ test("subprocess smoke: tsx main.ts init", () => {
 	expect(r.status).toBe(0);
 	expect(r.stdout.trim()).toBe(home);
 	expect(existsSync(join(home, "ledger/positions"))).toBe(true);
+});
+
+const fakeEvents =
+	(calls: unknown[][] = []) =>
+	() => [
+		{
+			id: "fake_news",
+			kind: "news" as const,
+			fetch: async (since: string, until?: string) => {
+				calls.push(["news", since, until]);
+				return [{}];
+			},
+			normalize: (_r: unknown[], fetchedAt: string) => ({
+				news: [
+					{
+						id: "fake:1",
+						source: "fake",
+						symbols: ["JNJ"],
+						title: "t",
+						summary: "s",
+						url: "http://x",
+						publishedAt: "2025-12-01T10:00:00Z",
+						availableAt: "2025-12-01T10:00:00Z",
+						fetchedAt,
+					},
+				],
+				calendar: [],
+			}),
+			test: async () => ({ ok: true, detail: "" }),
+		},
+		{
+			id: "fake_cal",
+			kind: "calendar" as const,
+			fetch: async (since: string, until?: string) => {
+				calls.push(["calendar", since, until]);
+				return [{}];
+			},
+			normalize: (_r: unknown[], fetchedAt: string) => ({
+				news: [],
+				calendar: [
+					{
+						id: "fake:c1",
+						source: "fake",
+						symbol: "JNJ",
+						kind: "earnings" as const,
+						eventDate: "2025-12-10",
+						timeOfDay: "pre" as const,
+						fiscalPeriod: null,
+						epsForecast: null,
+						availableAt: fetchedAt,
+						fetchedAt,
+					},
+					{
+						id: "fake:c2",
+						source: "fake",
+						symbol: "KO",
+						kind: "earnings" as const,
+						eventDate: "2025-12-11",
+						timeOfDay: "post" as const,
+						fiscalPeriod: null,
+						epsForecast: null,
+						availableAt: fetchedAt,
+						fetchedAt,
+					},
+				],
+			}),
+			test: async () => ({ ok: true, detail: "" }),
+		},
+	];
+
+test("news fetch runs only news connectors and reports the news count", async () => {
+	const calls: unknown[][] = [];
+	await run(
+		["news", "fetch", "--since", "2025-12-01", "--until", "2025-12-05"],
+		env(),
+		(s) => lines.push(s),
+		{ eventConnectors: fakeEvents(calls) as never },
+	);
+	expect(JSON.parse(lines.join("\n"))).toEqual([
+		{ connector: "fake_news", added: 1 },
+	]);
+	expect(calls).toEqual([["news", "2025-12-01", "2025-12-05"]]);
+	const store = new EventStore(join(home, "series", "series.sqlite"));
+	try {
+		expect(store.getNews("fake:1")?.title).toBe("t");
+	} finally {
+		store.close();
+	}
+});
+
+test("calendar fetch runs only calendar connectors, today (ET) and --days", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date("2025-12-09T03:00:00Z")); // Mon 22:00 ET 12-08
+	try {
+		const calls: unknown[][] = [];
+		await run(
+			["calendar", "fetch", "--days", "7"],
+			env(),
+			(s) => lines.push(s),
+			{ eventConnectors: fakeEvents(calls) as never },
+		);
+		expect(calls).toEqual([["calendar", "2025-12-08", "2025-12-15"]]);
+		expect(JSON.parse(lines.join("\n"))).toEqual([
+			{ connector: "fake_cal", added: 2 },
+		]);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+test("calendar fetch rejects --days outside 1..90", async () => {
+	for (const d of ["0", "91", "-1", "abc", "1.5"]) {
+		await expect(
+			run(["calendar", "fetch", "--days", d], env(), (s) => lines.push(s), {
+				eventConnectors: fakeEvents() as never,
+			}),
+		).rejects.toThrow(/1 to 90/);
+	}
+});
+
+test("news fetch reports a failing event connector and fails", async () => {
+	const failing = () => [
+		{
+			id: "boom",
+			kind: "news" as const,
+			fetch: async () => {
+				throw new Error("network down");
+			},
+			normalize: () => ({ news: [], calendar: [] }),
+			test: async () => ({ ok: false, detail: "" }),
+		},
+	];
+	await expect(
+		run(
+			["news", "fetch", "--since", "2025-12-01"],
+			env(),
+			(s) => lines.push(s),
+			{
+				eventConnectors: failing as never,
+			},
+		),
+	).rejects.toThrow(/boom \(network down\)/);
+	expect(JSON.parse(lines.join("\n"))).toEqual([
+		{ connector: "boom", error: "network down" },
+	]);
+});
+
+test("token issue rejects --ttl outside 1..86400 before contacting the daemon", async () => {
+	for (const ttl of ["0", "86401", "1e300", "-5", "9".repeat(400)])
+		await expect(
+			cli("token", "issue", "--scopes", "news", "--ttl", ttl),
+		).rejects.toThrow(/--ttl must be an integer from 1 to 86400/);
 });

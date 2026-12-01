@@ -1,0 +1,514 @@
+import {
+	createHash,
+	randomBytes,
+	randomUUID,
+	timingSafeEqual,
+} from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import type { Scope, UtcString } from "@houseview/protocol";
+import {
+	isSubset,
+	TOKEN_TTL_MAX_SEC,
+	TOKEN_TTL_MIN_SEC,
+} from "@houseview/protocol";
+import Database from "better-sqlite3";
+import type { DateTime } from "luxon";
+import { type Clock, isoUtc } from "../time.js";
+import type { InboxRow, OutboxRow } from "./queues.js";
+import * as q from "./queues.js";
+
+export class ScopeError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "ScopeError";
+	}
+}
+
+/** The parent token is invalid, expired, revoked or its attempt has ended. */
+export class InvalidParentToken extends ScopeError {
+	constructor() {
+		super("parent token is invalid");
+		this.name = "InvalidParentToken";
+	}
+}
+
+export class JobStateError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "JobStateError";
+	}
+}
+
+export type JobStatus =
+	| "queued"
+	| "running"
+	| "succeeded"
+	| "failed"
+	| "cancelled";
+export type { InboxRow, OutboxRow };
+export type AttemptStatus = "running" | "succeeded" | "failed" | "stale";
+
+export interface Job {
+	id: string;
+	kind: string;
+	key: string;
+	payload: unknown;
+	status: JobStatus;
+	maxAttempts: number;
+	createdAt: string;
+	updatedAt: string;
+}
+export interface Attempt {
+	id: string;
+	jobId: string;
+	n: number;
+	status: AttemptStatus;
+	pid: number | null;
+	tokenId: string | null;
+	sessionId: string | null;
+	startedAt: string;
+	endedAt: string | null;
+	costUsd: string | null;
+	error: string | null;
+}
+export interface TokenInfo {
+	id: string;
+	scopes: Scope[];
+	depth: number;
+	attemptId: string | null;
+	expiresAt: string;
+}
+
+const MAX_DEPTH = 2;
+const TOKEN_RE = /^hvt_([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta(schema_version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS jobs(
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','failed','cancelled')),
+  max_attempts INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS attempts(
+  id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), n INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('running','succeeded','failed','stale')),
+  pid INTEGER, token_id TEXT, session_id TEXT, started_at TEXT NOT NULL, ended_at TEXT,
+  cost_usd TEXT, error TEXT, UNIQUE(job_id,n));
+CREATE TABLE IF NOT EXISTS tokens(
+  id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, scopes TEXT NOT NULL, depth INTEGER NOT NULL,
+  parent_id TEXT, attempt_id TEXT, expires_at TEXT NOT NULL, revoked_at TEXT, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS inbox(
+  id INTEGER PRIMARY KEY, source TEXT NOT NULL, event_key TEXT NOT NULL, payload TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','processing','done','failed')),
+  received_at TEXT NOT NULL, processed_at TEXT, error TEXT, UNIQUE(source,event_key));
+CREATE TABLE IF NOT EXISTS outbox(
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, idem_key TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
+  job_id TEXT, attempt_id TEXT,
+  status TEXT NOT NULL CHECK(status IN ('pending','sending','done','failed')),
+  tries INTEGER NOT NULL DEFAULT 0, next_at TEXT, last_error TEXT, created_at TEXT NOT NULL, done_at TEXT);
+`;
+
+type Row = Record<string, unknown>;
+
+function toJob(r: Row): Job {
+	return {
+		id: r.id as string,
+		kind: r.kind as string,
+		key: r.key as string,
+		payload: JSON.parse(r.payload as string),
+		status: r.status as JobStatus,
+		maxAttempts: r.max_attempts as number,
+		createdAt: r.created_at as string,
+		updatedAt: r.updated_at as string,
+	};
+}
+function toAttempt(r: Row): Attempt {
+	return {
+		id: r.id as string,
+		jobId: r.job_id as string,
+		n: r.n as number,
+		status: r.status as AttemptStatus,
+		pid: (r.pid as number | null) ?? null,
+		tokenId: (r.token_id as string | null) ?? null,
+		sessionId: (r.session_id as string | null) ?? null,
+		startedAt: r.started_at as string,
+		endedAt: (r.ended_at as string | null) ?? null,
+		costUsd: (r.cost_usd as string | null) ?? null,
+		error: (r.error as string | null) ?? null,
+	};
+}
+const sha = (s: string) => createHash("sha256").update(s).digest();
+
+export class StateStore {
+	protected readonly db: Database.Database;
+	protected readonly clock: Clock;
+
+	constructor(path: string, clock: Clock) {
+		mkdirSync(dirname(path), { recursive: true });
+		this.clock = clock;
+		this.db = new Database(path);
+		this.db.pragma("journal_mode = WAL");
+		this.db.pragma("foreign_keys = ON");
+		this.db.exec(SCHEMA);
+		if (!this.db.prepare("SELECT 1 FROM meta").get())
+			this.db.prepare("INSERT INTO meta(schema_version) VALUES (1)").run();
+	}
+
+	close(): void {
+		this.db.close();
+	}
+
+	protected now(): string {
+		return isoUtc(this.clock());
+	}
+
+	/** Insert an outbox row; reusable inside a transaction. Idempotent on idemKey. */
+	protected insertOutbox(o: {
+		kind: string;
+		idemKey: string;
+		payload: unknown;
+		jobId?: string | null;
+		attemptId?: string | null;
+	}): boolean {
+		return q.outboxPut(this.db, this.now(), o.kind, o.idemKey, o.payload, {
+			jobId: o.jobId ?? undefined,
+			attemptId: o.attemptId ?? undefined,
+		});
+	}
+
+	/** Current time from the injected clock. */
+	clockNow(): DateTime {
+		return this.clock();
+	}
+
+	transaction<T>(fn: () => T): T {
+		return this.db.transaction(fn)();
+	}
+
+	inboxPut(source: string, eventKey: string, payload: unknown): boolean {
+		return q.inboxPut(this.db, this.now(), source, eventKey, payload);
+	}
+	inboxClaim(limit: number): InboxRow[] {
+		return q.inboxClaim(this.db, limit);
+	}
+	inboxDone(id: number, error?: string): void {
+		q.inboxDone(this.db, this.now(), id, error);
+	}
+	outboxPut(
+		kind: string,
+		idemKey: string,
+		payload: unknown,
+		link?: { jobId?: string; attemptId?: string },
+	): boolean {
+		return q.outboxPut(this.db, this.now(), kind, idemKey, payload, link);
+	}
+	outboxClaim(limit: number, kinds?: string[]): OutboxRow[] {
+		return q.outboxClaim(this.db, this.now(), limit, kinds);
+	}
+	outboxDone(id: number): void {
+		q.outboxDone(this.db, this.now(), id);
+	}
+	outboxFail(id: number, error: string, retryAt: UtcString | null): void {
+		q.outboxFail(this.db, id, error, retryAt);
+	}
+	getInbox(id: number): InboxRow | null {
+		return q.getInbox(this.db, id);
+	}
+	getOutbox(id: number): OutboxRow | null {
+		return q.getOutbox(this.db, id);
+	}
+	outboxResetSending(): number {
+		return q.outboxResetSending(this.db);
+	}
+	inboxResetProcessing(): number {
+		return q.inboxResetProcessing(this.db);
+	}
+
+	listRunningAttempts(): Attempt[] {
+		return (
+			this.db
+				.prepare("SELECT * FROM attempts WHERE status='running' ORDER BY rowid")
+				.all() as Row[]
+		).map(toAttempt);
+	}
+
+	enqueueJob(j: {
+		kind: string;
+		key: string;
+		payload: unknown;
+		maxAttempts?: number;
+	}): Job {
+		return this.db.transaction(() => {
+			const existing = this.db
+				.prepare("SELECT * FROM jobs WHERE key=?")
+				.get(j.key) as Row | undefined;
+			if (existing) return toJob(existing);
+			const now = this.now();
+			const id = randomUUID();
+			this.db
+				.prepare(
+					"INSERT INTO jobs(id,kind,key,payload,status,max_attempts,created_at,updated_at) VALUES (?,?,?,?,'queued',?,?,?)",
+				)
+				.run(
+					id,
+					j.kind,
+					j.key,
+					JSON.stringify(j.payload),
+					j.maxAttempts ?? 3,
+					now,
+					now,
+				);
+			return this.getJob(id) as Job;
+		})();
+	}
+
+	getJob(id: string): Job | null {
+		const r = this.db.prepare("SELECT * FROM jobs WHERE id=?").get(id) as
+			| Row
+			| undefined;
+		return r ? toJob(r) : null;
+	}
+
+	listJobs(status?: JobStatus): Job[] {
+		const rows = status
+			? this.db
+					.prepare(
+						"SELECT * FROM jobs WHERE status=? ORDER BY created_at, rowid",
+					)
+					.all(status)
+			: this.db.prepare("SELECT * FROM jobs ORDER BY created_at, rowid").all();
+		return (rows as Row[]).map(toJob);
+	}
+
+	getAttempt(id: string): Attempt | null {
+		const r = this.db.prepare("SELECT * FROM attempts WHERE id=?").get(id) as
+			| Row
+			| undefined;
+		return r ? toAttempt(r) : null;
+	}
+
+	startAttempt(
+		jobId: string,
+		o: {
+			scopes: Scope[];
+			ttlSec: number;
+			parentToken?: string;
+			spawn?: unknown;
+		},
+	): { attempt: Attempt; token: string } {
+		return this.db.transaction(() => {
+			const j = this.getJob(jobId);
+			if (j && j.status !== "queued")
+				throw new JobStateError(`job ${jobId} is ${j.status}, not queued`);
+			const now = this.now();
+			const attemptId = randomUUID();
+			const n =
+				((
+					this.db
+						.prepare("SELECT MAX(n) m FROM attempts WHERE job_id=?")
+						.get(jobId) as { m: number | null }
+				).m ?? 0) + 1;
+			// FK on job_id makes a missing job throw here, rolling everything back.
+			this.db
+				.prepare(
+					"INSERT INTO attempts(id,job_id,n,status,started_at) VALUES (?,?,?,'running',?)",
+				)
+				.run(attemptId, jobId, n, now);
+			const { id: tokenId, token } = this.issueTokenRow({
+				scopes: o.scopes,
+				ttlSec: o.ttlSec,
+				parentToken: o.parentToken,
+				attemptId,
+			});
+			this.db
+				.prepare("UPDATE attempts SET token_id=? WHERE id=?")
+				.run(tokenId, attemptId);
+			this.db
+				.prepare("UPDATE jobs SET status='running', updated_at=? WHERE id=?")
+				.run(now, jobId);
+			if (o.spawn !== undefined)
+				this.insertOutbox({
+					kind: "spawn",
+					idemKey: `spawn:${attemptId}`,
+					payload: o.spawn,
+					jobId,
+					attemptId,
+				});
+			return { attempt: this.getAttempt(attemptId) as Attempt, token };
+		})();
+	}
+
+	setAttemptPid(id: string, pid: number): void {
+		this.db.prepare("UPDATE attempts SET pid=? WHERE id=?").run(pid, id);
+	}
+
+	setAttemptSession(id: string, sessionId: string): void {
+		this.db
+			.prepare("UPDATE attempts SET session_id=? WHERE id=?")
+			.run(sessionId, id);
+	}
+
+	finishAttempt(
+		id: string,
+		r: { status: "succeeded" | "failed"; costUsd?: string; error?: string },
+	): boolean {
+		return this.db.transaction(() => {
+			if (this.getAttempt(id)?.status !== "running") return false;
+			this.settleAttempt(id, r.status, r);
+			return true;
+		})();
+	}
+
+	/**
+	 * Close a running attempt: revoke its tokens and move the job on
+	 * (queued while attempts remain, else failed; cancelled jobs stay cancelled).
+	 * "stale" is treated like "failed" for the job transition.
+	 * Returns the job's resulting status. Caller must hold a transaction.
+	 */
+	settleAttempt(
+		id: string,
+		status: "succeeded" | "failed" | "stale",
+		r: { costUsd?: string; error?: string } = {},
+	): JobStatus {
+		const a = this.getAttempt(id) as Attempt;
+		const now = this.now();
+		this.db
+			.prepare(
+				"UPDATE attempts SET status=?, ended_at=?, cost_usd=?, error=? WHERE id=?",
+			)
+			.run(status, now, r.costUsd ?? null, r.error ?? null, id);
+		this.db
+			.prepare(
+				"UPDATE tokens SET revoked_at=? WHERE attempt_id=? AND revoked_at IS NULL",
+			)
+			.run(now, id);
+		const job = this.getJob(a.jobId) as Job;
+		if (job.status === "cancelled") return "cancelled";
+		const next: JobStatus =
+			status === "succeeded"
+				? "succeeded"
+				: a.n < job.maxAttempts
+					? "queued"
+					: "failed";
+		this.db
+			.prepare("UPDATE jobs SET status=?, updated_at=? WHERE id=?")
+			.run(next, now, a.jobId);
+		return next;
+	}
+
+	issueToken(o: {
+		scopes: Scope[];
+		ttlSec: number;
+		parentToken?: string;
+		attemptId?: string;
+	}): string {
+		return this.issueTokenRow(o).token;
+	}
+
+	private issueTokenRow(o: {
+		scopes: Scope[];
+		ttlSec: number;
+		parentToken?: string;
+		attemptId?: string;
+	}): { id: string; token: string } {
+		if (
+			!Number.isInteger(o.ttlSec) ||
+			o.ttlSec < TOKEN_TTL_MIN_SEC ||
+			o.ttlSec > TOKEN_TTL_MAX_SEC
+		)
+			throw new RangeError(
+				`ttlSec must be an integer from ${TOKEN_TTL_MIN_SEC} to ${TOKEN_TTL_MAX_SEC}`,
+			);
+		let depth = 1;
+		let parentId: string | null = null;
+		let parentExpires: string | null = null;
+		let attemptId = o.attemptId ?? null;
+		if (o.parentToken !== undefined) {
+			const p = this.verifyToken(o.parentToken);
+			if (!p) throw new InvalidParentToken();
+			if (!isSubset(o.scopes, p.scopes))
+				throw new ScopeError("scopes exceed parent token");
+			depth = p.depth + 1;
+			parentId = p.id;
+			parentExpires = p.expiresAt;
+			// A child dies with its parent's attempt (also enforced via the chain).
+			attemptId ??= p.attemptId;
+			if (depth > MAX_DEPTH) throw new ScopeError("token depth exceeded");
+		}
+		const id = randomUUID();
+		const secret = randomBytes(32).toString("base64url");
+		const now = this.clock();
+		const exp = now.plus({ seconds: o.ttlSec });
+		if (!exp.isValid) throw new RangeError("token expiry is not a valid time");
+		let expires = isoUtc(exp);
+		if (parentExpires !== null && parentExpires < expires)
+			expires = parentExpires;
+		this.db
+			.prepare(
+				"INSERT INTO tokens(id,secret_hash,scopes,depth,parent_id,attempt_id,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
+			)
+			.run(
+				id,
+				sha(secret).toString("hex"),
+				JSON.stringify(o.scopes),
+				depth,
+				parentId,
+				attemptId,
+				expires,
+				isoUtc(now),
+			);
+		return { id, token: `hvt_${id}.${secret}` };
+	}
+
+	verifyToken(token: string): TokenInfo | null {
+		const m = TOKEN_RE.exec(token);
+		if (!m) return null;
+		const [, id, secret] = m as unknown as [string, string, string];
+		const r = this.db.prepare("SELECT * FROM tokens WHERE id=?").get(id) as
+			| Row
+			| undefined;
+		if (!r) return null;
+		const want = Buffer.from(r.secret_hash as string, "hex");
+		const got = sha(secret);
+		if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
+		// The token and every ancestor must be live: not revoked, not expired,
+		// and any bound attempt still running. Fail closed on a broken chain.
+		const now = this.now();
+		let cur: Row | undefined = r;
+		for (let hop = 0; ; hop++) {
+			if (!this.tokenRowLive(cur, now)) return null;
+			const parent = (cur.parent_id as string | null) ?? null;
+			if (parent === null) break;
+			if (hop >= MAX_DEPTH) return null;
+			cur = this.db.prepare("SELECT * FROM tokens WHERE id=?").get(parent) as
+				| Row
+				| undefined;
+			if (!cur) return null;
+		}
+		const attemptId = (r.attempt_id as string | null) ?? null;
+		return {
+			id,
+			scopes: JSON.parse(r.scopes as string) as Scope[],
+			depth: r.depth as number,
+			attemptId,
+			expiresAt: r.expires_at as string,
+		};
+	}
+
+	private tokenRowLive(r: Row, now: string): boolean {
+		if (r.revoked_at) return false;
+		if ((r.expires_at as string) <= now) return false;
+		const attemptId = (r.attempt_id as string | null) ?? null;
+		if (attemptId && this.getAttempt(attemptId)?.status !== "running")
+			return false;
+		return true;
+	}
+
+	revokeToken(id: string): void {
+		this.db
+			.prepare(
+				"UPDATE tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+			)
+			.run(this.now(), id);
+	}
+}

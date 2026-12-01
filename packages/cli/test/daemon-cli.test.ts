@@ -1,0 +1,84 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, expect, test } from "vitest";
+
+const main = join(
+	dirname(fileURLToPath(import.meta.url)),
+	"..",
+	"src",
+	"main.ts",
+);
+let home: string;
+
+function hv(...args: string[]) {
+	const r = spawnSync(
+		process.execPath,
+		[...process.execArgv, "--import", "tsx", main, ...args],
+		{
+			env: { ...process.env, HOUSEVIEW_HOME: home },
+			encoding: "utf8",
+			timeout: 25_000,
+		},
+	);
+	return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+beforeAll(() => {
+	home = mkdtempSync(join(tmpdir(), "hv-c-"));
+});
+
+afterAll(() => {
+	try {
+		const pid = Number(
+			readFileSync(join(home, "run", "houseviewd.lock"), "utf8"),
+		);
+		if (pid > 0) process.kill(pid, "SIGKILL");
+	} catch {
+		/* already stopped */
+	}
+	rmSync(home, { recursive: true, force: true });
+});
+
+test("daemon lifecycle, tool call and token scoping", {
+	timeout: 90_000,
+}, () => {
+	expect(hv("daemon", "status").code).toBe(1);
+
+	const start = hv("daemon", "start");
+	expect(start.code, start.err).toBe(0);
+	expect(start.out).toMatch(/\d+/);
+	expect(hv("daemon", "status").code).toBe(0);
+
+	const call = hv("tool", "call", "portfolio_get");
+	expect(call.code, call.err).toBe(0);
+	expect(JSON.parse(call.out).holdings).toEqual([]);
+
+	const tok = hv("token", "issue", "--scopes", "news");
+	expect(tok.code, tok.err).toBe(0);
+	const token = tok.out.trim();
+	expect(token).toMatch(/^hvt_/);
+	const denied = hv("tool", "call", "portfolio_get", "--token", token);
+	expect(denied.code).not.toBe(0);
+	expect(denied.err).toContain("-32002");
+
+	const again = hv("daemon", "start");
+	expect(again.code).toBe(0);
+	expect(again.out).toContain("already running");
+
+	const stop = hv("daemon", "stop");
+	expect(stop.code, stop.err).toBe(0);
+	expect(hv("daemon", "status").code).toBe(1);
+	// stop returned only after the old process exited, so a restart is clean.
+	const pid1 = Number(start.out.trim());
+	expect(() => process.kill(pid1, 0)).toThrow();
+	const restart = hv("daemon", "start");
+	expect(restart.code, restart.err).toBe(0);
+	expect(restart.out).not.toContain("already running");
+	expect(Number(restart.out.trim())).not.toBe(pid1);
+	const stop2 = hv("daemon", "stop");
+	expect(stop2.code, stop2.err).toBe(0);
+	expect(() => process.kill(Number(restart.out.trim()), 0)).toThrow();
+});

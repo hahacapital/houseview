@@ -8,6 +8,7 @@ export function houseviewHome(): string {
 
 const LAYOUT = [
 	"config",
+	"state",
 	"vault",
 	"ledger/positions",
 	"series/connectors",

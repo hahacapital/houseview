@@ -1,0 +1,218 @@
+[
+	{
+		"name": "not visible before available_at",
+		"rows": [
+			{
+				"id": "a",
+				"source": "t",
+				"symbols": ["AAPL"],
+				"title": "T a",
+				"summary": "S",
+				"url": "https://example.com/a",
+				"publishedAt": "2024-03-01T10:00:00Z",
+				"availableAt": "2024-03-01T10:00:00Z",
+				"fetchedAt": "2024-03-01T10:00:00Z"
+			},
+			{
+				"id": "b",
+				"source": "t",
+				"symbols": ["AAPL"],
+				"title": "T b",
+				"summary": "S",
+				"url": "https://example.com/b",
+				"publishedAt": "2024-03-02T09:00:00Z",
+				"availableAt": "2024-03-02T09:00:00Z",
+				"fetchedAt": "2024-03-02T09:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": null,
+			"since": "2024-03-01T00:00:00Z",
+			"asOf": "2024-03-01T12:00:00Z",
+			"limit": 10
+		},
+		"expect": ["a"]
+	},
+	{
+		"name": "item matching two symbols returned once, newest first",
+		"rows": [
+			{
+				"id": "a",
+				"source": "t",
+				"symbols": ["AAPL", "MSFT"],
+				"title": "T a",
+				"summary": "S",
+				"url": "https://example.com/a",
+				"publishedAt": "2024-03-01T10:00:00Z",
+				"availableAt": "2024-03-01T10:00:00Z",
+				"fetchedAt": "2024-03-01T10:00:00Z"
+			},
+			{
+				"id": "b",
+				"source": "t",
+				"symbols": ["MSFT"],
+				"title": "T b",
+				"summary": "S",
+				"url": "https://example.com/b",
+				"publishedAt": "2024-03-01T11:00:00Z",
+				"availableAt": "2024-03-01T11:00:00Z",
+				"fetchedAt": "2024-03-01T11:00:00Z"
+			},
+			{
+				"id": "c",
+				"source": "t",
+				"symbols": ["GOOG"],
+				"title": "T c",
+				"summary": "S",
+				"url": "https://example.com/c",
+				"publishedAt": "2024-03-01T12:00:00Z",
+				"availableAt": "2024-03-01T12:00:00Z",
+				"fetchedAt": "2024-03-01T12:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": ["AAPL", "MSFT"],
+			"since": "2024-03-01T00:00:00Z",
+			"asOf": "2024-03-02T00:00:00Z",
+			"limit": 10
+		},
+		"expect": ["b", "a"]
+	},
+	{
+		"name": "until and since boundaries are inclusive",
+		"rows": [
+			{
+				"id": "a",
+				"source": "t",
+				"symbols": ["X"],
+				"title": "T a",
+				"summary": "S",
+				"url": "https://example.com/a",
+				"publishedAt": "2024-03-01T00:00:00Z",
+				"availableAt": "2024-03-01T00:00:00Z",
+				"fetchedAt": "2024-03-01T00:00:00Z"
+			},
+			{
+				"id": "b",
+				"source": "t",
+				"symbols": ["X"],
+				"title": "T b",
+				"summary": "S",
+				"url": "https://example.com/b",
+				"publishedAt": "2024-03-05T00:00:00Z",
+				"availableAt": "2024-03-05T00:00:00Z",
+				"fetchedAt": "2024-03-05T00:00:00Z"
+			},
+			{
+				"id": "c",
+				"source": "t",
+				"symbols": ["X"],
+				"title": "T c",
+				"summary": "S",
+				"url": "https://example.com/c",
+				"publishedAt": "2024-03-05T00:00:01Z",
+				"availableAt": "2024-03-05T00:00:01Z",
+				"fetchedAt": "2024-03-05T00:00:01Z"
+			},
+			{
+				"id": "d",
+				"source": "t",
+				"symbols": ["X"],
+				"title": "T d",
+				"summary": "S",
+				"url": "https://example.com/d",
+				"publishedAt": "2024-02-29T23:59:59Z",
+				"availableAt": "2024-02-29T23:59:59Z",
+				"fetchedAt": "2024-02-29T23:59:59Z"
+			}
+		],
+		"query": {
+			"symbols": ["X"],
+			"since": "2024-03-01T00:00:00Z",
+			"until": "2024-03-05T00:00:00Z",
+			"asOf": "2024-04-01T00:00:00Z",
+			"limit": 10
+		},
+		"expect": ["b", "a"]
+	},
+	{
+		"name": "visible exactly at available_at and limit applies",
+		"rows": [
+			{
+				"id": "a",
+				"source": "t",
+				"symbols": ["X"],
+				"title": "T a",
+				"summary": "S",
+				"url": "https://example.com/a",
+				"publishedAt": "2024-03-01T00:00:00Z",
+				"availableAt": "2024-03-01T00:00:00Z",
+				"fetchedAt": "2024-03-01T00:00:00Z"
+			},
+			{
+				"id": "b",
+				"source": "t",
+				"symbols": ["X"],
+				"title": "T b",
+				"summary": "S",
+				"url": "https://example.com/b",
+				"publishedAt": "2024-03-02T00:00:00Z",
+				"availableAt": "2024-03-02T00:00:00Z",
+				"fetchedAt": "2024-03-02T00:00:00Z"
+			},
+			{
+				"id": "c",
+				"source": "t",
+				"symbols": ["X"],
+				"title": "T c",
+				"summary": "S",
+				"url": "https://example.com/c",
+				"publishedAt": "2024-03-03T00:00:00Z",
+				"availableAt": "2024-03-03T00:00:00Z",
+				"fetchedAt": "2024-03-03T00:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": ["X"],
+			"since": "2024-03-01T00:00:00Z",
+			"asOf": "2024-03-02T00:00:00Z",
+			"limit": 1
+		},
+		"expect": ["b"]
+	},
+	{
+		"name": "future-dated published_at is visible from fetch time",
+		"rows": [
+			{
+				"id": "a",
+				"source": "t",
+				"symbols": ["X"],
+				"title": "T a",
+				"summary": "S",
+				"url": "https://example.com/a",
+				"publishedAt": "2024-03-01T10:00:00Z",
+				"availableAt": "2024-03-01T10:00:00Z",
+				"fetchedAt": "2024-03-01T10:00:00Z"
+			},
+			{
+				"id": "f",
+				"source": "t",
+				"symbols": ["X"],
+				"title": "T f",
+				"summary": "S",
+				"url": "https://example.com/f",
+				"publishedAt": "2024-03-03T09:00:00Z",
+				"availableAt": "2024-03-02T09:00:00Z",
+				"fetchedAt": "2024-03-02T09:00:00Z"
+			}
+		],
+		"query": {
+			"symbols": ["X"],
+			"since": "2024-03-01T00:00:00Z",
+			"until": "2024-03-04T00:00:00Z",
+			"asOf": "2024-03-02T12:00:00Z",
+			"limit": 10
+		},
+		"expect": ["f", "a"]
+	}
+]

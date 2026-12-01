@@ -1,0 +1,43 @@
+{
+	"data": {
+		"asOf": "Tue, Oct 14, 2026",
+		"headers": {},
+		"rows": [
+			{
+				"symbol": "JNJ",
+				"name": "Johnson & Johnson",
+				"time": "time-pre-market",
+				"epsForecast": "$2.41",
+				"fiscalQuarterEnding": "Sep/2026",
+				"noOfEsts": "12",
+				"lastYearEPS": "$2.66",
+				"lastYearRptDt": "10/15/2025",
+				"marketCap": "$380,000,000,000"
+			},
+			{
+				"symbol": "KO",
+				"name": "Coca-Cola Co",
+				"time": "time-after-hours",
+				"epsForecast": "($0.12)",
+				"fiscalQuarterEnding": "Sep/2026",
+				"noOfEsts": "9",
+				"lastYearEPS": "$0.77",
+				"lastYearRptDt": "10/21/2025",
+				"marketCap": "$300,000,000,000"
+			},
+			{
+				"symbol": "PG",
+				"name": "Procter & Gamble",
+				"time": "time-not-supplied",
+				"epsForecast": "",
+				"fiscalQuarterEnding": "",
+				"noOfEsts": "0",
+				"lastYearEPS": "",
+				"lastYearRptDt": "",
+				"marketCap": ""
+			}
+		]
+	},
+	"message": null,
+	"status": { "rCode": 200, "bCodeMessage": null, "developerMessage": null }
+}
