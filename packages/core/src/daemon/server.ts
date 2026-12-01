@@ -15,6 +15,7 @@ import {
 	zRpcRequest,
 } from "@houseview/protocol";
 import { DateTime } from "luxon";
+import { DataEngine } from "../dataengine/supervisor.js";
 import { ensureLayout } from "../paths.js";
 import { OutboxDispatcher } from "../state/dispatch.js";
 import type { OutboxRow } from "../state/queues.js";
@@ -50,6 +51,11 @@ export interface StartOptions {
 	clock?: Clock;
 	isAlive?: (pid: number) => boolean;
 	handlers?: Record<string, OutboxHandler>;
+	/**
+	 * Test seam: the DataEngine subprocess command (defaults to `uv run ...
+	 * houseview_dataengine --db <home>/series/series.sqlite`).
+	 */
+	dataengineCommand?: string[];
 	/**
 	 * @internal Test-only hooks to simulate races deterministically.
 	 * Not part of the supported API.
@@ -137,6 +143,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 	let state: StateStore | undefined;
 	let series: SqliteSeriesStore | undefined;
 	let events: EventStore | undefined;
+	let dataengine: DataEngine | undefined;
 	let server: net.Server | undefined;
 	let timer: NodeJS.Timeout | undefined;
 	let ticking: Promise<void> | undefined;
@@ -167,6 +174,11 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 						/* already gone */
 					}
 				}
+				try {
+					await dataengine?.close();
+				} catch {
+					/* best effort */
+				}
 				for (const c of [state, series, events]) {
 					try {
 						c?.close();
@@ -190,11 +202,18 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 		state = new StateStore(join(home, "state", "state.sqlite"), clock);
 		series = new SqliteSeriesStore(seriesPath);
 		events = new EventStore(seriesPath);
+		// No subprocess until the first backtest call.
+		dataengine = new DataEngine({
+			dbPath: seriesPath,
+			command: o.dataengineCommand,
+		});
 		const ctx: ToolContext = {
 			ledger: new Ledger(home),
 			series,
 			events,
 			clock,
+			dataengine,
+			home,
 		};
 		const recovered = recover(state, isAlive);
 		const store = state;

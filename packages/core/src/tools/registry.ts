@@ -6,7 +6,12 @@ import {
 	type ToolSpec,
 } from "@houseview/protocol";
 import { ZodError } from "zod";
-import { ToolArgError, type ToolContext } from "./context.js";
+import {
+	DataEngineError,
+	DataEngineUnavailable,
+} from "../dataengine/supervisor.js";
+import { backtestRun, backtestSweep } from "./backtest.js";
+import { ToolArgError, type ToolContext, ToolFailed } from "./context.js";
 import { calendarQuery, newsQuery, seriesQuery, seriesSearch } from "./data.js";
 import {
 	portfolioChanges,
@@ -63,7 +68,11 @@ const HANDLERS: Record<string, Handler> = {
 	series_query: seriesQuery,
 	news_query: newsQuery,
 	calendar_query: calendarQuery,
+	backtest_run: backtestRun,
+	backtest_sweep: backtestSweep,
 };
+
+const MAX_ENGINE_MESSAGE = 500;
 
 export async function callTool(
 	ctx: ToolContext,
@@ -86,6 +95,18 @@ export async function callTool(
 		if (e instanceof ToolError) throw e;
 		if (e instanceof ToolArgError)
 			throw new ToolError("invalid_args", e.message);
+		if (e instanceof ToolFailed) throw new ToolError("failed", e.message);
+		if (e instanceof DataEngineUnavailable)
+			throw new ToolError("failed", `DataEngine 不可用：${e.reason}`);
+		if (e instanceof DataEngineError) {
+			// -32602 messages are the engine's own rule errors, written to be shown.
+			if (e.code === RPC_ERR.params)
+				throw new ToolError(
+					"invalid_args",
+					e.message.slice(0, MAX_ENGINE_MESSAGE),
+				);
+			throw new ToolError("failed", "DataEngine 执行失败");
+		}
 		if (e instanceof ZodError)
 			throw new ToolError(
 				"invalid_args",

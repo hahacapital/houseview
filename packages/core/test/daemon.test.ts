@@ -110,7 +110,7 @@ describe("daemon", () => {
 	test("tools.list is scope filtered", async () => {
 		const d = await start();
 		const all = await rpc(d, "tools.list", {});
-		expect(all.result.tools).toHaveLength(8);
+		expect(all.result.tools).toHaveLength(10);
 		expect(all.result.tools[0].inputSchema).toBeTypeOf("object");
 		const store = openStore();
 		const tok = store.issueToken({ scopes: ["series"], ttlSec: 600 });
@@ -149,6 +149,29 @@ describe("daemon", () => {
 		});
 		expect(r.error).toBeUndefined();
 		expect(r.result).toHaveProperty("result");
+	});
+
+	test("a DataEngine that exits at once fails the tool with -32003, daemon keeps answering", async () => {
+		const d = await startDaemon({
+			home,
+			clock,
+			dataengineCommand: [process.execPath, "-e", "process.exit(3)"],
+		});
+		daemons.push(d);
+		const r = await rpc(d, "tools.call", {
+			name: "backtest_run",
+			arguments: {
+				rule: {
+					asset: "TST",
+					signal: "1 > 0",
+					period: { start: "2026-01-05", end: "2026-01-16" },
+				},
+			},
+		});
+		expect(r.error?.code).toBe(-32003);
+		expect(r.error?.message).toMatch(/^DataEngine 不可用：/);
+		const s = await rpc(d, "daemon.status", {});
+		expect(s.result.pid).toBe(process.pid);
 	});
 
 	test("revoked token is unauthorized", async () => {

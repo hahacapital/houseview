@@ -19,6 +19,8 @@ function mk(): ToolContext {
 		series: new SqliteSeriesStore(":memory:"),
 		events: new EventStore(":memory:"),
 		clock: () => atEt("2026-07-20", "12:00"),
+		dataengine: undefined as never,
+		home: "",
 	};
 }
 function collectNums(v: unknown, out: Num[] = []): Num[] {

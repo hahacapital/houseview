@@ -31,6 +31,8 @@ beforeAll(async () => {
 		series: undefined as never,
 		events: undefined as unknown as EventStore,
 		clock: () => atEt("2026-07-20", "12:00"),
+		dataengine: undefined as never,
+		home: "",
 	};
 }, 120000);
 

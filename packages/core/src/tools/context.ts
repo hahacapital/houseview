@@ -1,4 +1,5 @@
 import type { UtcString } from "@houseview/protocol";
+import type { DataEngine } from "../dataengine/supervisor.js";
 import type { EventStore } from "../store/events.js";
 import type { Ledger } from "../store/ledger.js";
 import type { SeriesStore } from "../store/series.js";
@@ -9,6 +10,10 @@ export interface ToolContext {
 	series: SeriesStore;
 	events: EventStore;
 	clock: Clock;
+	/** Backtest engine; the subprocess starts on first call. */
+	dataengine: DataEngine;
+	/** HOUSEVIEW_HOME: backtest run records live under <home>/runs/backtests. */
+	home: string;
 }
 
 /**
@@ -25,5 +30,13 @@ export class ToolArgError extends Error {
 	constructor(message: string) {
 		super(message);
 		this.name = "ToolArgError";
+	}
+}
+
+/** Thrown by tools for a failure whose message is safe to show; callTool maps it to failed. */
+export class ToolFailed extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "ToolFailed";
 	}
 }

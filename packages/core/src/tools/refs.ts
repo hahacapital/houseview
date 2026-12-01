@@ -1,5 +1,6 @@
 import { decimalString, parseRef } from "@houseview/protocol";
 import type { Decimal } from "decimal.js";
+import { readRunValue } from "./backtest.js";
 import type { ToolContext } from "./context.js";
 import { clean, MAX_TITLE } from "./data.js";
 import { portfolioChanges, portfolioGet } from "./portfolio.js";
@@ -14,7 +15,7 @@ export class RefNotFound extends Error {
 const str = (d: Decimal | null): string | null =>
 	d === null ? null : decimalString(d);
 
-/** Recomputes the value a ref points at, from the ledger. */
+/** Recomputes the value a ref points at, from the ledger, stores or run records. */
 export function resolveRef(
 	ctx: ToolContext,
 	ref: string,
@@ -89,6 +90,12 @@ export function resolveRef(
 			const n = ctx.events.getNews(p.newsId);
 			if (n === null) throw miss();
 			return clean(n.title, MAX_TITLE);
+		}
+		case "bt": {
+			// parseRef has checked the run id, so the path cannot leave runs/backtests
+			const v = readRunValue(ctx.home, p.runId, p.pointer);
+			if (v === undefined) throw miss();
+			return v;
 		}
 		default:
 			throw miss();

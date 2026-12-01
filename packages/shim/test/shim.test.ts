@@ -62,9 +62,9 @@ async function seriesToken(): Promise<string> {
 }
 
 describe("daemon running", () => {
-	test("no token lists all 8 tools", async () => {
+	test("no token lists all 10 tools", async () => {
 		const c = await connect(runHome);
-		expect((await c.listTools()).tools).toHaveLength(8);
+		expect((await c.listTools()).tools).toHaveLength(10);
 	});
 	test("series token lists 2 tools", async () => {
 		const c = await connect(runHome, await seriesToken());
@@ -99,10 +99,10 @@ describe("daemon running", () => {
 });
 
 describe("daemon down", () => {
-	test("lists static 8 tools", async () => {
+	test("lists static 10 tools", async () => {
 		const c = await connect(downHome);
 		const tools = (await c.listTools()).tools;
-		expect(tools).toHaveLength(8);
+		expect(tools).toHaveLength(10);
 		for (const t of tools) expect(t.inputSchema.type).toBe("object");
 	});
 	test("call returns error with start hint", async () => {

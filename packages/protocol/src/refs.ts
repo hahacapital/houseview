@@ -50,7 +50,18 @@ export type RefParts =
 			field: "expected" | "actual" | "delta";
 	  }
 	| { kind: "cal"; eventId: string; field: "epsForecast"; asOf: string }
-	| { kind: "news"; newsId: string };
+	| { kind: "news"; newsId: string }
+	/** A value in a backtest run record: `pointer` is an RFC 6901 JSON pointer into it. */
+	| { kind: "bt"; runId: string; pointer: string };
+
+/** A backtest run id: 16 lowercase hex digits (also the record's file name). */
+export const RUN_ID_RE = /^[0-9a-f]{16}$/;
+
+function checkBt(runId: string, pointer: string): void {
+	if (!RUN_ID_RE.test(runId)) throw new Error("invalid ref: bad run id");
+	if (pointer !== "" && !pointer.startsWith("/"))
+		throw new Error("invalid ref: bad pointer");
+}
 
 const enc = encodeURIComponent;
 
@@ -83,6 +94,7 @@ export function makeRef(p: RefParts): Ref {
 		throw new Error(
 			"invalid ref: rec index and issue must be non-negative integers",
 		);
+	if (p.kind === "bt") checkBt(p.runId, p.pointer);
 	switch (p.kind) {
 		case "series":
 			return `series:${enc(p.seriesId)}:${enc(p.obsDate)}:${enc(p.vintage)}@${enc(p.asOf)}`;
@@ -102,6 +114,8 @@ export function makeRef(p: RefParts): Ref {
 			return `cal:${enc(p.eventId)}:${p.field}:${enc(p.asOf)}`;
 		case "news":
 			return `news:${enc(p.newsId)}`;
+		case "bt":
+			return `bt:${p.runId}:${enc(p.pointer)}`;
 	}
 }
 
@@ -213,6 +227,13 @@ export function parseRef(r: Ref): RefParts {
 		case "news":
 			need(2);
 			return { kind, newsId: dec(parts[1] as string) };
+		case "bt": {
+			need(3);
+			const runId = parts[1] as string;
+			const pointer = dec(parts[2] as string);
+			checkBt(runId, pointer);
+			return { kind, runId, pointer };
+		}
 		default:
 			throw new Error("invalid ref: unknown kind");
 	}

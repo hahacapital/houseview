@@ -4,6 +4,7 @@ import {
 	closeSync,
 	existsSync,
 	fsyncSync,
+	linkSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
@@ -48,6 +49,36 @@ export function atomicWriteText(path: string, text: string): void {
 	}
 	closeSync(fd);
 	renameSync(tmp, path);
+}
+
+/**
+ * Write-once: like atomicWriteText, but the temp file is hard-linked into place,
+ * which fails if the target exists. Returns false (and leaves the existing file
+ * untouched) when it does, so concurrent writers never replace a finished file.
+ */
+export function atomicCreateText(path: string, text: string): boolean {
+	const dir = dirname(path);
+	mkdirSync(dir, { recursive: true });
+	const tmp = join(
+		dir,
+		`.${basename(path)}.${randomBytes(6).toString("hex")}.tmp`,
+	);
+	const fd = openSync(tmp, "wx");
+	try {
+		try {
+			writeSync(fd, text);
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
+		linkSync(tmp, path);
+		return true;
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+		throw e;
+	} finally {
+		unlinkSync(tmp);
+	}
 }
 
 /**
