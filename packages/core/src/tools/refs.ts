@@ -1,7 +1,7 @@
 import { decimalString, parseRef } from "@houseview/protocol";
 import type { Decimal } from "decimal.js";
 import type { ToolContext } from "./context.js";
-import { portfolioChanges, portfolioGet, REC_STRIDE } from "./portfolio.js";
+import { portfolioChanges, portfolioGet } from "./portfolio.js";
 
 export class RefNotFound extends Error {
 	constructor(ref: string) {
@@ -25,9 +25,7 @@ export function resolveRef(
 			const snap = ctx.ledger
 				.readSnapshot(p.stateDate)
 				?.find((s) => s.accountId === p.accountId);
-			const pos = snap?.positions.find(
-				(x) => x.symbol === p.symbol && x.kind !== "cash",
-			);
+			const pos = snap?.positions.find((x) => x.symbol === p.symbol);
 			if (pos === undefined) throw miss();
 			return str(pos[p.field]);
 		}
@@ -46,8 +44,8 @@ export function resolveRef(
 			return str(t[p.field]);
 		}
 		case "rec": {
-			const r = ctx.ledger.readReconcile()[Math.floor(p.index / REC_STRIDE)];
-			const issue = r?.issues[p.index % REC_STRIDE];
+			const r = ctx.ledger.readReconcile()[p.index];
+			const issue = r?.issues[p.issue];
 			if (r === undefined || r.checkedAt !== p.checkedAt || issue === undefined)
 				throw miss();
 			return str(issue[p.field]);

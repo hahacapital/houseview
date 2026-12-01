@@ -46,6 +46,7 @@ export type RefParts =
 			kind: "rec";
 			checkedAt: string;
 			index: number;
+			issue: number;
 			field: "expected" | "actual" | "delta";
 	  }
 	| { kind: "cal"; eventId: string; field: "epsForecast"; asOf: string }
@@ -70,8 +71,18 @@ function oneOf<T extends string>(v: string, allowed: readonly T[]): T {
 export function makeRef(p: RefParts): Ref {
 	if (p.kind === "pf" && p.symbol === "")
 		throw new Error("invalid ref: empty pf symbol");
-	if (p.kind === "rec" && !(Number.isInteger(p.index) && p.index >= 0))
-		throw new Error("invalid ref: rec index must be a non-negative integer");
+	if (
+		p.kind === "rec" &&
+		!(
+			Number.isInteger(p.index) &&
+			p.index >= 0 &&
+			Number.isInteger(p.issue) &&
+			p.issue >= 0
+		)
+	)
+		throw new Error(
+			"invalid ref: rec index and issue must be non-negative integers",
+		);
 	switch (p.kind) {
 		case "series":
 			return `series:${enc(p.seriesId)}:${enc(p.obsDate)}:${enc(p.vintage)}@${enc(p.asOf)}`;
@@ -86,7 +97,7 @@ export function makeRef(p: RefParts): Ref {
 		case "txn":
 			return `txn:${enc(p.accountId)}:${enc(p.transactionId)}:${p.field}`;
 		case "rec":
-			return `rec:${enc(p.checkedAt)}:${p.index}:${p.field}`;
+			return `rec:${enc(p.checkedAt)}:${p.index}:${p.issue}:${p.field}`;
 		case "cal":
 			return `cal:${enc(p.eventId)}:${p.field}:${enc(p.asOf)}`;
 		case "news":
@@ -175,15 +186,18 @@ export function parseRef(r: Ref): RefParts {
 				),
 			};
 		case "rec": {
-			need(4);
+			need(5);
 			if (!/^\d+$/.test(parts[2] as string))
 				throw new Error("invalid ref: bad index");
+			if (!/^\d+$/.test(parts[3] as string))
+				throw new Error("invalid ref: bad issue");
 			return {
 				kind,
 				checkedAt: dec(parts[1] as string),
 				index: Number(parts[2]),
+				issue: Number(parts[3]),
 				field: oneOf(
-					parts[3] as string,
+					parts[4] as string,
 					["expected", "actual", "delta"] as const,
 				),
 			};

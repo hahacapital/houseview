@@ -61,34 +61,73 @@ const coinbaseId = () =>
 		?.id as string;
 
 describe("portfolio_get", () => {
-	test("Coinbase disabled is stale but BTC/ETH remain", () => {
+	test("Coinbase in the outage is old_snapshot but BTC/ETH remain", () => {
 		const v = portfolioGet(ctx, { as_of: AS_OF });
 		const cb = v.accounts.find((a) => a.id === coinbaseId());
 		expect(cb?.stale).toBe(true);
-		expect(cb?.staleReason).toBe("disabled");
+		expect(cb?.staleReason).toBe("old_snapshot");
 		const syms = v.holdings.map((h) => h.symbol);
 		expect(syms).toContain("BTC");
 		expect(syms).toContain("ETH");
-		expect(v.accounts.filter((a) => a.stale).map((a) => a.id)).toEqual([
-			coinbaseId(),
-		]);
 	});
 
-	test("missing account in the latest snapshot falls back and is behind_others", () => {
-		const p = join(home, "ledger", "positions", "2026-07-16.json");
-		const orig = readFileSync(p, "utf8");
+	test("no lookahead: live accounts use the 07-15 file at 07-16T15:00Z", () => {
+		const v = portfolioGet(ctx, { as_of: AS_OF });
+		const live = v.accounts.filter((a) => a.id !== coinbaseId());
+		expect(live).toHaveLength(2);
+		for (const a of live) {
+			expect(a.stateDate).toBe("2026-07-15");
+			expect(a.snapshotAsOf <= AS_OF).toBe(true);
+			expect(a.stale).toBe(false);
+		}
+	});
+
+	test("currently disabled authorization is reported as disabled", () => {
+		const orig = ledger.readAccounts();
 		try {
-			const snaps = JSON.parse(orig) as { accountId: string }[];
-			writeFileSync(
-				p,
-				JSON.stringify(snaps.filter((s) => s.accountId !== coinbaseId())),
+			ledger.writeAccounts(
+				orig.accounts,
+				orig.authorizations.map((a) =>
+					a.id ===
+					orig.accounts.find((x) => x.id === coinbaseId())?.authorizationId
+						? { ...a, disabled: true, disabledDate: "2026-07-14" }
+						: a,
+				),
 			);
 			const v = portfolioGet(ctx, { as_of: AS_OF });
 			const cb = v.accounts.find((a) => a.id === coinbaseId());
 			expect(cb?.stale).toBe(true);
-			expect(cb?.staleReason).toBe("behind_others");
-			expect(cb?.stateDate).toBe("2026-07-15");
+			expect(cb?.staleReason).toBe("disabled");
 			expect(v.holdings.map((h) => h.symbol)).toContain("BTC");
+		} finally {
+			ledger.writeAccounts(orig.accounts, orig.authorizations);
+		}
+	});
+
+	test("account missing from the newest visible file falls back: behind_others", () => {
+		const asOf = "2026-03-12T15:00:00Z";
+		const ibkr = ledger
+			.readAccounts()
+			.accounts.find((a) => a.institution.includes("IBKR"))?.id as string;
+		const p = join(home, "ledger", "positions", "2026-03-11.json");
+		const orig = readFileSync(p, "utf8");
+		try {
+			const before = portfolioGet(ctx, { as_of: asOf });
+			expect(before.accounts.find((a) => a.id === ibkr)?.stateDate).toBe(
+				"2026-03-11",
+			);
+			const snaps = JSON.parse(orig) as { accountId: string }[];
+			writeFileSync(
+				p,
+				JSON.stringify(snaps.filter((s) => s.accountId !== ibkr)),
+			);
+			const v = portfolioGet(ctx, { as_of: asOf });
+			const a = v.accounts.find((x) => x.id === ibkr);
+			expect(a?.stateDate).toBe("2026-03-10");
+			expect(a?.stale).toBe(true);
+			expect(a?.staleReason).toBe("behind_others");
+			expect(v.holdings.map((h) => h.symbol)).toContain("VTI");
+			expect(v.holdings.length).toBe(before.holdings.length);
 		} finally {
 			writeFileSync(p, orig);
 		}
@@ -185,7 +224,7 @@ describe("other tools", () => {
 			RefNotFound,
 		);
 		expect(() =>
-			resolveRef(ctx, "rec:2026-01-01T00%3A00%3A00Z:0:delta"),
+			resolveRef(ctx, "rec:2026-01-01T00%3A00%3A00Z:0:0:delta"),
 		).toThrow(RefNotFound);
 		expect(() =>
 			resolveRef(ctx, "pf:2026-07-16T15%3A00%3A00Z:ZZZZ:units"),

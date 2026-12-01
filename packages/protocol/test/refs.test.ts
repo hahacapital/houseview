@@ -39,7 +39,13 @@ const cases: RefParts[] = [
 		field: "unitsDelta",
 	},
 	{ kind: "txn", accountId: "a", transactionId: "x/y:z", field: "fee" },
-	{ kind: "rec", checkedAt: "2026-01-02T00:00:00Z", index: 3, field: "delta" },
+	{
+		kind: "rec",
+		checkedAt: "2026-01-02T00:00:00Z",
+		index: 3,
+		issue: 2,
+		field: "delta",
+	},
 	{
 		kind: "cal",
 		eventId: "e:1@2",
@@ -68,16 +74,34 @@ describe("refs", () => {
 		expect(() =>
 			makeRef({ kind: "pf", asOf: "t", symbol: "", field: "cash" }),
 		).toThrow();
-		for (const index of [-1, 1.5, Number.NaN])
+		for (const bad of [-1, 1.5, Number.NaN]) {
 			expect(() =>
-				makeRef({ kind: "rec", checkedAt: "t", index, field: "delta" }),
+				makeRef({
+					kind: "rec",
+					checkedAt: "t",
+					index: bad,
+					issue: 0,
+					field: "delta",
+				}),
 			).toThrow();
+			expect(() =>
+				makeRef({
+					kind: "rec",
+					checkedAt: "t",
+					index: 0,
+					issue: bad,
+					field: "delta",
+				}),
+			).toThrow();
+		}
 	});
 	it("rejects garbage", () => {
 		expect(() => parseRef("bogus")).toThrow();
 		expect(() => parseRef("pos:a:b")).toThrow();
 		expect(() => parseRef("pos:a:2026-01-02:X:nope")).toThrow();
-		expect(() => parseRef("rec:t:notint:delta")).toThrow();
+		expect(() => parseRef("rec:t:notint:0:delta")).toThrow();
+		expect(() => parseRef("rec:t:0:x:delta")).toThrow();
+		expect(() => parseRef("rec:t:0:delta")).toThrow();
 	});
 });
 

@@ -49,7 +49,7 @@ export interface PortfolioView {
 const str = (d: Decimal | null): string | null =>
 	d === null ? null : decimalString(d);
 
-/** Latest snapshot per account with stateDate <= etDate(asOf). */
+/** Latest snapshot per account with stateDate <= etDate(asOf) and snapshot.asOf <= asOf (no lookahead). */
 function pickSnapshots(
 	ctx: ToolContext,
 	asOf: UtcString,
@@ -62,7 +62,8 @@ function pickSnapshots(
 	const picked = new Map<string, PositionSnapshot>();
 	for (const d of dates) {
 		for (const s of ctx.ledger.readSnapshot(d) ?? []) {
-			if (!picked.has(s.accountId)) picked.set(s.accountId, s);
+			if (!picked.has(s.accountId) && s.asOf <= asOf)
+				picked.set(s.accountId, s);
 		}
 	}
 	return picked;
@@ -73,30 +74,31 @@ export function portfolioGet(
 	a: { as_of?: UtcString },
 ): PortfolioView {
 	const asOf = a.as_of ?? isoUtc(ctx.clock());
-	const cutoff = etDate(parseUtc(asOf));
 	const { accounts, authorizations } = ctx.ledger.readAccounts();
 	const picked = pickSnapshots(ctx, asOf);
 	const usable = accounts.filter((x) => picked.has(x.id));
-	const latest = usable.reduce((m, x) => {
-		const sd = (picked.get(x.id) as PositionSnapshot).stateDate;
-		return m === "" || sd > m ? sd : m;
-	}, "");
 	const pf = (symbol: string | null, field: PfField): string =>
 		makeRef({ kind: "pf", asOf, symbol, field });
 
 	const accountViews: AccountView[] = [];
 	let cash = new Decimal(0);
+	// Frozen snapshots keep advancing their file date, so they must not set the "latest" bar.
+	const latest = usable.reduce((m, x) => {
+		const snap = picked.get(x.id) as PositionSnapshot;
+		const frozen =
+			parseUtc(snap.asOf) < atEt(snap.stateDate, "16:00").minus({ days: 1 });
+		return frozen || snap.stateDate <= m ? m : snap.stateDate;
+	}, "");
 	for (const acct of usable) {
 		const snap = picked.get(acct.id) as PositionSnapshot;
 		const auth = authorizations.find((x) => x.id === acct.authorizationId);
 		const close = atEt(snap.stateDate, "16:00");
-		// Disabled connections freeze `asOf`; accounts.json only records the current authorization state.
-		const frozen = parseUtc(snap.asOf) <= close.minus({ days: 1 });
+		// A dead connection shows up historically as a frozen asOf.
+		const frozen = parseUtc(snap.asOf) < close.minus({ days: 1 });
 		let staleReason: AccountView["staleReason"] = null;
 		if (auth?.disabled) staleReason = "disabled";
+		else if (frozen) staleReason = "old_snapshot";
 		else if (snap.stateDate < latest) staleReason = "behind_others";
-		else if (frozen) staleReason = "disabled";
-		else if (addDays(cutoff, -3) > snap.stateDate) staleReason = "old_snapshot";
 		if (snap.cash !== null) cash = cash.plus(snap.cash);
 		accountViews.push({
 			id: acct.id,
@@ -122,7 +124,6 @@ export function portfolioGet(
 	for (const acct of usable) {
 		const snap = picked.get(acct.id) as PositionSnapshot;
 		for (const p of snap.positions) {
-			if (p.kind === "cash") continue;
 			if (p.currency !== "USD") {
 				nonUsd.add(p.symbol);
 				continue;
@@ -372,9 +373,6 @@ export function portfolioChanges(
 	};
 }
 
-/** A rec ref has a single `index`; it addresses issue `i` of jsonl entry `e` as `e * REC_STRIDE + i`. */
-export const REC_STRIDE = 10000;
-
 export interface IssueView {
 	kind: string;
 	accountId: string;
@@ -408,7 +406,8 @@ export function reconcileStatus(ctx: ToolContext): {
 				ref: makeRef({
 					kind: "rec",
 					checkedAt: last.checkedAt,
-					index: index * REC_STRIDE + k,
+					index,
+					issue: k,
 					field,
 				}),
 			});
