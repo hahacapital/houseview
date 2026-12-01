@@ -1,4 +1,4 @@
-// Fake DataEngine: NDJSON JSON-RPC on stdio. Methods: echo, slow {ms}, hang, crash, garbage, pid, err, big {n}
+// Fake DataEngine: NDJSON JSON-RPC on stdio. Methods: echo, env, slow {ms}, hang, crash, garbage, pid, err, big {n}
 // backtest_run answers with a valid synthetic result after --delay=<ms> (default 0) with --trades=<n>
 // trades (default 1, the last one open); without --backtest it is left unanswered (hangs).
 import { createInterface } from "node:readline";
@@ -86,6 +86,8 @@ function handle(line) {
 			);
 		case "echo":
 			return out({ jsonrpc: "2.0", id, result: params });
+		case "env":
+			return out({ jsonrpc: "2.0", id, result: process.env });
 		case "slow":
 			return void setTimeout(
 				() => out({ jsonrpc: "2.0", id, result: params }),

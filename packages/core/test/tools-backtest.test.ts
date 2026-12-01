@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -21,8 +20,11 @@ import type { ToolContext } from "../src/tools/context.js";
 import { RefNotFound, resolveRef } from "../src/tools/refs.js";
 import { callTool, listTools, ToolError } from "../src/tools/registry.js";
 import { GOLDEN_RULE, makeFixture } from "./support/golden-series.js";
-
-const hasUv = spawnSync("uv", ["--version"]).status === 0;
+import {
+	offlineEnv,
+	REAL_ENGINE,
+	requireRealEngine,
+} from "./support/real-engine.js";
 
 const AS_OF = "2026-01-20T00:00:00Z";
 const RULE = GOLDEN_RULE;
@@ -123,318 +125,333 @@ function responder(fields: string): string[] {
 // biome-ignore lint/suspicious/noExplicitAny: test reads arbitrary result shapes
 type Any = any;
 
-describe.skipIf(!hasUv)("backtest tools on the real DataEngine", () => {
-	let home: string;
-	let engine: DataEngine;
-	/** An engine that exits at once: any call to it fails with -32003. */
-	let dead: DataEngine;
-	let ctx: ToolContext;
+describe.skipIf(REAL_ENGINE.skip)(
+	"backtest tools on the real DataEngine",
+	() => {
+		let home: string;
+		let engine: DataEngine;
+		/** An engine that exits at once: any call to it fails with -32003. */
+		let dead: DataEngine;
+		let ctx: ToolContext;
 
-	beforeAll(() => {
-		home = mkdtempSync(join(tmpdir(), "hv-bt-"));
-		makeFixture(home);
-		engine = new DataEngine({
-			dbPath: join(home, "series", "series.sqlite"),
+		beforeAll(() => {
+			requireRealEngine();
+			home = mkdtempSync(join(tmpdir(), "hv-bt-"));
+			makeFixture(home);
+			engine = new DataEngine({
+				dbPath: join(home, "series", "series.sqlite"),
+				env: offlineEnv(),
+			});
+			dead = new DataEngine({
+				dbPath: join(home, "series", "series.sqlite"),
+				command: [process.execPath, "-e", "process.exit(3)"],
+			});
+			ctx = mkCtx(home, engine);
 		});
-		dead = new DataEngine({
-			dbPath: join(home, "series", "series.sqlite"),
-			command: [process.execPath, "-e", "process.exit(3)"],
+		afterAll(async () => {
+			await engine?.close();
+			await dead?.close();
+			if (home) rmSync(home, { recursive: true, force: true });
 		});
-		ctx = mkCtx(home, engine);
-	});
-	afterAll(async () => {
-		await engine.close();
-		await dead.close();
-		rmSync(home, { recursive: true, force: true });
-	});
 
-	test("backtest_run matches the golden case and every number resolves", async () => {
-		const r = (await callTool(ctx, "backtest_run", { rule: RULE }, [
-			"backtest",
-		])) as Any;
-		expect(r.runId).toMatch(/^[0-9a-f]{16}$/);
-		expect(r.asOf).toBe(AS_OF);
-		expect(r.asset).toBe("TST");
-		expect(r.kind).toBe("equity");
-		expect(r.period).toEqual({ start: "2026-01-05", end: "2026-01-16" });
-		expect(r.days.value).toBe(10);
-		expect(r.warmup_end).toBe("2026-01-05");
-		const m = r.metrics;
-		close(m.total_return.value, TOTAL_RETURN, 1e-12);
-		close(m.max_drawdown.value, MAX_DD, 1e-12);
-		close(m.cagr.value, CAGR);
-		close(m.sharpe.value, SHARPE);
-		expect(m.exposure.value).toBe(0.6);
-		expect(m.trades.value).toBe(1);
-		expect(m.win_rate.value).toBe(1);
-		const b = r.benchmark;
-		close(b.total_return.value, (SHB * 112) / 10000 - 1, 1e-12);
-		close(b.max_drawdown.value, BENCH_DD, 1e-12);
-		close(b.cagr.value, BENCH_CAGR);
-		close(b.sharpe.value, BENCH_SHARPE);
-		expect(b.exposure.value).toBe(0.9);
-		expect(b.trades.value).toBe(0);
-		expect(b.win_rate.value).toBeNull();
+		test("backtest_run matches the golden case and every number resolves", async () => {
+			const r = (await callTool(ctx, "backtest_run", { rule: RULE }, [
+				"backtest",
+			])) as Any;
+			expect(r.runId).toMatch(/^[0-9a-f]{16}$/);
+			expect(r.asOf).toBe(AS_OF);
+			expect(r.asset).toBe("TST");
+			expect(r.kind).toBe("equity");
+			expect(r.period).toEqual({ start: "2026-01-05", end: "2026-01-16" });
+			expect(r.days.value).toBe(10);
+			expect(r.warmup_end).toBe("2026-01-05");
+			const m = r.metrics;
+			close(m.total_return.value, TOTAL_RETURN, 1e-12);
+			close(m.max_drawdown.value, MAX_DD, 1e-12);
+			close(m.cagr.value, CAGR);
+			close(m.sharpe.value, SHARPE);
+			expect(m.exposure.value).toBe(0.6);
+			expect(m.trades.value).toBe(1);
+			expect(m.win_rate.value).toBe(1);
+			const b = r.benchmark;
+			close(b.total_return.value, (SHB * 112) / 10000 - 1, 1e-12);
+			close(b.max_drawdown.value, BENCH_DD, 1e-12);
+			close(b.cagr.value, BENCH_CAGR);
+			close(b.sharpe.value, BENCH_SHARPE);
+			expect(b.exposure.value).toBe(0.9);
+			expect(b.trades.value).toBe(0);
+			expect(b.win_rate.value).toBeNull();
 
-		expect(r.trades).toHaveLength(2);
-		expect(r.trades_truncated).toBe(false);
-		const [t1, t2] = r.trades;
-		expect(t1.entry_date).toBe("2026-01-07");
-		expect(t1.exit_date).toBe("2026-01-13");
-		close(t1.entry_price.value, E1, 1e-12);
-		close(t1.exit_price.value, X1, 1e-12);
-		close(t1.shares.value, SH1, 1e-12);
-		close(t1.pnl.value, PNL1, 1e-12);
-		close(t1.return.value, PNL1 / 10000, 1e-12);
-		expect(t1.open).toBe(false);
-		expect(t2.entry_date).toBe("2026-01-15");
-		expect(t2.exit_date).toBeNull();
-		expect(t2.exit_price.value).toBeNull();
-		close(t2.pnl.value, PNL2, 1e-12);
-		expect(t2.open).toBe(true);
+			expect(r.trades).toHaveLength(2);
+			expect(r.trades_truncated).toBe(false);
+			const [t1, t2] = r.trades;
+			expect(t1.entry_date).toBe("2026-01-07");
+			expect(t1.exit_date).toBe("2026-01-13");
+			close(t1.entry_price.value, E1, 1e-12);
+			close(t1.exit_price.value, X1, 1e-12);
+			close(t1.shares.value, SH1, 1e-12);
+			close(t1.pnl.value, PNL1, 1e-12);
+			close(t1.return.value, PNL1 / 10000, 1e-12);
+			expect(t1.open).toBe(false);
+			expect(t2.entry_date).toBe("2026-01-15");
+			expect(t2.exit_date).toBeNull();
+			expect(t2.exit_price.value).toBeNull();
+			close(t2.pnl.value, PNL2, 1e-12);
+			expect(t2.open).toBe(true);
 
-		// all ten days are in January: one month-end sample, the final point
-		expect(r.equity_monthly).toHaveLength(1);
-		expect(r.equity_monthly[0].date).toBe("2026-01-16");
-		close(r.equity_monthly[0].value.value, SH2 * 112, 1e-12);
-		expect(r.equity_monthly[0].value.ref).toBe(
-			`bt:${r.runId}:${encodeURIComponent("/result/equity/9/value")}`,
-		);
+			// all ten days are in January: one month-end sample, the final point
+			expect(r.equity_monthly).toHaveLength(1);
+			expect(r.equity_monthly[0].date).toBe("2026-01-16");
+			close(r.equity_monthly[0].value.value, SH2 * 112, 1e-12);
+			expect(r.equity_monthly[0].value.ref).toBe(
+				`bt:${r.runId}:${encodeURIComponent("/result/equity/9/value")}`,
+			);
 
-		expect(r.warnings).toEqual([SAMPLE_1]);
-		expect(r.data.map((d: Any) => d.id)).toEqual([
-			"test:sig",
-			"yahoo:TST:close_raw",
-			"yahoo:TST:open_raw",
-		]);
-		expect(m.sharpe.ref).toBe(`bt:${r.runId}:%2Fresult%2Fmetrics%2Fsharpe`);
-		expect(bareNumbers(r)).toEqual([]);
-		expectResolvable(ctx, r, r.runId);
+			expect(r.warnings).toEqual([SAMPLE_1]);
+			expect(r.data.map((d: Any) => d.id)).toEqual([
+				"test:sig",
+				"yahoo:TST:close_raw",
+				"yahoo:TST:open_raw",
+			]);
+			expect(m.sharpe.ref).toBe(`bt:${r.runId}:%2Fresult%2Fmetrics%2Fsharpe`);
+			expect(bareNumbers(r)).toEqual([]);
+			expectResolvable(ctx, r, r.runId);
 
-		const file = join(home, "runs", "backtests", `${r.runId}.json`);
-		expect(existsSync(file)).toBe(true);
-		const rec = JSON.parse(readFileSync(file, "utf8"));
-		expect(Object.keys(rec)).toEqual(["kind", "rule", "asOf", "result"]);
-		expect(rec.kind).toBe("backtest_run");
-		expect(rec.asOf).toBe(AS_OF);
-		expect(rec.rule).toEqual({
-			...RULE,
-			entry: "signal_true",
-			exit: "signal_false",
-			execution: "next_open",
-			benchmark: "buy_and_hold",
-			params: {},
-		});
-		expect(rec.result.equity).toHaveLength(10);
-		expect(rec.result.benchmark_equity).toHaveLength(10);
-	}, 60_000);
+			const file = join(home, "runs", "backtests", `${r.runId}.json`);
+			expect(existsSync(file)).toBe(true);
+			const rec = JSON.parse(readFileSync(file, "utf8"));
+			expect(Object.keys(rec)).toEqual(["kind", "rule", "asOf", "result"]);
+			expect(rec.kind).toBe("backtest_run");
+			expect(rec.asOf).toBe(AS_OF);
+			expect(rec.rule).toEqual({
+				...RULE,
+				entry: "signal_true",
+				exit: "signal_false",
+				execution: "next_open",
+				benchmark: "buy_and_hold",
+				params: {},
+			});
+			expect(rec.result.equity).toHaveLength(10);
+			expect(rec.result.benchmark_equity).toHaveLength(10);
+		}, 60_000);
 
-	test("the same rule again: same runId, record not rewritten", async () => {
-		const a = (await callTool(
-			ctx,
-			"backtest_run",
-			{ rule: RULE },
-			"all",
-		)) as Any;
-		const file = join(home, "runs", "backtests", `${a.runId}.json`);
-		const before = readFileSync(file);
-		// key order and defaults do not change the identity of the run
-		const reordered = {
-			period: RULE.period,
-			costs: { slippage_bps: 10, fee_bps: 10 },
-			signal: RULE.signal,
-			asset: "TST",
-			entry: "signal_true",
-		};
-		const b = (await callTool(
-			ctx,
-			"backtest_run",
-			{ rule: reordered },
-			"all",
-		)) as Any;
-		expect(b.runId).toBe(a.runId);
-		expect(b).toEqual(a);
-		// omitted params and {} are the same run
-		const c = (await callTool(
-			ctx,
-			"backtest_run",
-			{ rule: { ...RULE, params: {} } },
-			"all",
-		)) as Any;
-		expect(c.runId).toBe(a.runId);
-		expect(readFileSync(file).equals(before)).toBe(true);
-	}, 60_000);
+		test("the same rule again: same runId, record not rewritten", async () => {
+			const a = (await callTool(
+				ctx,
+				"backtest_run",
+				{ rule: RULE },
+				"all",
+			)) as Any;
+			const file = join(home, "runs", "backtests", `${a.runId}.json`);
+			const before = readFileSync(file);
+			// key order and defaults do not change the identity of the run
+			const reordered = {
+				period: RULE.period,
+				costs: { slippage_bps: 10, fee_bps: 10 },
+				signal: RULE.signal,
+				asset: "TST",
+				entry: "signal_true",
+			};
+			const b = (await callTool(
+				ctx,
+				"backtest_run",
+				{ rule: reordered },
+				"all",
+			)) as Any;
+			expect(b.runId).toBe(a.runId);
+			expect(b).toEqual(a);
+			// omitted params and {} are the same run
+			const c = (await callTool(
+				ctx,
+				"backtest_run",
+				{ rule: { ...RULE, params: {} } },
+				"all",
+			)) as Any;
+			expect(c.runId).toBe(a.runId);
+			expect(readFileSync(file).equals(before)).toBe(true);
+		}, 60_000);
 
-	test("an existing record is reused without calling the engine", async () => {
-		const a = (await callTool(
-			ctx,
-			"backtest_run",
-			{ rule: RULE },
-			"all",
-		)) as Any;
-		const offline = mkCtx(home, dead);
-		const b = (await callTool(
-			offline,
-			"backtest_run",
-			{ rule: RULE },
-			"all",
-		)) as Any;
-		expect(b).toEqual(a);
-		expect(dead.pid).toBeUndefined(); // never started
-		// a run that has no record yet does need the engine
-		const r = await codeOf(
-			callTool(
+		test("an existing record is reused without calling the engine", async () => {
+			const a = (await callTool(
+				ctx,
+				"backtest_run",
+				{ rule: RULE },
+				"all",
+			)) as Any;
+			const offline = mkCtx(home, dead);
+			const b = (await callTool(
 				offline,
 				"backtest_run",
-				{ rule: { ...RULE, costs: { fee_bps: 2, slippage_bps: 2 } } },
+				{ rule: RULE },
 				"all",
-			),
-		);
-		expect(r?.slice(0, 2)).toEqual(["failed", -32003]);
-	}, 60_000);
+			)) as Any;
+			expect(b).toEqual(a);
+			expect(dead.pid).toBeUndefined(); // never started
+			// a run that has no record yet does need the engine
+			const r = await codeOf(
+				callTool(
+					offline,
+					"backtest_run",
+					{ rule: { ...RULE, costs: { fee_bps: 2, slippage_bps: 2 } } },
+					"all",
+				),
+			);
+			expect(r?.slice(0, 2)).toEqual(["failed", -32003]);
+		}, 60_000);
 
-	test("an existing record is the source of truth and is never overwritten", async () => {
-		const later = mkCtx(home, engine, "2026-01-21T00:00:00Z");
-		const laterOffline = mkCtx(home, dead, "2026-01-21T00:00:00Z");
-		const a = (await callTool(
-			later,
-			"backtest_run",
-			{ rule: RULE },
-			"all",
-		)) as Any;
-		expect(a.runId).not.toBe(
-			((await callTool(ctx, "backtest_run", { rule: RULE }, "all")) as Any)
-				.runId,
-		);
-		const file = join(home, "runs", "backtests", `${a.runId}.json`);
-		const rec = JSON.parse(readFileSync(file, "utf8"));
-		rec.result.metrics.sharpe = 123.5;
-		const text = JSON.stringify(rec);
-		writeFileSync(file, text);
-		const b = (await callTool(
-			laterOffline,
-			"backtest_run",
-			{ rule: RULE },
-			"all",
-		)) as Any;
-		expect(b.metrics.sharpe.value).toBe(123.5);
-		expect(readFileSync(file, "utf8")).toBe(text);
-		expectResolvable(later, b, b.runId);
-	}, 60_000);
-
-	test("an existing record for a different request is a conflict, not swapped in", async () => {
-		const at = "2026-01-22T00:00:00Z";
-		const a = (await callTool(
-			mkCtx(home, engine, at),
-			"backtest_run",
-			{ rule: RULE },
-			"all",
-		)) as Any;
-		const file = join(home, "runs", "backtests", `${a.runId}.json`);
-		const rec = JSON.parse(readFileSync(file, "utf8"));
-		for (const tamper of [
-			(x: Any) => {
-				x.asOf = "2026-01-19T00:00:00Z";
-			},
-			(x: Any) => {
-				x.rule.signal = 'series("test:sig") > 0.9';
-			},
-			(x: Any) => {
-				x.rule.params = { n: 1 };
-			},
-			(x: Any) => {
-				x.kind = "backtest_sweep";
-			},
-		]) {
-			const bad = structuredClone(rec);
-			tamper(bad);
-			const text = JSON.stringify(bad);
+		test("an existing record is the source of truth and is never overwritten", async () => {
+			const later = mkCtx(home, engine, "2026-01-21T00:00:00Z");
+			const laterOffline = mkCtx(home, dead, "2026-01-21T00:00:00Z");
+			const a = (await callTool(
+				later,
+				"backtest_run",
+				{ rule: RULE },
+				"all",
+			)) as Any;
+			expect(a.runId).not.toBe(
+				((await callTool(ctx, "backtest_run", { rule: RULE }, "all")) as Any)
+					.runId,
+			);
+			const file = join(home, "runs", "backtests", `${a.runId}.json`);
+			const rec = JSON.parse(readFileSync(file, "utf8"));
+			rec.result.metrics.sharpe = 123.5;
+			const text = JSON.stringify(rec);
 			writeFileSync(file, text);
+			const b = (await callTool(
+				laterOffline,
+				"backtest_run",
+				{ rule: RULE },
+				"all",
+			)) as Any;
+			expect(b.metrics.sharpe.value).toBe(123.5);
+			expect(readFileSync(file, "utf8")).toBe(text);
+			expectResolvable(later, b, b.runId);
+		}, 60_000);
+
+		test("an existing record for a different request is a conflict, not swapped in", async () => {
+			const at = "2026-01-22T00:00:00Z";
+			const a = (await callTool(
+				mkCtx(home, engine, at),
+				"backtest_run",
+				{ rule: RULE },
+				"all",
+			)) as Any;
+			const file = join(home, "runs", "backtests", `${a.runId}.json`);
+			const rec = JSON.parse(readFileSync(file, "utf8"));
+			for (const tamper of [
+				(x: Any) => {
+					x.asOf = "2026-01-19T00:00:00Z";
+				},
+				(x: Any) => {
+					x.rule.signal = 'series("test:sig") > 0.9';
+				},
+				(x: Any) => {
+					x.rule.params = { n: 1 };
+				},
+				(x: Any) => {
+					x.kind = "backtest_sweep";
+				},
+			]) {
+				const bad = structuredClone(rec);
+				tamper(bad);
+				const text = JSON.stringify(bad);
+				writeFileSync(file, text);
+				const r = await codeOf(
+					callTool(
+						mkCtx(home, dead, at),
+						"backtest_run",
+						{ rule: RULE },
+						"all",
+					),
+				);
+				expect(r?.[0]).toBe("failed");
+				expect(String(r?.[2])).toMatch(/^运行记录/);
+				expect(readFileSync(file, "utf8")).toBe(text);
+			}
+			const bad = structuredClone(rec);
+			bad.asOf = "2026-01-19T00:00:00Z";
+			writeFileSync(file, JSON.stringify(bad));
 			const r = await codeOf(
 				callTool(mkCtx(home, dead, at), "backtest_run", { rule: RULE }, "all"),
 			);
-			expect(r?.[0]).toBe("failed");
-			expect(String(r?.[2])).toMatch(/^运行记录/);
-			expect(readFileSync(file, "utf8")).toBe(text);
-		}
-		const bad = structuredClone(rec);
-		bad.asOf = "2026-01-19T00:00:00Z";
-		writeFileSync(file, JSON.stringify(bad));
-		const r = await codeOf(
-			callTool(mkCtx(home, dead, at), "backtest_run", { rule: RULE }, "all"),
-		);
-		expect(r).toEqual(["failed", -32003, "运行记录冲突"]);
-	}, 60_000);
+			expect(r).toEqual(["failed", -32003, "运行记录冲突"]);
+		}, 60_000);
 
-	test("an engine rule error is invalid_args with the engine's message", async () => {
-		const r = await codeOf(
-			callTool(
-				ctx,
-				"backtest_run",
-				{ rule: { ...RULE, signal: 'series("nope:x") > 0' } },
+		test("an engine rule error is invalid_args with the engine's message", async () => {
+			const r = await codeOf(
+				callTool(
+					ctx,
+					"backtest_run",
+					{ rule: { ...RULE, signal: 'series("nope:x") > 0' } },
+					"all",
+				),
+			);
+			expect(r?.slice(0, 2)).toEqual(["invalid_args", -32602]);
+			expect(String(r?.[2])).toContain("nope:x");
+		}, 60_000);
+
+		test("backtest_sweep writes a record and every number resolves", async () => {
+			const args = {
+				rule: { ...RULE, signal: 'series("test:sig") > {t}' },
+				grid: { t: [0.5, 2] },
+				split: { train_end: "2026-01-09" },
+			};
+			const r = (await callTool(ctx, "backtest_sweep", args, [
+				"backtest",
+			])) as Any;
+			expect(r.runId).toMatch(/^[0-9a-f]{16}$/);
+			expect(r.asOf).toBe(AS_OF);
+			expect(r.rows).toHaveLength(2);
+			expect(r.rows.map((x: Any) => ({ t: x.params.t.value }))).toEqual([
+				{ t: 0.5 },
+				{ t: 2 },
+			]);
+			expect(r.rows[1].params.t.ref).toBe(
+				`bt:${r.runId}:${encodeURIComponent("/result/rows/1/params/t")}`,
+			);
+			expect(Number.isInteger(r.best.value)).toBe(true);
+			expect(r.best.ref).toBe(`bt:${r.runId}:%2Fresult%2Fbest`);
+			expect(bareNumbers(r)).toEqual([]);
+			expect(r.rows[0].test.sharpe.ref).toBe(
+				`bt:${r.runId}:${encodeURIComponent("/result/rows/0/test/sharpe")}`,
+			);
+			expect(r.sensitivity.test_sharpe_same_sign_fraction).toHaveProperty(
+				"ref",
+			);
+			expect(Array.isArray(r.warnings)).toBe(true);
+			expectResolvable(ctx, r, r.runId);
+			const rec = JSON.parse(
+				readFileSync(
+					join(home, "runs", "backtests", `${r.runId}.json`),
+					"utf8",
+				),
+			);
+			expect(Object.keys(rec)).toEqual([
+				"kind",
+				"rule",
+				"grid",
+				"split",
+				"asOf",
+				"result",
+			]);
+			expect(rec.kind).toBe("backtest_sweep");
+			expect(rec.grid).toEqual(args.grid);
+			expect(rec.split).toEqual(args.split);
+			// reused from the record, without the engine
+			const again = (await callTool(
+				mkCtx(home, dead),
+				"backtest_sweep",
+				args,
 				"all",
-			),
-		);
-		expect(r?.slice(0, 2)).toEqual(["invalid_args", -32602]);
-		expect(String(r?.[2])).toContain("nope:x");
-	}, 60_000);
-
-	test("backtest_sweep writes a record and every number resolves", async () => {
-		const args = {
-			rule: { ...RULE, signal: 'series("test:sig") > {t}' },
-			grid: { t: [0.5, 2] },
-			split: { train_end: "2026-01-09" },
-		};
-		const r = (await callTool(ctx, "backtest_sweep", args, [
-			"backtest",
-		])) as Any;
-		expect(r.runId).toMatch(/^[0-9a-f]{16}$/);
-		expect(r.asOf).toBe(AS_OF);
-		expect(r.rows).toHaveLength(2);
-		expect(r.rows.map((x: Any) => ({ t: x.params.t.value }))).toEqual([
-			{ t: 0.5 },
-			{ t: 2 },
-		]);
-		expect(r.rows[1].params.t.ref).toBe(
-			`bt:${r.runId}:${encodeURIComponent("/result/rows/1/params/t")}`,
-		);
-		expect(Number.isInteger(r.best.value)).toBe(true);
-		expect(r.best.ref).toBe(`bt:${r.runId}:%2Fresult%2Fbest`);
-		expect(bareNumbers(r)).toEqual([]);
-		expect(r.rows[0].test.sharpe.ref).toBe(
-			`bt:${r.runId}:${encodeURIComponent("/result/rows/0/test/sharpe")}`,
-		);
-		expect(r.sensitivity.test_sharpe_same_sign_fraction).toHaveProperty("ref");
-		expect(Array.isArray(r.warnings)).toBe(true);
-		expectResolvable(ctx, r, r.runId);
-		const rec = JSON.parse(
-			readFileSync(join(home, "runs", "backtests", `${r.runId}.json`), "utf8"),
-		);
-		expect(Object.keys(rec)).toEqual([
-			"kind",
-			"rule",
-			"grid",
-			"split",
-			"asOf",
-			"result",
-		]);
-		expect(rec.kind).toBe("backtest_sweep");
-		expect(rec.grid).toEqual(args.grid);
-		expect(rec.split).toEqual(args.split);
-		// reused from the record, without the engine
-		const again = (await callTool(
-			mkCtx(home, dead),
-			"backtest_sweep",
-			args,
-			"all",
-		)) as Any;
-		expect(again).toEqual(r);
-		expect(dead.pid).toBeUndefined();
-		// grid/split are not backtest_run arguments
-		const run = await codeOf(callTool(ctx, "backtest_run", args, "all"));
-		expect(run?.[0]).toBe("invalid_args");
-	}, 120_000);
-});
+			)) as Any;
+			expect(again).toEqual(r);
+			expect(dead.pid).toBeUndefined();
+			// grid/split are not backtest_run arguments
+			const run = await codeOf(callTool(ctx, "backtest_run", args, "all"));
+			expect(run?.[0]).toBe("invalid_args");
+		}, 120_000);
+	},
+);
 
 describe("backtest tools without the real engine", () => {
 	let home: string;

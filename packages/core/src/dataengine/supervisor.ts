@@ -35,6 +35,8 @@ export interface DataEngineOptions {
 	restartBackoffMs?: (n: number) => number;
 	/** Test seam: how to find the dataengine directory for the default command. */
 	locateDir?: () => string;
+	/** Base environment for the child, before sanitizedEnv (default process.env). */
+	env?: NodeJS.ProcessEnv;
 }
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
@@ -61,18 +63,20 @@ export function findDataEngineDir(): string {
 	}
 }
 
-/** process.env minus anything that looks like a credential. */
+/** Variables the engine may see: locale, paths, temp dirs, and uv's own settings. */
+const ENV_ALLOW =
+	/^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_\w+|TZ|TMPDIR|TEMP|TMP|XDG_\w+|SYSTEMROOT|COMSPEC|UV_\w+)$/i;
+/** A uv setting that carries a credential. */
+const UV_CREDENTIAL = /(_TOKEN|_PASSWORD|_KEY|_SECRET)$/i;
+
+/** The allowlisted part of `env` (no credentials, proxies or database URLs reach the engine). */
 export function sanitizedEnv(
 	env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
 	const out: NodeJS.ProcessEnv = {};
 	for (const [k, v] of Object.entries(env)) {
-		if (/^(ANTHROPIC|OPENAI)_API_KEY$/i.test(k)) continue;
-		// UV_* settings are kept (uv needs them) unless they carry a credential.
-		const re = /^UV_/i.test(k)
-			? /(_TOKEN|_PASSWORD)$/i
-			: /(_KEY|_TOKEN|_SECRET|_PASSWORD)$/i;
-		if (re.test(k)) continue;
+		if (!ENV_ALLOW.test(k)) continue;
+		if (/^UV_/i.test(k) && UV_CREDENTIAL.test(k)) continue;
 		out[k] = v;
 	}
 	return out;
@@ -120,10 +124,12 @@ export class DataEngine {
 	private readonly timeoutMs: number;
 	private readonly timeouts: Partial<Record<string, number>>;
 	private readonly backoff: (n: number) => number;
+	private readonly env: NodeJS.ProcessEnv | undefined;
 	private run: Running | null = null;
 	private nextId = 1;
 	private failures = 0;
 	private notBefore = 0;
+	private lastFailure = "";
 	private closed = false;
 	private stderr: string[] = [];
 
@@ -134,6 +140,7 @@ export class DataEngine {
 		this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		this.timeouts = { ...DEFAULT_METHOD_TIMEOUTS, ...opts.timeouts };
 		this.backoff = opts.restartBackoffMs ?? defaultBackoff;
+		this.env = opts.env;
 	}
 
 	/** Last 200 lines of the engine's stderr (never logged elsewhere). */
@@ -200,7 +207,9 @@ export class DataEngine {
 	private ensureStarted(): Running {
 		if (this.run && !this.run.dead) return this.run;
 		if (Date.now() < this.notBefore) {
-			throw new DataEngineUnavailable("正在重启，请稍后再试");
+			throw new DataEngineUnavailable(
+				`正在重启，请稍后再试（上次：${this.lastFailure}）`,
+			);
 		}
 		let command: string[];
 		try {
@@ -213,7 +222,7 @@ export class DataEngine {
 		if (!cmd) throw new DataEngineUnavailable("无法启动");
 		const child = spawn(cmd, args, {
 			stdio: ["pipe", "pipe", "pipe"],
-			env: sanitizedEnv(),
+			env: sanitizedEnv(this.env),
 			detached: true, // own process group, so `uv run` and its python die together
 		});
 		let onExit: () => void = () => {};
@@ -323,6 +332,7 @@ export class DataEngine {
 		if (!this.closed) {
 			this.notBefore = Date.now() + this.backoff(this.failures);
 			this.failures++;
+			this.lastFailure = reason;
 		}
 		this.failPending(run, reason);
 		this.kill(run);

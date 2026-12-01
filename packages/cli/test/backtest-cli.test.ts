@@ -18,9 +18,13 @@ import {
 	GOLDEN_TOTAL_RETURN,
 	makeFixture,
 } from "../../core/test/support/golden-series.js";
+import {
+	offlineEnv,
+	REAL_ENGINE,
+	requireRealEngine,
+} from "../../core/test/support/real-engine.js";
 import { run } from "../src/main.js";
 
-const hasUv = spawnSync("uv", ["--version"]).status === 0;
 const main = join(
 	dirname(fileURLToPath(import.meta.url)),
 	"..",
@@ -34,7 +38,7 @@ function hv(...args: string[]) {
 		process.execPath,
 		[...process.execArgv, "--import", "tsx", main, ...args],
 		{
-			env: { ...process.env, HOUSEVIEW_HOME: home },
+			env: { ...offlineEnv(), HOUSEVIEW_HOME: home },
 			encoding: "utf8",
 			timeout: 90_000,
 		},
@@ -50,8 +54,9 @@ costs: {fee_bps: 10, slippage_bps: 10}
 period: {start: 2026-01-05, end: 2026-01-16}
 ${params}`;
 
-describe.skipIf(!hasUv)("backtest CLI on a real daemon", () => {
+describe.skipIf(REAL_ENGINE.skip)("backtest CLI on a real daemon", () => {
 	beforeAll(() => {
+		requireRealEngine();
 		home = mkdtempSync(join(tmpdir(), "hv-btcli-"));
 		makeFixture(home);
 		writeFileSync(join(home, "golden.yaml"), yamlOf(GOLDEN_RULE.signal));
@@ -72,7 +77,7 @@ describe.skipIf(!hasUv)("backtest CLI on a real daemon", () => {
 		} catch {
 			/* already stopped */
 		}
-		rmSync(home, { recursive: true, force: true });
+		if (home) rmSync(home, { recursive: true, force: true });
 	});
 
 	test("run and sweep through the daemon", { timeout: 240_000 }, () => {
