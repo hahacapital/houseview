@@ -70,7 +70,7 @@
   - **`asof(d)`**：股票是 `d` 当天美东 16:00 对应的 UTC 时刻；加密货币是 `d+1` 日 00:00:00Z。
   - **取数函数在 d 的取值**：只看 `available_at <= asof(d)` 的行，每个 obs_date 取那一刻最新的 vintage，再取最后一个 obs_date 的值。没有可用的行时取值为 NaN。
   - **窗口函数按参数自己的观测序列计数**：`sma(series("CPI"),12)` 是最近 12 期，不是 12 个交易日。每天都用当时能看到的那份序列来算。
-  - **拆股**：`close` 和 `open` 在 d 的取值是按 d 当时已知的拆股复权后的价格，也就是 `raw_t × Π(t 之后、不晚于 d 的拆股比例)`。拆股事件在除权日开盘时可见。
+  - **拆股**：`close` 和 `open` 在 d 的取值是按 d 当时已知的拆股复权后的价格，也就是 `raw_t ÷ Π(t 之后、不晚于 d 的拆股比例)`（比例按 numerator/denominator 存，1 拆 4 记为 4）。拆股事件在除权日开盘时可见。
   - **函数定义**：
     - `sma`：最近 n 期的算术平均；
     - `ema`：pandas `ewm(span=n, adjust=False, min_periods=n).mean()`；
@@ -270,7 +270,7 @@ packages/cli/src/main.ts                       backtest run|sweep --rule <yaml>�
   - `class PitSource`，由某个取数函数的全部原始行构造，提供以下内容：
     - `.revised: bool`；
     - `.change_points: list[str]`，即所有不同的 `available_at`，排好序；
-    - `.observations_at(instant) -> pandas.Series`：索引是 obs_date，值是那一刻的视图；对价格类序列，已经乘上当时已知的拆股系数，也就是 `raw_t × Π(t < 除权日 <= instant 对应日期 的拆股比例)`。
+    - `.observations_at(instant) -> pandas.Series`：索引是 obs_date，值是那一刻的视图；对价格类序列，已经按当时已知的拆股复权，也就是 `raw_t ÷ Π(t < 除权日 <= instant 对应日期 的拆股比例)`。
   - `split_factor_between(t, d)`：给 Task 6 的持仓股数调整用。
 
 - [ ] **Step 1: 写失败的测试**。在测试里用 `schema_series.sql` 建小库，构造三种情况：
