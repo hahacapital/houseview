@@ -92,6 +92,23 @@ describe.skipIf(!hasUv)("backtest CLI on a real daemon", () => {
 			expect(sweep.code, sweep.err).toBe(0);
 			expect(JSON.parse(sweep.out).rows).toHaveLength(2);
 
+			const sweepArgs = (grid: string, end: string) => [
+				"backtest",
+				"sweep",
+				"--rule",
+				join(home, "sweep.yaml"),
+				"--grid",
+				grid,
+				"--train-end",
+				end,
+			];
+			const badEnd = hv(...sweepArgs('{"t":[0.5]}', "nope"));
+			expect(badEnd.code).toBe(1);
+			expect(badEnd.err).toBe("error: --train-end must be YYYY-MM-DD\n");
+			const badGrid = hv(...sweepArgs("{oops", "2026-01-09"));
+			expect(badGrid.code).toBe(1);
+			expect(badGrid.err).toBe("error: --grid is not valid JSON\n");
+
 			for (const f of ["list.yaml", "bad.yaml"]) {
 				const bad = hv("backtest", "run", "--rule", join(home, f));
 				expect(bad.code).toBe(1);

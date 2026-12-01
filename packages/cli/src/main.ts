@@ -576,9 +576,15 @@ export async function run(
 				} catch {
 					throw new Error("--grid is not valid JSON");
 				}
+				let trainEnd: string;
+				try {
+					trainEnd = isoDate(o.trainEnd);
+				} catch {
+					throw new Error("--train-end must be YYYY-MM-DD");
+				}
 				await callBacktest(
 					"backtest_sweep",
-					{ rule, grid, split: { train_end: isoDate(o.trainEnd) } },
+					{ rule, grid, split: { train_end: trainEnd } },
 					o.token,
 				);
 			},
