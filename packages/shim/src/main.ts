@@ -1,0 +1,12 @@
+import { houseviewHome } from "@houseview/core";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { createShim } from "./forward.js";
+
+// stdout is the MCP channel: diagnostics go to stderr only.
+if (process.env.HOUSEVIEW_HOME === "") {
+	process.stderr.write("HOUSEVIEW_HOME 不能为空字符串\n");
+	process.exit(1);
+}
+const token = process.env.HOUSEVIEW_TOKEN || undefined;
+const server = createShim({ home: houseviewHome(), token });
+await server.connect(new StdioServerTransport());
