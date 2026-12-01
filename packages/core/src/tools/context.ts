@@ -9,3 +9,11 @@ export interface ToolContext {
 	events: EventStore;
 	clock: Clock;
 }
+
+/** Thrown by tools for bad arguments; callTool maps it to invalid_args. */
+export class ToolArgError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "ToolArgError";
+	}
+}

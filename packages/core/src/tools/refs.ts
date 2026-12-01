@@ -1,7 +1,7 @@
 import { decimalString, parseRef } from "@houseview/protocol";
 import type { Decimal } from "decimal.js";
 import type { ToolContext } from "./context.js";
-import { clean } from "./data.js";
+import { clean, MAX_TITLE } from "./data.js";
 import { portfolioChanges, portfolioGet } from "./portfolio.js";
 
 export class RefNotFound extends Error {
@@ -88,7 +88,7 @@ export function resolveRef(
 		case "news": {
 			const n = ctx.events.getNews(p.newsId);
 			if (n === null) throw miss();
-			return clean(n.title, 300);
+			return clean(n.title, MAX_TITLE);
 		}
 		default:
 			throw miss();

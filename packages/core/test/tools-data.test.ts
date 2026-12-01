@@ -138,6 +138,41 @@ describe("series tools", () => {
 	});
 });
 
+describe("series truncation", () => {
+	test("interleaved series, dedupe ids", () => {
+		const ctx = mk();
+		for (const id of ["A", "B"])
+			ctx.series.upsertSeries({
+				id,
+				name: id,
+				source: "t",
+				unit: "u",
+				freq: "D",
+				connectorHash: "",
+				license: "",
+			});
+		const rows: Observation[] = [];
+		const base = Date.UTC(2000, 0, 1);
+		for (let i = 0; i < 2600; i++)
+			for (const id of ["A", "B"])
+				rows.push(
+					ob({
+						seriesId: id,
+						obsDate: new Date(base + i * 86400000).toISOString().slice(0, 10),
+						availableAt: "2020-01-01T00:00:00Z",
+						fetchedAt: "2020-01-01T00:00:00Z",
+						value: i,
+					}),
+				);
+		ctx.series.addObservations(rows);
+		const out = seriesQuery(ctx, { ids: ["A", "B", "A"], as_of: NOW });
+		expect(out.truncated).toBe(true);
+		expect(out.series.A).toHaveLength(2500);
+		expect(out.series.B).toHaveLength(2500);
+		expect(out.series.A?.[0]?.value.value).toBe(100);
+	});
+});
+
 describe("news_query", () => {
 	const item = (id: string, over = {}) => ({
 		id,

@@ -5,8 +5,8 @@ import {
 	TOOL_SPECS,
 	type ToolSpec,
 } from "@houseview/protocol";
-import type { ZodError } from "zod";
-import type { ToolContext } from "./context.js";
+import { ZodError } from "zod";
+import { ToolArgError, type ToolContext } from "./context.js";
 import { calendarQuery, newsQuery, seriesQuery, seriesSearch } from "./data.js";
 import {
 	portfolioChanges,
@@ -74,7 +74,7 @@ export async function callTool(
 	const spec = TOOL_SPECS.find((t) => t.name === name);
 	const handler = HANDLERS[name];
 	if (spec === undefined || handler === undefined)
-		throw new ToolError("unknown_tool", `未知工具 ${name}`);
+		throw new ToolError("unknown_tool", `未知工具 ${name.slice(0, 100)}`);
 	if (scopes !== "all" && !scopes.includes(spec.scope))
 		throw new ToolError("forbidden", forbiddenMessage(name));
 	const parsed = spec.input.safeParse(rawArgs ?? {});
@@ -84,6 +84,16 @@ export async function callTool(
 		return await handler(ctx, parsed.data);
 	} catch (e) {
 		if (e instanceof ToolError) throw e;
+		if (e instanceof ToolArgError)
+			throw new ToolError("invalid_args", e.message);
+		if (e instanceof ZodError)
+			throw new ToolError(
+				"invalid_args",
+				e.issues
+					.slice(0, 5)
+					.map((i) => i.path.join(".") || "(root)")
+					.join(", "),
+			);
 		if (e instanceof RefNotFound) throw new ToolError("failed", e.message);
 		const kind = e instanceof Error ? e.name : "unknown";
 		throw new ToolError("failed", `工具 ${name} 执行失败 (${kind})`);

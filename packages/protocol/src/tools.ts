@@ -30,7 +30,12 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
 		name: "portfolio_changes",
 		scope: "portfolio",
 		description: "返回两个日期之间每个标的的持仓数量变化和市值变化。",
-		input: z.object({ from: zIsoDate, to: zIsoDate }),
+		input: z
+			.object({ from: zIsoDate, to: zIsoDate })
+			.refine((a) => a.from <= a.to, {
+				message: "from must not be after to",
+				path: ["from"],
+			}),
 	},
 	{
 		name: "transactions_query",

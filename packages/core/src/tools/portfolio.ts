@@ -9,7 +9,7 @@ import {
 } from "@houseview/protocol";
 import { Decimal } from "decimal.js";
 import { addDays, atEt, etDate, isoUtc, parseUtc } from "../time.js";
-import type { ToolContext } from "./context.js";
+import { ToolArgError, type ToolContext } from "./context.js";
 
 type PfField = Extract<RefParts, { kind: "pf" }>["field"];
 
@@ -310,7 +310,7 @@ export function transactionsQuery(
 ): { transactions: TxnView[]; truncated: boolean } {
 	const limit = a.limit ?? 200;
 	if (!Number.isInteger(limit) || limit < 1 || limit > 1000)
-		throw new Error("limit must be an integer between 1 and 1000");
+		throw new ToolArgError("limit must be an integer between 1 and 1000");
 	const all = txnViews(ctx, a);
 	return { transactions: all.slice(0, limit), truncated: all.length > limit };
 }
@@ -330,7 +330,7 @@ export function portfolioChanges(
 	changes: ChangeView[];
 	transactions: TxnView[];
 } {
-	if (a.from > a.to) throw new Error("from must not be after to");
+	if (a.from > a.to) throw new ToolArgError("from must not be after to");
 	const at = (d: string) => isoUtc(atEt(d, "23:59:59"));
 	const before = portfolioGet(ctx, { as_of: at(a.from) });
 	const after = portfolioGet(ctx, { as_of: at(a.to) });

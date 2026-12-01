@@ -1,5 +1,6 @@
 import { TOOL_SPECS } from "@houseview/protocol";
 import { describe, expect, test } from "vitest";
+import { z } from "zod";
 import { EventStore } from "../src/store/events.js";
 import { SqliteSeriesStore } from "../src/store/series.js";
 import { atEt } from "../src/time.js";
@@ -66,5 +67,33 @@ describe("registry", () => {
 		);
 		expect(r?.slice(0, 2)).toEqual(["failed", -32003]);
 		expect(String(r?.[2])).not.toMatch(/secret|https/);
+	});
+});
+
+describe("arg errors", () => {
+	test("tool-level arg error -> invalid_args", async () => {
+		const r = await codeOf(
+			callTool(
+				ctx,
+				"portfolio_changes",
+				{ from: "2026-03-10", to: "2026-03-01" },
+				"all",
+			),
+		);
+		expect(r?.slice(0, 2)).toEqual(["invalid_args", -32602]);
+		expect(String(r?.[2])).toMatch(/from/);
+	});
+	test("handler ZodError -> invalid_args, no input echo", async () => {
+		const bad = {
+			...ctx,
+			events: {
+				queryNews: () => z.object({ secret: z.string() }).parse({ secret: 1 }),
+			} as unknown as EventStore,
+		};
+		const r = await codeOf(
+			callTool(bad, "news_query", { since: "2026-07-01T00:00:00Z" }, "all"),
+		);
+		expect(r?.slice(0, 2)).toEqual(["invalid_args", -32602]);
+		expect(String(r?.[2])).toBe("secret");
 	});
 });
