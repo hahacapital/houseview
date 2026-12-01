@@ -47,36 +47,136 @@ test("mock sync before mock init explains what to do", async () => {
 	await expect(cli("mock", "sync")).rejects.toThrow(/mock init/);
 });
 
-test("mock sync reports sync and reconcile", async () => {
-	await cli("init");
-	await cli("mock", "init", "--scenario", "baseline");
-	// two days of synthetic closes so the generator has prices
+const EQ = ["VTI", "VXUS", "BND", "JNJ", "PG", "KO", "XOM", "JPM", "HD"];
+
+/** Synthetic closes for weekdays 2025-12-01..05, every equity in the baseline. */
+function seedCloses(): void {
 	const store = new SqliteSeriesStore(join(home, "series", "series.sqlite"));
-	const days = ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04"];
+	const days = [
+		"2025-12-01",
+		"2025-12-02",
+		"2025-12-03",
+		"2025-12-04",
+		"2025-12-05",
+	];
+	for (const s of EQ) {
+		store.upsertSeries({
+			id: `yahoo:${s}:close_raw`,
+			name: s,
+			source: "yahoo",
+			unit: "USD",
+			freq: "D",
+			connectorHash: "",
+			license: "",
+		});
+	}
 	store.addObservations(
 		days.flatMap((d, i) =>
-			["VTI", "VXUS", "BND", "JNJ", "PG", "KO", "XOM", "JPM", "HD"].map(
-				(s) => ({
-					seriesId: `yahoo:${s}:close_raw`,
-					obsDate: d,
-					availableAt: `${d}T21:00:00Z`,
-					value: 100 + i,
-					vintage: "",
-					fetchedAt: "2025-12-05T00:00:00Z",
-				}),
-			),
+			EQ.map((s) => ({
+				seriesId: `yahoo:${s}:close_raw`,
+				obsDate: d,
+				availableAt: `${d}T21:00:00Z`,
+				value: 100 + i,
+				vintage: "",
+				fetchedAt: "2025-12-07T00:00:00Z",
+			})),
 		),
 	);
 	store.close();
+}
+
+test("mock sync reports sync and reconcile", async () => {
+	await cli("init");
+	await cli("mock", "init", "--scenario", "baseline");
+	seedCloses();
 	lines = [];
 	await cli("mock", "sync", "--at", "2025-12-05T12:00:00Z");
-	const r = JSON.parse(lines.join("\n"));
-	expect(r.sync.accounts).toBe(3);
-	expect(r.sync.stateDate).toBe("2025-12-04");
-	expect(r.sync.newTransactions).toBeGreaterThan(0);
-	expect(existsSync(join(home, "ledger", "transactions.jsonl"))).toBe(true);
+	const r1 = JSON.parse(lines.join("\n"));
+	expect(r1.sync.accounts).toBe(3);
+	expect(r1.sync.stateDate).toBe("2025-12-04");
+	expect(r1.sync.newTransactions).toBeGreaterThan(0);
+	expect(r1.reconcile.baseline).toBeNull();
+	expect(r1.reconcile.issues.map((i: { kind: string }) => i.kind)).toEqual([
+		"no_baseline",
+		"no_baseline",
+		"no_baseline",
+	]);
 	expect(existsSync(join(home, "ledger", "positions", "2025-12-04.json"))).toBe(
 		true,
+	);
+
+	lines = [];
+	await cli("mock", "sync", "--at", "2025-12-06T12:00:00Z");
+	const r2 = JSON.parse(lines.join("\n"));
+	expect(r2.sync.stateDate).toBe("2025-12-05");
+	expect(r2.reconcile.target).toBe("2025-12-05");
+	expect(r2.reconcile.baseline).toBe("2025-12-04");
+	expect(r2.reconcile.issues).toEqual([]);
+	expect(
+		readFileSync(join(home, "ledger", "reconcile.jsonl"), "utf8")
+			.trim()
+			.split("\n"),
+	).toHaveLength(2);
+});
+
+test("snapshot export writes a manifest and refuses a second run", async () => {
+	await cli("init");
+	seedCloses();
+	const out = join(mkdtempSync(join(tmpdir(), "hv-cli-snap-")), "snap");
+	lines = [];
+	await cli(
+		"snapshot",
+		"export",
+		"--as-of",
+		"2025-12-06T12:00:00Z",
+		"--out",
+		out,
+	);
+	const m = JSON.parse(lines.join("\n"));
+	expect(m.scenario).toBe("baseline");
+	expect(m.asOf).toBe("2025-12-06T12:00:00Z");
+	expect(m.seriesCount).toBe(EQ.length);
+	expect(JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"))).toEqual(
+		m,
+	);
+	expect(existsSync(join(out, "home", "ledger", "transactions.jsonl"))).toBe(
+		true,
+	);
+	await expect(
+		cli("snapshot", "export", "--as-of", "2025-12-06T12:00:00Z", "--out", out),
+	).rejects.toThrow(/non-empty/);
+});
+
+test("series fetch reports a failing connector and fails", async () => {
+	const failing = () => [
+		{
+			id: "boom",
+			series: () => [],
+			fetch: async () => {
+				throw new Error("network down");
+			},
+			normalize: () => [],
+			test: async () => ({ ok: false, detail: "" }),
+		},
+	];
+	await expect(
+		run(
+			["series", "fetch", "--since", "2025-12-01"],
+			env(),
+			(s) => lines.push(s),
+			{
+				connectors: failing,
+			},
+		),
+	).rejects.toThrow(/boom \(network down\)/);
+	expect(JSON.parse(lines.join("\n"))).toEqual([
+		{ connector: "boom", error: "network down" },
+	]);
+});
+
+test("an empty HOUSEVIEW_HOME is an error, never the real home", async () => {
+	await expect(run(["init"], { HOUSEVIEW_HOME: "" }, () => {})).rejects.toThrow(
+		/empty/,
 	);
 });
 

@@ -3,6 +3,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	writeFileSync,
 } from "node:fs";
@@ -26,7 +27,10 @@ const EQUITIES = ["VTI", "VXUS", "BND", "JNJ", "PG", "KO", "XOM", "JPM", "HD"];
 const CRYPTO = ["BTC", "ETH"];
 
 /** Synthetic closes for every weekday (equities) / day (crypto), written in one transaction. */
-function writeFixture(home: string): number {
+function writeFixture(
+	home: string,
+	revise?: { from: string; to: string; availableAt: UtcString },
+): number {
 	mkdirSync(join(home, "series"), { recursive: true });
 	const store = new SqliteSeriesStore(join(home, "series", "series.sqlite"));
 	const fetchedAt: UtcString = "2026-08-02T00:00:00Z";
@@ -52,6 +56,16 @@ function writeFixture(home: string): number {
 			});
 		}
 	}
+	// rows only knowable after AS_OF (the fixture's last day's crypto close, plus
+	// one equity close for the following Monday)
+	obs.push({
+		seriesId: "yahoo:VTI:close_raw",
+		obsDate: "2026-08-03",
+		availableAt: isoUtc(atEt("2026-08-03", "16:00")),
+		value: 1,
+		vintage: "",
+		fetchedAt: "2026-08-04T00:00:00Z",
+	});
 	for (const sym of [...EQUITIES, ...CRYPTO]) {
 		const crypto = CRYPTO.includes(sym);
 		store.upsertSeries({
@@ -63,6 +77,24 @@ function writeFixture(home: string): number {
 			connectorHash: "",
 			license: "",
 		});
+	}
+	if (revise) {
+		// a later vintage of every equity close in [from, to], doubled
+		const revised = obs
+			.filter(
+				(o) =>
+					o.seriesId.startsWith("yahoo:") &&
+					o.obsDate >= revise.from &&
+					o.obsDate <= revise.to,
+			)
+			.map((o) => ({
+				...o,
+				value: (o.value ?? 0) * 2,
+				vintage: "r1",
+				availableAt: revise.availableAt,
+				fetchedAt: revise.availableAt,
+			}));
+		obs.push(...revised);
 	}
 	store.addObservations(obs);
 	store.close();
@@ -89,11 +121,25 @@ test("snapshot has no future data", () => {
 			.prepare("select count(*) n from observations where available_at > ?")
 			.get(AS_OF),
 	).toEqual({ n: 0 });
-	expect(
-		(db.prepare("select count(*) n from observations").get() as { n: number })
-			.n,
-	).toBeGreaterThan(0);
+	const snapRows = (
+		db.prepare("select count(*) n from observations").get() as { n: number }
+	).n;
 	db.close();
+	const src = new Database(join(seriesHome, "series/series.sqlite"), {
+		readonly: true,
+	});
+	const total = (
+		src.prepare("select count(*) n from observations").get() as { n: number }
+	).n;
+	const future = (
+		src
+			.prepare("select count(*) n from observations where available_at > ?")
+			.get(AS_OF) as { n: number }
+	).n;
+	src.close();
+	expect(future).toBeGreaterThan(0);
+	expect(snapRows).toBe(total - future);
+	expect(snapRows).toBeLessThan(total);
 	const cutoff = addDays(etDate(parseUtc(AS_OF)), -1);
 	const txns = new Ledger(join(out, "home")).transactions();
 	expect(txns.length).toBeGreaterThan(0);
@@ -143,3 +189,45 @@ test("refuses to write into a non-empty output directory", async () => {
 	).rejects.toThrow(/non-empty/);
 	expect(existsSync(join(empty, "home"))).toBe(false);
 });
+
+test("export leaves no sqlite sidecar files, so the manifest covers every file", () => {
+	const all = (dir: string): string[] =>
+		readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+			e.isDirectory()
+				? all(join(dir, e.name)).map((f) => `${e.name}/${f}`)
+				: [e.name],
+		);
+	const files = all(out);
+	expect(files.some((f) => /-(wal|shm|journal)$/.test(f))).toBe(false);
+	expect(files.filter((f) => f !== "manifest.json").sort()).toEqual(
+		Object.keys(manifest.files).sort(),
+	);
+});
+
+test("a later revision never leaks into earlier days", async () => {
+	const REVISED_AT: UtcString = "2026-06-10T00:00:00Z";
+	const home2 = mkdtempSync(join(tmpdir(), "hv-e2e-rev-"));
+	writeFixture(home2, {
+		from: "2026-03-01",
+		to: "2026-03-31",
+		availableAt: REVISED_AT,
+	});
+	const out2 = join(mkdtempSync(join(tmpdir(), "hv-e2e-out2-")), "snap");
+	await exportSnapshot(BASELINE, home2, AS_OF, out2);
+
+	const dates = (h: string) => new Ledger(h).snapshotDates();
+	const before = (h: string) => dates(h).filter((d) => d < "2026-06-09");
+	const L1 = new Ledger(join(out, "home"));
+	const L2 = new Ledger(join(out2, "home"));
+	// everything written before the revision became visible is identical
+	expect(before(join(out2, "home"))).toEqual(before(join(out, "home")));
+	for (const d of before(join(out, "home"))) {
+		expect(L2.readSnapshot(d)).toEqual(L1.readSnapshot(d));
+	}
+	const early = (L: Ledger) => L.transactions({ end: "2026-06-08" });
+	expect(early(L2)).toEqual(early(L1));
+	expect(early(L1).some((t) => t.tradeDate >= "2026-03-01")).toBe(true);
+	// ...while the revision does change what is generated afterwards
+	const last = dates(join(out, "home")).at(-1) as string;
+	expect(L2.readSnapshot(last)).not.toEqual(L1.readSnapshot(last));
+}, 180_000);

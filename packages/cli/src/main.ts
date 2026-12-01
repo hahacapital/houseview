@@ -46,8 +46,13 @@ export async function run(
 	argv: string[],
 	env: Env = process.env,
 	out: Out = (s) => process.stdout.write(`${s}\n`),
+	deps: { connectors?: typeof defaultConnectors } = {},
 ): Promise<void> {
-	const home = env.HOUSEVIEW_HOME || houseviewHome();
+	// An empty value must never silently fall back to the real home.
+	if (env.HOUSEVIEW_HOME === "") {
+		throw new Error("HOUSEVIEW_HOME is set but empty");
+	}
+	const home = env.HOUSEVIEW_HOME ?? houseviewHome();
 	const program = new Command("houseview").exitOverride();
 	program.configureOutput({
 		writeOut: (s) => process.stdout.write(s),
@@ -76,7 +81,7 @@ export async function run(
 				? mockScenario(home)
 				: scenarioPath("baseline");
 			const now = () => DateTime.utc();
-			const connectors = defaultConnectors(
+			const connectors = (deps.connectors ?? defaultConnectors)(
 				loadScript(scriptFile),
 				new EnvSecretProvider(),
 				now,
@@ -102,7 +107,12 @@ export async function run(
 				store.close();
 			}
 			out(json(results));
-			if (results.some((r) => r.error !== undefined)) process.exitCode = 1;
+			const failed = results.filter((r) => r.error !== undefined);
+			if (failed.length > 0) {
+				throw new Error(
+					`series fetch failed for: ${failed.map((r) => `${r.connector} (${r.error})`).join("; ")}`,
+				);
+			}
 		});
 	series
 		.command("query")

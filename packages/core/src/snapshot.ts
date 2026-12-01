@@ -62,7 +62,12 @@ export async function exportSnapshot(
 		db.prepare("ATTACH DATABASE ? AS src").run(
 			join(seriesHome, "series", "series.sqlite"),
 		);
-		db.prepare("INSERT INTO series SELECT * FROM src.series").run();
+		db.prepare(
+			`INSERT INTO series
+			   (id, name, source, unit, freq, release_lag, connector_hash, license)
+			 SELECT id, name, source, unit, freq, release_lag, connector_hash, license
+			 FROM src.series`,
+		).run();
 		db.prepare(
 			`INSERT INTO observations
 			   (series_id, obs_date, available_at, value, vintage, fetched_at)
@@ -73,7 +78,7 @@ export async function exportSnapshot(
 			db.prepare("SELECT count(*) n FROM series").get() as { n: number }
 		).n;
 		db.exec("DETACH DATABASE src");
-		db.pragma("wal_checkpoint(TRUNCATE)");
+		db.pragma("journal_mode = DELETE"); // leaves no -wal/-shm behind
 	} finally {
 		db.close();
 	}
@@ -81,18 +86,14 @@ export async function exportSnapshot(
 	const store = new SqliteSeriesStore(dbPath, { readonly: true });
 	const ledger = new Ledger(home);
 	try {
-		// Event generation depends only on closes up to each date, so one pass
-		// over everything available at asOf equals the per-day passes.
-		const state = generate(
-			script,
-			new SeriesPriceSource(store, asOf),
-			stateDate(asOfDt),
-		);
 		const last = etDate(asOfDt);
 		for (let d = script.startDate; d <= last; d = addDays(d, 1)) {
 			const now = atEt(d, "07:00");
 			if (now > asOfDt) break;
+			// Everything for day d, including event generation, reads only data
+			// visible at d's 07:00 ET: a later revision must not leak backwards.
 			const prices = new SeriesPriceSource(store, isoUtc(now));
+			const state = generate(script, prices, stateDate(now));
 			await syncBrokerage(
 				new MockSnapTradeClient(state, prices, () => now),
 				ledger,
@@ -108,7 +109,6 @@ export async function exportSnapshot(
 	const files: Record<string, string> = {};
 	for (const f of listFiles(out)) {
 		const rel = relative(out, f).split(sep).join("/");
-		if (/^home\/series\/series\.sqlite-(wal|shm)$/.test(rel)) continue;
 		files[rel] = createHash("sha256").update(readFileSync(f)).digest("hex");
 	}
 	const manifest: Manifest = {
