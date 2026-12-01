@@ -253,13 +253,12 @@ export class StateStore {
 					"INSERT INTO attempts(id,job_id,n,status,started_at) VALUES (?,?,?,'running',?)",
 				)
 				.run(attemptId, jobId, n, now);
-			const token = this.issueToken({
+			const { id: tokenId, token } = this.issueTokenRow({
 				scopes: o.scopes,
 				ttlSec: o.ttlSec,
 				parentToken: o.parentToken,
 				attemptId,
 			});
-			const tokenId = token.slice(4).split(".")[0] as string;
 			this.db
 				.prepare("UPDATE attempts SET token_id=? WHERE id=?")
 				.run(tokenId, attemptId);
