@@ -43,6 +43,9 @@ from .expr import ExprError, Node, Source, is_boolean, parse, sources
 from .rpc import clean
 
 INITIAL_CASH = 10000.0
+MIN_TRADES = 20  # fewer closed trades than this -> the sample-size warning
+_SAMPLE_WARNING = "样本太少：只有 {} 笔交易，结论不可靠"
+_SAMPLE_RE = re.compile(re.escape(_SAMPLE_WARNING).replace(re.escape("{}"), "[0-9]+"))
 VALUES = {
     "entry": "signal_true",
     "exit": "signal_false",
@@ -386,7 +389,7 @@ def run_period(
     closed = [t["pnl"] for t in strat.trades if not t["open"]]
     strat_metrics = metrics.summary(days, strat.equity, strat.held, closed, ctx.kind)
     warnings = []
-    if len(closed) < 20:
+    if len(closed) < MIN_TRADES:
         warnings.append(sample_warning(len(closed)))
     warnings += [
         f"序列 {i} 有修订，已按每天当时能看到的版本计算"
@@ -414,7 +417,11 @@ def run_period(
 
 
 def sample_warning(n: int) -> str:
-    return f"样本太少：只有 {n} 笔交易，结论不可靠"
+    return _SAMPLE_WARNING.format(n)
+
+
+def is_sample_warning(w: str) -> bool:
+    return _SAMPLE_RE.fullmatch(w) is not None
 
 
 def _data_notes(conn: sqlite3.Connection, ctx: Context, start: str, end: str) -> list[dict]:

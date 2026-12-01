@@ -9,7 +9,7 @@ from datetime import date, timedelta
 import pytest
 
 from houseview_dataengine import backtest as bt
-from houseview_dataengine import db, rpc, sweep
+from houseview_dataengine import db, pit, rpc, sweep
 
 AS_OF = "2026-06-01T00:00:00Z"
 
@@ -38,7 +38,7 @@ def make_db(path: str) -> sqlite3.Connection:
         c = 100 + 10 * math.sin(k / 4) + 3 * math.sin(k * 1.7) + 0.1 * k
         o = 100 + 10 * math.sin((k - 0.5) / 4) + 3 * math.sin((k - 0.5) * 1.7) + 0.1 * k
         rows.append(("yahoo:TST:open_raw", ds, f"{ds}T14:30:00Z", o, "", "f"))
-        rows.append(("yahoo:TST:close_raw", ds, f"{ds}T21:00:00Z", c, "", "f"))
+        rows.append(("yahoo:TST:close_raw", ds, pit.asof(ds, "equity"), c, "", "f"))
         rows.append(("test:sig", ds, f"{ds}T20:00:00Z", 1.0, "", "f"))
     con.executemany("INSERT INTO observations VALUES (?,?,?,?,?,?)", rows)
     con.commit()
@@ -144,15 +144,15 @@ def test_sensitivity_in_result(golden):
 
 
 def test_warnings():
-    def small(n):
-        return f"样本太少：只有 {n} 笔交易，结论不可靠"
-
+    small = bt.sample_warning
     rev = "序列 a 有修订，已按每天当时能看到的版本计算"
+    assert bt.MIN_TRADES == 20 and sweep.MIN_TRADES is bt.MIN_TRADES
+    assert bt.is_sample_warning(small(7)) and not bt.is_sample_warning(rev)
     # only the test-period sample-size warning is kept (first, as in backtest_run); the rest unioned
-    assert sweep.merge_warnings([small(5), rev], [small(3), rev], 5, 3) == [small(3), rev]
-    assert sweep.merge_warnings([small(1), rev], [rev], 1, 25) == [rev]  # test has enough trades
-    assert sweep.merge_warnings([small(2)], [small(2)], 2, 2) == [small(2)]
-    assert sweep.merge_warnings([], [], 25, 25) == []
+    assert sweep.merge_warnings([small(5), rev], [small(3), rev], 3) == [small(3), rev]
+    assert sweep.merge_warnings([small(1), rev], [rev], 25) == [rev]  # test has enough trades
+    assert sweep.merge_warnings([small(2)], [small(2)], 2) == [small(2)]
+    assert sweep.merge_warnings([], [], 25) == []
 
 
 def test_warnings_in_result(golden):
@@ -250,10 +250,15 @@ def test_grid_value_overrides_missing_default(golden):
 
 
 def test_revised_views_not_rebuilt_per_combination(golden, monkeypatch):
-    # a second vintage of every test:sig obs makes the series revised -> slow path in the evaluator
+    """A later vintage (v2 = 0) of every test:sig obs makes the series revised -> slow path.
+
+    v2 of day d is published at d 20:30Z. On EST days (to 03-06) asof(d) = 21:00Z sees it: the signal is
+    false all through the train period. On EDT days (from 03-09) asof(d) = 20:00Z still sees v1 = 1 for d,
+    so the test period trades. A cache returning a view from the wrong vintage interval changes this.
+    """
     golden.executemany(
         "INSERT INTO observations VALUES (?,?,?,?,?,?)",
-        [("test:sig", d, f"{d}T20:30:00Z", 1.0, "v2", "g") for d in DAYS],
+        [("test:sig", d, f"{d}T20:30:00Z", 0.0, "v2", "g") for d in DAYS],
     )
     golden.commit()
     calls = []
@@ -271,6 +276,24 @@ def test_revised_views_not_rebuilt_per_combination(golden, monkeypatch):
     rev = "序列 test:sig 有修订，已按每天当时能看到的版本计算"
     assert r["warnings"].count(rev) == 1  # in both the train and test warnings, kept once
     monkeypatch.undo()
+    for row in r["rows"]:
+        assert row["train"]["trades"] == 0 and row["train"]["exposure"] == 0.0  # v2 = 0 seen
+    assert [row["test"]["trades"] for row in r["rows"]][2:] == [
+        row["test"]["trades"] for row in run_sweep(golden)["rows"][2:]
+    ]
+    assert all(row["test"]["exposure"] > 0 for row in r["rows"][2:])  # v1 = 1 seen on EDT days
     for row in r["rows"]:  # cached views give the same numbers as fresh backtests
         assert row["train"] == single(golden, row["params"], TRAIN)["metrics"]
         assert row["test"] == single(golden, row["params"], TEST)["metrics"]
+
+
+def test_signals_eval_on_edt_day_at_exactly_asof(golden):
+    d = "2026-04-01"  # EDT: asof(d) = 20:00Z, when the close (stamped asof(d)) becomes visible
+    assert pit.asof(d, "equity") == "2026-04-01T20:00:00Z"
+    sig = 'close("TST") > 0'
+    r = sweep.signals_eval(golden, "TST", sig, None, "2026-04-01T20:00:00Z")
+    assert r["date"] == d and r["value"] is True
+    assert r["previous"] == {"date": "2026-03-31", "value": True}
+    assert (
+        sweep.signals_eval(golden, "TST", sig, None, "2026-04-01T19:59:59Z")["date"] == "2026-03-31"
+    )

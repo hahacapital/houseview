@@ -26,12 +26,11 @@ from typing import Any
 
 from . import backtest as bt
 from . import pit
-from .backtest import RuleError
+from .backtest import MIN_TRADES, RuleError
 from .expr import param_names
 from .rpc import clean
 
 MAX_COMBINATIONS = 200
-MIN_TRADES = 20
 
 
 # ---- backtest_sweep ----
@@ -86,15 +85,12 @@ def same_sign_fraction(test_sharpes: list[float | None], best: int) -> float | N
     return sum(1 for s in defined if _sign(s) == _sign(ref)) / len(defined)
 
 
-def merge_warnings(
-    train: list[str], test: list[str], train_trades: int, test_trades: int
-) -> list[str]:
+def merge_warnings(train: list[str], test: list[str], test_trades: int) -> list[str]:
     """The test period's sample-size warning (if any) first, then the other train and test warnings,
-    deduplicated in order. The train period's sample-size warning is dropped."""
-    samples = {bt.sample_warning(train_trades), bt.sample_warning(test_trades)}
+    deduplicated in order. Both periods' own sample-size warnings are dropped."""
     out = [bt.sample_warning(test_trades)] if test_trades < MIN_TRADES else []
     for w in [*train, *test]:
-        if w not in samples and w not in out:
+        if not bt.is_sample_warning(w) and w not in out:
             out.append(w)
     return out
 
@@ -152,10 +148,7 @@ def run_sweep(conn: sqlite3.Connection, rule: Any, grid: Any, split: Any, as_of:
                 )
             },
             "warnings": merge_warnings(
-                train["warnings"],
-                test["warnings"],
-                train["metrics"]["trades"],
-                test["metrics"]["trades"],
+                train["warnings"], test["warnings"], test["metrics"]["trades"]
             ),
         }
     )
