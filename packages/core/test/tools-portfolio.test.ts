@@ -217,6 +217,35 @@ describe("other tools", () => {
 		expectResolvable({ x: all.transactions.slice(0, 40) });
 	});
 
+	test("orphan snapshot account does not stop the carry-forward scan", () => {
+		const asOf = "2026-03-12T15:00:00Z";
+		const ibkr = ledger
+			.readAccounts()
+			.accounts.find((a) => a.institution.includes("IBKR"))?.id as string;
+		const p = join(home, "ledger", "positions", "2026-03-11.json");
+		const orig = readFileSync(p, "utf8");
+		try {
+			const snaps = JSON.parse(orig) as { accountId: string }[];
+			const template = snaps.find((x) => x.accountId === ibkr) as object;
+			writeFileSync(
+				p,
+				JSON.stringify([
+					...snaps.filter((x) => x.accountId !== ibkr),
+					{ ...template, accountId: "orphan-not-in-accounts-json" },
+				]),
+			);
+			const v = portfolioGet(ctx, { as_of: asOf });
+			expect(v.accounts.map((a) => a.id)).not.toContain(
+				"orphan-not-in-accounts-json",
+			);
+			const a = v.accounts.find((x) => x.id === ibkr);
+			expect(a?.stateDate).toBe("2026-03-10");
+			expect(v.holdings.map((h) => h.symbol)).toContain("VTI");
+		} finally {
+			writeFileSync(p, orig);
+		}
+	});
+
 	test("invalid limit and reversed range are rejected", () => {
 		for (const limit of [0, 1001, 1.5, Number.NaN])
 			expect(() => transactionsQuery(ctx, { limit })).toThrow();

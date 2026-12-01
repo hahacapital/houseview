@@ -60,9 +60,9 @@ function pickSnapshots(
 		.filter((d) => d <= cutoff)
 		.reverse();
 	const picked = new Map<string, PositionSnapshot>();
-	const known = ctx.ledger.readAccounts().accounts.length;
+	const known = new Set(ctx.ledger.readAccounts().accounts.map((x) => x.id));
 	for (const d of dates) {
-		if (picked.size >= known) break;
+		if ([...known].every((id) => picked.has(id))) break;
 		for (const s of ctx.ledger.readSnapshot(d) ?? []) {
 			if (!picked.has(s.accountId) && s.asOf <= asOf)
 				picked.set(s.accountId, s);
