@@ -52,8 +52,10 @@ export function saveRaw(rawOut: string, stdout: string): void {
 }
 
 /**
- * Rules shared by both harnesses: timeout and abort win; a non-zero exit
- * without a parsed result is an error carrying the last 20 stderr lines.
+ * Rules shared by both harnesses. A detected env leak wins over everything
+ * (the run is invalid however it ended; how it ended is kept in `error`);
+ * then abort, then timeout; a non-zero exit without a parsed result is an
+ * error carrying the last 20 stderr lines.
  */
 export function finish(
 	harness: HarnessName,
@@ -62,7 +64,16 @@ export function finish(
 	hasResult: boolean,
 ): Transcript {
 	const t: Transcript = { harness, ...parsed };
-	if (cap.aborted) {
+	if (t.status === "env_leak") {
+		const how = cap.aborted
+			? "aborted"
+			: cap.timedOut
+				? "timed out"
+				: cap.code !== 0
+					? `exited with code ${cap.code}`
+					: "";
+		if (how) t.error = `${t.error ?? "env leak"}; ${how}`;
+	} else if (cap.aborted) {
 		t.status = "aborted";
 		t.error = "aborted";
 	} else if (cap.timedOut) {

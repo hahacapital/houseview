@@ -93,6 +93,24 @@ describe("claudeHarness.run", () => {
 		expect(t.error).toBe("line1\nfatal: boom");
 	});
 
+	it("claude leak beats abort, abort kept in error", async () => {
+		const lines = readFileSync(join(FIX, "claude-stream.jsonl"), "utf8")
+			.split("\n")
+			.slice(0, 2); // init + first assistant, then hang
+		const init = JSON.parse(lines[0] ?? "{}") as Record<string, unknown>;
+		init.mcp_servers = [{ name: "houseview" }, { name: "github" }];
+		lines[0] = JSON.stringify(init);
+		process.env.REPLAY_FILE = join(dir, "leak.jsonl");
+		writeFileSync(process.env.REPLAY_FILE, `${lines.join("\n")}\n`);
+		process.env.REPLAY_MODE = "hang";
+		const ac = new AbortController();
+		setTimeout(() => ac.abort(), 300);
+		const t = await claudeHarness(bin).run(runOf({ signal: ac.signal }));
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/github/);
+		expect(t.error).toMatch(/aborted/);
+	}, 15_000);
+
 	it("timeout", async () => {
 		process.env.REPLAY_FILE = join(FIX, "claude-stream.jsonl");
 		process.env.REPLAY_MODE = "hang";
@@ -125,6 +143,21 @@ describe("codexHarness.run", () => {
 		const t = await codexHarness(bin).run(runOf({ budgetUsd: 0.001 }));
 		expect(t.status).toBe("over_budget");
 	});
+
+	it("detected leak beats timeout, timeout kept in error", async () => {
+		const leak = readFileSync(join(FIX, "codex-events.jsonl"), "utf8")
+			.replace('"server":"houseview"', '"server":"github"')
+			.split("\n")
+			.filter((l) => !l.includes("turn.completed"))
+			.join("\n");
+		process.env.REPLAY_FILE = join(dir, "leak.jsonl");
+		writeFileSync(process.env.REPLAY_FILE, leak);
+		process.env.REPLAY_MODE = "hang";
+		const t = await codexHarness(bin).run(runOf({ timeoutMs: 500 }));
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/github/);
+		expect(t.error).toMatch(/timed out/);
+	}, 15_000);
 
 	it("abort", async () => {
 		process.env.REPLAY_FILE = join(FIX, "codex-events.jsonl");

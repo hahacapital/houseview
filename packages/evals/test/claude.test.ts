@@ -181,6 +181,69 @@ describe("parseClaudeStream", () => {
 		).toBe("error");
 	});
 
+	it("is_error with subtype success -> error carrying the result text", () => {
+		const t = parseClaudeStream(
+			edit("result", (o) => {
+				o.is_error = true;
+				o.result = "Claude AI usage limit reached|1796142000";
+			}),
+		);
+		expect(t.status).toBe("error");
+		expect(t.error).toBe("Claude AI usage limit reached|1796142000");
+		expect(t.answer).toBe("");
+	});
+
+	it("init without mcp_servers/plugins/tools -> env_leak (fail closed)", () => {
+		const t = parseClaudeStream(
+			edit("system", (o) => {
+				delete o.mcp_servers;
+				delete o.plugins;
+				delete o.tools;
+			}),
+		);
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/init\.mcp_servers missing/);
+		expect(t.error).toMatch(/init\.plugins missing/);
+		expect(t.error).toMatch(/init\.tools missing/);
+	});
+
+	it("non-array init field -> env_leak", () => {
+		const t = parseClaudeStream(
+			edit("system", (o) => {
+				o.tools = "mcp__houseview__series_search";
+			}),
+		);
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/init\.tools missing/);
+	});
+
+	it("every init is checked: leaky init then clean init -> env_leak", () => {
+		const lines = stream.split("\n");
+		const init = JSON.parse(lines[0] ?? "{}") as Record<string, unknown>;
+		const leaky = { ...init, tools: [...(init.tools as string[]), "Bash"] };
+		lines.unshift(JSON.stringify(leaky));
+		const t = parseClaudeStream(lines.join("\n"));
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/Bash/);
+	});
+
+	it("leaky init without a result event -> env_leak", () => {
+		const t = parseClaudeStream(
+			edit("system", (o) => {
+				(o.tools as unknown[]).push("Bash");
+			})
+				.split("\n")
+				.filter((l) => !l.startsWith('{"duration_api_ms"'))
+				.join("\n"),
+		);
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/Bash/);
+	});
+
+	it("no init and no result (early failure) stays error, not env_leak", () => {
+		expect(parseClaudeStream("").status).toBe("error");
+	});
+
 	it("no result line -> error", () => {
 		const t = parseClaudeStream(
 			stream

@@ -114,6 +114,7 @@ describe("harnessEnv", () => {
 		const base = {
 			PATH: "/usr/bin",
 			ANTHROPIC_API_KEY: "a",
+			ANTHROPIC_AUTH_TOKEN: "at",
 			OPENAI_API_KEY: "o",
 			HOUSEVIEW_TOKEN: "t",
 			HOUSEVIEW_HOME: "/home/me/.houseview",
@@ -122,6 +123,7 @@ describe("harnessEnv", () => {
 		expect(env.ANTHROPIC_API_KEY).toBeUndefined();
 		expect(env.OPENAI_API_KEY).toBeUndefined();
 		expect(env.HOUSEVIEW_TOKEN).toBeUndefined();
+		expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
 		expect("ANTHROPIC_API_KEY" in env).toBe(false);
 		expect(env.HOUSEVIEW_HOME).toBe("/tmp/case-home");
 		expect(env.MCP_TOOL_TIMEOUT).toBe("360000");

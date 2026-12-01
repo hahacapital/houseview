@@ -121,13 +121,14 @@ export function spawnCapture(
 	});
 }
 
-/** Env for a harness child: no API keys or daemon token, case-local home. */
+/** Env for a harness child: no API keys/auth tokens or daemon token, case-local home. */
 export function harnessEnv(
 	base: NodeJS.ProcessEnv,
 	caseHome: string,
 ): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...base };
 	delete env.ANTHROPIC_API_KEY;
+	delete env.ANTHROPIC_AUTH_TOKEN;
 	delete env.OPENAI_API_KEY;
 	delete env.HOUSEVIEW_TOKEN;
 	env.HOUSEVIEW_HOME = caseHome;

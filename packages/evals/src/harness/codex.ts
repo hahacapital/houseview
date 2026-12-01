@@ -125,12 +125,17 @@ function parse(
 	let input = 0;
 	let cached = 0;
 	let output = 0;
+	// foreign MCP servers, from any state of any item (fail closed)
+	const leaked = new Set<string>();
 
 	for (const ev of jsonLines(text)) {
 		if (ev.type === "item.started" || ev.type === "item.completed") {
 			const item = rec(ev.item);
 			const id = String(item.id ?? `anon-${items.size}`);
 			items.set(id, item);
+			if (item.type === "mcp_tool_call" && item.server !== "houseview") {
+				leaked.add(`${String(item.server)}.${String(item.tool)}`);
+			}
 			if (
 				ev.type === "item.completed" &&
 				item.type === "agent_message" &&
@@ -152,14 +157,10 @@ function parse(
 		}
 	}
 
-	const leaked: string[] = [];
 	for (const item of items.values()) {
 		if (item.type === "mcp_tool_call") {
 			if (item.server === "houseview") t.toolCalls.push(mcpCall(item));
-			else {
-				t.shellCalls++;
-				leaked.push(`${String(item.server)}.${String(item.tool)}`);
-			}
+			else t.shellCalls++;
 		} else if (SHELL_ITEMS.has(String(item.type))) {
 			t.shellCalls++;
 		}
@@ -183,9 +184,9 @@ function parse(
 	} else {
 		t.status = "ok";
 	}
-	if (leaked.length > 0) {
+	if (leaked.size > 0) {
 		t.status = "env_leak";
-		t.error = `MCP calls outside houseview: ${leaked.join(", ")}`;
+		t.error = `MCP calls outside houseview: ${[...leaked].join(", ")}`;
 	}
 	return { t, hasResult };
 }

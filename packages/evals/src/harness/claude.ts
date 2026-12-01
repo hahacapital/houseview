@@ -46,26 +46,35 @@ export function claudeArgs(r: HarnessRun, mcpConfigPath: string): string[] {
 	return a;
 }
 
-/** Problems with the system/init event that mean the run was not isolated. */
+/** A list field of init; missing or not an array is itself a problem. */
+function listField(
+	init: Record<string, unknown>,
+	field: string,
+	problems: string[],
+): unknown[] {
+	const v = init[field];
+	if (Array.isArray(v)) return v;
+	problems.push(`init.${field} missing — cannot verify isolation`);
+	return [];
+}
+
+/** Problems with one system/init event that mean the run was not isolated. */
 function isolationProblems(init: Record<string, unknown>): string[] {
 	const problems: string[] = [];
-	const servers = Array.isArray(init.mcp_servers) ? init.mcp_servers : [];
-	const others = servers
+	const others = listField(init, "mcp_servers", problems)
 		.map((s) => String(rec(s).name ?? s))
 		.filter((n) => n !== "houseview");
 	if (others.length > 0) {
 		problems.push(`extra MCP servers: ${others.join(", ")}`);
 	}
-	const plugins = Array.isArray(init.plugins) ? init.plugins : [];
-	const foreign = plugins
+	const foreign = listField(init, "plugins", problems)
 		.map(rec)
 		.filter((p) => p.path !== "builtin")
 		.map((p) => `${String(p.name ?? "?")} (${String(p.path ?? "?")})`);
 	if (foreign.length > 0) {
 		problems.push(`non-builtin plugins: ${foreign.join(", ")}`);
 	}
-	const tools = Array.isArray(init.tools) ? init.tools : [];
-	const stray = tools
+	const stray = listField(init, "tools", problems)
 		.map((t) => (typeof t === "string" ? t : String(rec(t).name ?? "?")))
 		.filter((n) => !n.startsWith(PREFIX));
 	if (stray.length > 0) {
@@ -94,14 +103,14 @@ const STATUS: Record<string, Transcript["status"]> = {
 
 function parse(text: string): { t: Parsed; hasResult: boolean } {
 	const t = emptyParsed();
-	let init: Record<string, unknown> | null = null;
+	const inits: Record<string, unknown>[] = [];
 	let result: Record<string, unknown> | null = null;
 	const calls = new Map<string, ToolCall>(); // houseview calls, by tool_use id
 	let shell = 0;
 
 	for (const ev of jsonLines(text)) {
 		if (ev.type === "system" && ev.subtype === "init") {
-			init = ev;
+			inits.push(ev);
 			if (typeof ev.model === "string") t.model = ev.model;
 		} else if (ev.type === "assistant") {
 			const msg = rec(ev.message);
@@ -139,35 +148,47 @@ function parse(text: string): { t: Parsed; hasResult: boolean } {
 
 	t.toolCalls = [...calls.values()];
 	t.shellCalls = shell;
+	// every init is checked; with no result and no init the run died before
+	// starting (e.g. auth), which is an error, not an unverified environment
+	const problems = [...new Set(inits.flatMap(isolationProblems))];
+	if (inits.length === 0 && result) {
+		problems.push("no system/init event: isolation cannot be verified");
+	}
+
 	if (!result) {
 		t.status = "error";
 		t.error = "no result event in the claude stream";
-		return { t, hasResult: false };
+	} else {
+		const u = rec(result.usage);
+		t.tokens = {
+			input:
+				num(u.input_tokens) +
+				num(u.cache_creation_input_tokens) +
+				num(u.cache_read_input_tokens),
+			output: num(u.output_tokens),
+			cachedInput: num(u.cache_read_input_tokens),
+		};
+		t.costUsd =
+			typeof result.total_cost_usd === "number" ? result.total_cost_usd : null;
+		const text = typeof result.result === "string" ? result.result : "";
+		const subtype = String(result.subtype ?? "");
+		if (result.is_error === true) {
+			// usage limit / auth / API errors arrive as subtype "success" + is_error
+			t.status =
+				STATUS[subtype] === "ok" ? "error" : (STATUS[subtype] ?? "error");
+			t.error = text || `claude result is_error (subtype "${subtype}")`;
+		} else {
+			t.answer = text;
+			t.status = STATUS[subtype] ?? "error";
+			if (t.status === "error") t.error = `claude result subtype "${subtype}"`;
+		}
 	}
-	t.answer = typeof result.result === "string" ? result.result : "";
-	t.costUsd =
-		typeof result.total_cost_usd === "number" ? result.total_cost_usd : null;
-	const u = rec(result.usage);
-	t.tokens = {
-		input:
-			num(u.input_tokens) +
-			num(u.cache_creation_input_tokens) +
-			num(u.cache_read_input_tokens),
-		output: num(u.output_tokens),
-		cachedInput: num(u.cache_read_input_tokens),
-	};
-	const subtype = String(result.subtype ?? "");
-	t.status = STATUS[subtype] ?? "error";
-	if (t.status === "error") t.error = `claude result subtype "${subtype}"`;
 
-	const problems = init
-		? isolationProblems(init)
-		: ["no system/init event: isolation cannot be verified"];
 	if (problems.length > 0) {
 		t.status = "env_leak";
 		t.error = problems.join("; ");
 	}
-	return { t, hasResult: true };
+	return { t, hasResult: result !== null };
 }
 
 /**

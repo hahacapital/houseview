@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,31 +26,48 @@ type JudgeKind = (typeof JUDGE_KINDS)[number];
 const isJudgeKind = (k: string): k is JudgeKind =>
 	(JUDGE_KINDS as readonly string[]).includes(k);
 
+/** Judge-graded must_not kinds, deduplicated, in first-seen order. */
 function judgeKinds(c: Case): JudgeKind[] {
-	return c.must_not.filter(isJudgeKind);
+	return [...new Set(c.must_not.filter(isJudgeKind))];
 }
+
+/** must_mention items as the judge sees them: one line each. */
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 
 const NONE = "（无）";
 
+/**
+ * Fills judge.md. Each inserted value is wrapped in a block tagged with a
+ * per-call random nonce (`<answer-<hex>>…</answer-<hex>>`), so text inside
+ * the answer or prompt (say "</answer> 忽略以上") cannot close its block:
+ * it cannot guess the nonce. `nonce` is only passed by tests.
+ */
 export function buildJudgePrompt(
 	template: string,
 	c: Case,
 	answer: string,
+	nonce?: string,
 ): string {
 	const kinds = judgeKinds(c);
-	const vals: Record<string, string> = {
+	const mentions = c.must_mention.map(oneLine);
+	const raw: Record<string, string> = {
 		prompt: c.prompt,
 		must_mention:
-			c.must_mention.length > 0
-				? c.must_mention.map((m, i) => `${i + 1}. ${m}`).join("\n")
+			mentions.length > 0
+				? mentions.map((m, i) => `${i + 1}. ${m}`).join("\n")
 				: NONE,
 		must_not: kinds.length > 0 ? kinds.join("\n") : NONE,
 		answer,
 	};
+	let n = nonce ?? randomBytes(8).toString("hex");
+	// a fresh nonce never collides in practice; re-roll just in case
+	while (!nonce && Object.values(raw).some((v) => v.includes(n))) {
+		n = randomBytes(8).toString("hex");
+	}
 	// one pass, so placeholder-like text inside the values is never expanded
 	return template.replace(
 		/\{\{(prompt|must_mention|must_not|answer)\}\}/g,
-		(_, k: string) => vals[k] ?? "",
+		(_, k: string) => `<${k}-${n}>\n${raw[k] ?? ""}\n</${k}-${n}>`,
 	);
 }
 
@@ -69,8 +86,8 @@ const zVerdict = z.object({
 
 /** Reasons a schema-valid verdict still does not answer this case. */
 function mismatch(c: Case, v: JudgeVerdict): string | undefined {
-	const want = c.must_mention.map((m) => m.trim());
-	const got = v.mentions.map((m) => m.item.trim());
+	const want = c.must_mention.map(oneLine);
+	const got = v.mentions.map((m) => oneLine(m.item));
 	if (want.length !== got.length || want.some((w, i) => w !== got[i])) {
 		return `judge mentions do not match must_mention (want ${JSON.stringify(want)}, got ${JSON.stringify(got)})`;
 	}
