@@ -8,6 +8,7 @@ import type {
 	SeriesMeta,
 	UtcString,
 } from "@houseview/protocol";
+import { zIsoDate, zObservation, zUtc } from "@houseview/protocol";
 import Database from "better-sqlite3";
 
 export interface SeriesStore {
@@ -100,12 +101,12 @@ export class SqliteSeriesStore implements SeriesStore {
 
 	constructor(path: string, opts?: { readonly?: boolean }) {
 		const readonly = opts?.readonly ?? false;
+		this.asOfSql = readFileSync(findAsOfSql(), "utf8");
 		this.db = new Database(path, { readonly });
 		if (!readonly) {
 			this.db.pragma("journal_mode = WAL");
 			this.db.exec(SCHEMA);
 		}
-		this.asOfSql = readFileSync(findAsOfSql(), "utf8");
 	}
 
 	close(): void {
@@ -149,7 +150,8 @@ export class SqliteSeriesStore implements SeriesStore {
 		return rows.map(toMeta);
 	}
 
-	addObservations(obs: Observation[]): number {
+	addObservations(input: Observation[]): number {
+		const obs = input.map((o) => zObservation.parse(o));
 		const stmt = this.db.prepare(
 			`INSERT OR IGNORE INTO observations
 			   (series_id, obs_date, available_at, value, vintage, fetched_at)
@@ -170,6 +172,9 @@ export class SqliteSeriesStore implements SeriesStore {
 		start?: IsoDate,
 		end?: IsoDate,
 	): Record<string, Point[]> {
+		zUtc.parse(asOf);
+		if (start !== undefined) zIsoDate.parse(start);
+		if (end !== undefined) zIsoDate.parse(end);
 		const out: Record<string, Point[]> = {};
 		for (const id of ids) out[id] = [];
 		const rows = this.db.prepare(this.asOfSql).all({

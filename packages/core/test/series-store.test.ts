@@ -70,6 +70,27 @@ describe("SqliteSeriesStore", () => {
 		expect(s.search("consumer").map((m) => m.id)).toEqual(["US.CPI"]);
 		expect(s.search("%")).toEqual([]);
 	});
+	test("rejects non-canonical timestamps and dates", () => {
+		const s = new SqliteSeriesStore(":memory:");
+		expect(() =>
+			s.addObservations([{ ...obs, availableAt: "2024-01-10T13:30:00.5Z" }]),
+		).toThrow();
+		expect(() =>
+			s.addObservations([{ ...obs, fetchedAt: "2024-01-10 13:30:00" }]),
+		).toThrow();
+		expect(() =>
+			s.addObservations([{ ...obs, obsDate: "2024-1-1" }]),
+		).toThrow();
+		expect(s.query(["cpi"], "2030-01-01T00:00:00Z").cpi).toEqual([]);
+	});
+	test("rejects invalid query arguments", () => {
+		const s = new SqliteSeriesStore(":memory:");
+		expect(() => s.query(["cpi"], "2024-01-10")).toThrow();
+		expect(() => s.query(["cpi"], "2024-01-10T00:00:00Z", "bad")).toThrow();
+		expect(() =>
+			s.query(["cpi"], "2024-01-10T00:00:00Z", undefined, "2024/01/01"),
+		).toThrow();
+	});
 	test("readonly store refuses writes", () => {
 		const path = join(mkdtempSync(join(tmpdir(), "hv-")), "s.db");
 		const w = new SqliteSeriesStore(path);
