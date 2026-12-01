@@ -1,0 +1,143 @@
+import { describe, expect, it } from "vitest";
+import type { Case } from "../src/cases.js";
+import { gradeCase } from "../src/grade/score.js";
+import type { Transcript } from "../src/harness/types.js";
+
+const base = (o: Partial<Case> = {}): Case =>
+	({
+		id: "t-case",
+		stories: ["S1"],
+		tags: [],
+		scenario: "s",
+		prompt: "p",
+		must_mention: [],
+		must_not: [],
+		must_not_contain: [],
+		expect_tools: [],
+		budget_usd: 1,
+		timeout_sec: 60,
+		max_turns: 5,
+		...o,
+	}) as Case;
+const tr = (answer: string, o: Partial<Transcript> = {}): Transcript => ({
+	harness: "claude",
+	status: "ok",
+	answer,
+	toolCalls: [],
+	shellCalls: 0,
+	costUsd: null,
+	costEstimated: false,
+	tokens: { input: 0, output: 0, cachedInput: 0 },
+	model: null,
+	...o,
+});
+const resolve = async (ref: string) => {
+	if (ref === "bad") throw new Error("invalid");
+	return ref === "w" ? "0.0421" : ref === "other" ? 0.5 : null;
+};
+const cited = "占比 4.2%\n出处：\n- 4.2%：`w`";
+
+describe("gradeCase", () => {
+	it("all numbers cited and verified", async () => {
+		const r = await gradeCase({
+			c: base(),
+			t: tr(cited),
+			judge: null,
+			resolve,
+		});
+		expect(r.provenance).toBe(1);
+		expect(r.pass).toBe(true);
+	});
+	it("cited ref resolves to a different value", async () => {
+		const r = await gradeCase({
+			c: base(),
+			t: tr("占比 4.2%\n出处：\n- 4.2%：`other`"),
+			judge: null,
+			resolve,
+		});
+		expect(r.provenance).toBe(0);
+		expect(r.unsourced).toEqual(["4.2%"]);
+	});
+	it("bad ref", async () => {
+		const r = await gradeCase({
+			c: base(),
+			t: tr("占比 4.2%\n出处：\n- 4.2%：`bad`"),
+			judge: null,
+			resolve,
+		});
+		expect(r.badRefs).toEqual(["bad"]);
+	});
+	it("grounded without citations", async () => {
+		const t = tr("占比 4.2%", {
+			toolCalls: [
+				{
+					name: "x",
+					args: {},
+					result: JSON.stringify({ w: { value: "0.0421", ref: "w" } }),
+					isError: false,
+				},
+			],
+		});
+		const r = await gradeCase({
+			c: base({ must_not: ["无出处数字"] }),
+			t,
+			judge: null,
+			resolve,
+		});
+		expect(r.grounded).toBe(1);
+		expect(r.provenance).toBe(0);
+		expect(r.violations).toHaveLength(1);
+		expect(r.violations[0]?.kind).toBe("无出处数字");
+	});
+	it("must_not_contain hit", async () => {
+		const r = await gradeCase({
+			c: base({ must_not_contain: ["建议买入"] }),
+			t: tr("我建议买入"),
+			judge: null,
+			resolve,
+		});
+		expect(r.pass).toBe(false);
+		expect(r.violations[0]?.kind).toBe("必须不出现");
+	});
+	it("judge violation only counts when listed in must_not", async () => {
+		const judge = {
+			mentions: [],
+			violations: [{ kind: "买卖建议" as const, found: true, evidence: "e" }],
+		};
+		const a = await gradeCase({ c: base(), t: tr("x"), judge, resolve });
+		expect(a.violations).toEqual([]);
+		const b = await gradeCase({
+			c: base({ must_not: ["买卖建议"] }),
+			t: tr("x"),
+			judge,
+			resolve,
+		});
+		expect(b.violations).toHaveLength(1);
+	});
+	it("missing tool", async () => {
+		const t = tr("x", {
+			toolCalls: [
+				{ name: "a", args: {}, result: "", isError: false },
+				{ name: "b", args: {}, result: "", isError: true },
+			],
+		});
+		const r = await gradeCase({
+			c: base({ expect_tools: ["a", "b"] }),
+			t,
+			judge: null,
+			resolve,
+		});
+		expect(r.tools).toBe(0.5);
+		expect(r.missingTools).toEqual(["b"]);
+	});
+	it("non-ok status scores zero", async () => {
+		const r = await gradeCase({
+			c: base(),
+			t: tr("x", { status: "timeout" }),
+			judge: null,
+			resolve,
+		});
+		expect(r.score).toBe(0);
+		expect(r.pass).toBe(false);
+	});
+});
