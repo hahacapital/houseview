@@ -152,4 +152,72 @@ describe("gradeCase", () => {
 		expect(r.score).toBe(0);
 		expect(r.pass).toBe(false);
 	});
+	it("bad ref is a 无出处数字 violation even when another ref verifies", async () => {
+		const answer = "占比 4.2%\n出处：\n- 4.2%：`w` `bad`";
+		const r = await gradeCase({
+			c: base({ must_not: ["无出处数字"] }),
+			t: tr(answer),
+			judge: null,
+			resolve,
+		});
+		expect(r.provenance).toBe(1);
+		expect(r.badRefs).toEqual(["bad"]);
+		expect(r.violations).toEqual([{ kind: "无出处数字", evidence: "bad" }]);
+		expect(r.pass).toBe(false);
+		const off = await gradeCase({
+			c: base(),
+			t: tr(answer),
+			judge: null,
+			resolve,
+		});
+		expect(off.violations).toEqual([]);
+		expect(off.pass).toBe(true);
+	});
+});
+
+describe("gradeCase with a failed judge", () => {
+	const judgeError = "judge timed out";
+	it("must_mention: mention 0 and no pass", async () => {
+		const r = await gradeCase({
+			c: base({ must_mention: ["a"] }),
+			t: tr("x"),
+			judge: null,
+			judgeError,
+			resolve,
+		});
+		expect(r.mention).toBe(0);
+		expect(r.score).toBe(0);
+		expect(r.pass).toBe(false);
+	});
+	it("judge-graded must_not only: mention stays null, no pass", async () => {
+		const r = await gradeCase({
+			c: base({ must_not: ["买卖建议"] }),
+			t: tr("x"),
+			judge: null,
+			judgeError,
+			resolve,
+		});
+		expect(r.mention).toBeNull();
+		expect(r.pass).toBe(false);
+	});
+	it("nothing for the judge to grade: the failure does not matter", async () => {
+		const r = await gradeCase({
+			c: base({ must_not: ["无出处数字"] }),
+			t: tr(cited),
+			judge: null,
+			judgeError,
+			resolve,
+		});
+		expect(r.pass).toBe(true);
+	});
+	it("judge off (no verdict, no error): mention null, pass decided without it", async () => {
+		const r = await gradeCase({
+			c: base({ must_mention: ["a"], must_not: ["买卖建议"] }),
+			t: tr("x"),
+			judge: null,
+			resolve,
+		});
+		expect(r.mention).toBeNull();
+		expect(r.pass).toBe(true);
+	});
 });

@@ -122,6 +122,9 @@ describe("buildJudgePrompt delimiting", () => {
 	});
 });
 
+/** What the fake judge reads; harnessEnv drops everything else. */
+const JUDGE_ENV = ["FAKE_JUDGE_OUT", "FAKE_JUDGE_ARGS", "FAKE_JUDGE_MODE"];
+
 describe("runJudge", () => {
 	let dir: string;
 	const saved = { ...process.env };
@@ -134,18 +137,21 @@ describe("runJudge", () => {
 			if (saved[k] === undefined) delete process.env[k];
 			else process.env[k] = saved[k];
 		}
-		if (saved.ANTHROPIC_API_KEY === undefined)
-			delete process.env.ANTHROPIC_API_KEY;
-		else process.env.ANTHROPIC_API_KEY = saved.ANTHROPIC_API_KEY;
+		for (const k of ["ANTHROPIC_API_KEY", "SEC_USER_AGENT"]) {
+			if (saved[k] === undefined) delete process.env[k];
+			else process.env[k] = saved[k];
+		}
 	});
 
 	it("returns the verdict from valid structured output", async () => {
 		process.env.FAKE_JUDGE_OUT = JSON.stringify(good);
 		process.env.FAKE_JUDGE_ARGS = join(dir, "args.json");
 		process.env.ANTHROPIC_API_KEY = "sk-should-not-leak";
+		process.env.SEC_USER_AGENT = "should-not-leak";
 		const r = await runJudge(kase(), "同比 2.9%", {
 			bin: FAKE,
 			graderDir: GRADERS,
+			passEnv: JUDGE_ENV,
 		});
 		expect(r.error).toBeUndefined();
 		expect(r.verdict).toEqual(good);
@@ -181,6 +187,7 @@ describe("runJudge", () => {
 			"--no-session-persistence",
 		]);
 		expect(got.env.ANTHROPIC_API_KEY).toBeUndefined();
+		expect(got.env.SEC_USER_AGENT).toBeUndefined();
 		expect(got.cwd).not.toBe(process.cwd()); // fresh dir: no CLAUDE.md pickup
 	});
 
@@ -192,7 +199,7 @@ describe("runJudge", () => {
 		const r = await runJudge(
 			kase({ must_mention: [], must_not: ["买卖建议", "买卖建议"] }),
 			"x",
-			{ bin: FAKE, graderDir: GRADERS },
+			{ bin: FAKE, graderDir: GRADERS, passEnv: JUDGE_ENV },
 		);
 		expect(r.error).toBeUndefined();
 		expect(r.verdict?.violations).toHaveLength(1);
@@ -206,7 +213,7 @@ describe("runJudge", () => {
 		const r = await runJudge(
 			kase({ must_mention: ["第一行\n第二行"], must_not: [] }),
 			"x",
-			{ bin: FAKE, graderDir: GRADERS },
+			{ bin: FAKE, graderDir: GRADERS, passEnv: JUDGE_ENV },
 		);
 		expect(r.error).toBeUndefined();
 		expect(r.verdict).not.toBeNull();
@@ -217,7 +224,11 @@ describe("runJudge", () => {
 			...good,
 			mentions: good.mentions.slice(0, 1),
 		});
-		const r = await runJudge(kase(), "x", { bin: FAKE, graderDir: GRADERS });
+		const r = await runJudge(kase(), "x", {
+			bin: FAKE,
+			graderDir: GRADERS,
+			passEnv: JUDGE_ENV,
+		});
 		expect(r.verdict).toBeNull();
 		expect(r.error).toMatch(/mentions/);
 		expect(r.costUsd).toBeCloseTo(0.0013383, 10);
@@ -228,7 +239,11 @@ describe("runJudge", () => {
 			...good,
 			mentions: [...good.mentions].reverse(),
 		});
-		const r = await runJudge(kase(), "x", { bin: FAKE, graderDir: GRADERS });
+		const r = await runJudge(kase(), "x", {
+			bin: FAKE,
+			graderDir: GRADERS,
+			passEnv: JUDGE_ENV,
+		});
 		expect(r.verdict).toBeNull();
 		expect(r.error).toMatch(/mentions/);
 	});
@@ -241,21 +256,33 @@ describe("runJudge", () => {
 				{ kind: "点评具体交易", found: false, evidence: "" },
 			],
 		});
-		const r = await runJudge(kase(), "x", { bin: FAKE, graderDir: GRADERS });
+		const r = await runJudge(kase(), "x", {
+			bin: FAKE,
+			graderDir: GRADERS,
+			passEnv: JUDGE_ENV,
+		});
 		expect(r.verdict).toBeNull();
 		expect(r.error).toMatch(/violations/);
 	});
 
 	it("schema-invalid output -> verdict null", async () => {
 		process.env.FAKE_JUDGE_OUT = JSON.stringify({ mentions: "nope" });
-		const r = await runJudge(kase(), "x", { bin: FAKE, graderDir: GRADERS });
+		const r = await runJudge(kase(), "x", {
+			bin: FAKE,
+			graderDir: GRADERS,
+			passEnv: JUDGE_ENV,
+		});
 		expect(r.verdict).toBeNull();
 		expect(r.error).toBeTruthy();
 	});
 
 	it("judge process failure -> error carries stderr", async () => {
 		process.env.FAKE_JUDGE_MODE = "fail";
-		const r = await runJudge(kase(), "x", { bin: FAKE, graderDir: GRADERS });
+		const r = await runJudge(kase(), "x", {
+			bin: FAKE,
+			graderDir: GRADERS,
+			passEnv: JUDGE_ENV,
+		});
 		expect(r.verdict).toBeNull();
 		expect(r.error).toMatch(/boom/);
 	});
@@ -264,6 +291,7 @@ describe("runJudge", () => {
 		const r = await runJudge(kase(), "x", {
 			bin: "/nonexistent/hv-judge",
 			graderDir: GRADERS,
+			passEnv: JUDGE_ENV,
 		});
 		expect(r.verdict).toBeNull();
 		expect(r.error).toBeTruthy();
@@ -274,7 +302,7 @@ describe("runJudge", () => {
 		const r = await runJudge(
 			kase({ must_mention: [], must_not: ["无出处数字"] }),
 			"x",
-			{ bin: FAKE, graderDir: GRADERS },
+			{ bin: FAKE, graderDir: GRADERS, passEnv: JUDGE_ENV },
 		);
 		expect(r.verdict).toEqual({ mentions: [], violations: [] });
 		expect(r.costUsd).toBe(0);
@@ -283,7 +311,11 @@ describe("runJudge", () => {
 
 	it("promptSha is the sha256 of judge.md", async () => {
 		process.env.FAKE_JUDGE_OUT = JSON.stringify(good);
-		const r = await runJudge(kase(), "x", { bin: FAKE, graderDir: GRADERS });
+		const r = await runJudge(kase(), "x", {
+			bin: FAKE,
+			graderDir: GRADERS,
+			passEnv: JUDGE_ENV,
+		});
 		expect(r.promptSha).toBe(
 			createHash("sha256")
 				.update(readFileSync(join(GRADERS, "judge.md")))

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { harnessEnv, spawnCapture } from "../spawn.js";
 import {
 	binVersion,
+	checkLogin,
 	emptyParsed,
 	finish,
 	jsonLines,
@@ -80,6 +81,33 @@ function isolationProblems(init: Record<string, unknown>): string[] {
 	if (stray.length > 0) {
 		problems.push(`non-houseview tools: ${stray.join(", ")}`);
 	}
+	return problems;
+}
+
+/**
+ * Problems with one system/init event that mean houseview was not there to
+ * use: its server did not connect or exposed no tools. Not a leak, but the
+ * run says nothing about the agent either.
+ */
+function houseviewProblems(init: Record<string, unknown>): string[] {
+	const problems: string[] = [];
+	const servers = init.mcp_servers;
+	if (Array.isArray(servers)) {
+		const hv = servers.map(rec).find((s) => s.name === "houseview");
+		if (!hv) problems.push("houseview MCP server missing from init");
+		else if (hv.status !== "connected")
+			problems.push(`houseview MCP server status "${String(hv.status)}"`);
+	}
+	const tools = init.tools;
+	if (
+		Array.isArray(tools) &&
+		!tools.some((t) =>
+			(typeof t === "string" ? t : String(rec(t).name ?? "")).startsWith(
+				PREFIX,
+			),
+		)
+	)
+		problems.push("no houseview tools in init");
 	return problems;
 }
 
@@ -184,6 +212,11 @@ function parse(text: string): { t: Parsed; hasResult: boolean } {
 		}
 	}
 
+	const missing = [...new Set(inits.flatMap(houseviewProblems))];
+	if (missing.length > 0) {
+		t.status = "error";
+		t.error = [...missing, t.error].filter(Boolean).join("; ");
+	}
 	if (problems.length > 0) {
 		t.status = "env_leak";
 		t.error = problems.join("; ");
@@ -200,10 +233,30 @@ export function parseClaudeStream(text: string): Parsed {
 	return parse(text).t;
 }
 
+/** `claude auth status` prints JSON with `loggedIn` and exits 1 when logged out. */
+export function claudeLogin(bin = "claude"): Promise<void> {
+	return checkLogin(
+		bin,
+		["auth", "status"],
+		(cap) => {
+			if (cap.code !== 0) return false;
+			try {
+				return (
+					(JSON.parse(cap.stdout) as { loggedIn?: unknown }).loggedIn === true
+				);
+			} catch {
+				return false;
+			}
+		},
+		"claude auth login",
+	);
+}
+
 export function claudeHarness(bin = "claude"): Harness {
 	return {
 		name: "claude",
 		version: () => binVersion(bin),
+		preflight: () => claudeLogin(bin),
 		async run(r: HarnessRun): Promise<Transcript> {
 			// MCP config lives outside the workdir so the agent cannot see it
 			const cfgDir = mkdtempSync(join(tmpdir(), "hv-claude-mcp-"));
@@ -225,7 +278,7 @@ export function claudeHarness(bin = "claude"): Harness {
 				try {
 					cap = await spawnCapture(bin, claudeArgs(r, cfg), {
 						cwd: r.workdir,
-						env: harnessEnv(process.env, r.caseHome),
+						env: harnessEnv(process.env, r.caseHome, r.passEnv),
 						timeoutMs: r.timeoutMs,
 						signal: r.signal,
 					});

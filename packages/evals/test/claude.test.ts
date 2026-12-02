@@ -145,6 +145,57 @@ describe("parseClaudeStream", () => {
 		expect(t.error).toMatch(/Bash/);
 	});
 
+	it("houseview not connected or without tools -> error, not env_leak", () => {
+		const cases: [string, (o: Record<string, unknown>) => void, RegExp][] = [
+			[
+				"failed",
+				(o) => {
+					o.mcp_servers = [{ name: "houseview", status: "failed" }];
+				},
+				/houseview.*failed/,
+			],
+			[
+				"pending",
+				(o) => {
+					o.mcp_servers = [{ name: "houseview", status: "pending" }];
+				},
+				/houseview.*pending/,
+			],
+			[
+				"absent",
+				(o) => {
+					o.mcp_servers = [];
+				},
+				/houseview/,
+			],
+			[
+				"no tools",
+				(o) => {
+					o.tools = [];
+				},
+				/no houseview tools/,
+			],
+		];
+		for (const [name, f, re] of cases) {
+			const t = parseClaudeStream(edit("system", f));
+			expect(t.status, name).toBe("error");
+			expect(t.error, name).toMatch(re);
+		}
+	});
+
+	it("a leak still wins over a failed houseview server", () => {
+		const t = parseClaudeStream(
+			edit("system", (o) => {
+				o.mcp_servers = [
+					{ name: "houseview", status: "failed" },
+					{ name: "github", status: "connected" },
+				];
+			}),
+		);
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/github/);
+	});
+
 	it("missing init -> env_leak (isolation unverified)", () => {
 		const t = parseClaudeStream(
 			stream

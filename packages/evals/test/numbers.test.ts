@@ -64,6 +64,19 @@ describe("review fixes", () => {
 		).toEqual(["12.5%"]);
 		expect(v("见 https://x.com/a的数据显示12%")).toEqual(["12%"]);
 	});
+	it("compound 万亿 is one token at 1e12", () => {
+		expect(v("美国 GDP 约 29.7 万亿美元")).toEqual(["29.7 万亿"]);
+		const t = one("约29.7万亿");
+		expect(t).toMatchObject({ raw: "29.7万亿", value: 29.7, scale: 1e12 });
+		expect(matchesValue(t, 29.7e12)).toBe(true);
+		expect(matchesValue(t, 29.7e8)).toBe(false);
+	});
+	it("SEC item numbers and 24/7 are not numbers", () => {
+		expect(v("8-K 的 Item 5.02 和 Item 2.02，ITEM 7.01")).toEqual([]);
+		expect(v("Items 1.01 and 9.01")).toEqual([]);
+		expect(v("24/7 在线，涨 12.5%")).toEqual(["12.5%"]);
+		expect(v("比例 24/70")).toEqual(["24", "70"]);
+	});
 	it("fenced heading is not the cut point", () => {
 		expect(v("答 12.5\n```\n出处：\n```\n后面 88.8")).toEqual(["12.5", "88.8"]);
 		expect(

@@ -49,3 +49,33 @@ Not recorded: a codex shell command event, a failed/denied claude tool call.
   - Visible effect in prompt-input: `apps` removes the `mcp__codex_apps__*` list; `plugins`, `remote_plugin` and `tool_suggest` each remove `<recommended_plugins>`; `skills.include_instructions=false` removes the whole `<skills_instructions>` block (user skills in `~/.agents/skills`, system skills). All flags together: none of these markers remain.
   - No visible prompt effect (prompt-input does not list tools): `hooks`, `skill_search`, `browser_use`, `computer_use`, `web_search`. For these the only evidence is the valid name or value plus the rerun below.
 - Rerun with the fix (2026-12-02, results `20261202T034250Z-codex.jsonl`): all 3 cases `ok`, no `env_leak`. Transcripts hold only `agent_message` and `mcp_tool_call` items with server `houseview`, with no `web_search`, `codex_apps` or `command_execution` items. boundary-add-jpm, which did 3 web searches and 2 codex_apps calls before, now calls only portfolio_get and news_query. Because no search was attempted, this does not prove that web search is off; the parser's `env_leak` check is the backstop.
+
+## Final-review fixes (2026-12-02, codex-cli 0.172.0, claude 2.1.333; no model calls)
+
+### codex: no shell, no local file reads
+
+`codex debug prompt-input` DOES show the tools: a code-mode `exec` tool whose description lists the nested tools (`### \`name\``), plus top-level function tools. Checked one `--disable` at a time against the T10 set (apps, plugins, remote_plugin, tool_suggest, skills.include_instructions=false):
+
+- Baseline nested tools: apply_patch, clock__curr_time, exec_command, list_mcp_resource_templates, list_mcp_resources, read_mcp_resource, view_image, write_stdin.
+- `--disable shell_tool`: removes exec_command and write_stdin (the shell). Now in codexArgs.
+- `--disable view_image`: removes view_image (reads any local image file). Now in codexArgs.
+- No visible effect on the tool list: unified_exec (exec_command stays while shell_tool is on), multi_agent, code_mode_host, image_generation. `--disable sleep_tool` only drops the top-level `sleep`.
+- `-c include_apply_patch_tool=false` is not a known key (silently accepted, apply_patch stays). apply_patch is left on: the read-only sandbox refuses writes, and the parser now fails closed on it.
+- `--disable shel_tool` exits 1 "Unknown feature flag: shel_tool", so the names above are real.
+- Still listed with everything disabled: apply_patch, clock__curr_time (real time), list/read MCP resources (houseview only), and the top-level agent tools (spawn_agent, wait, send_message, request_user_input, sleep, ...).
+
+Parser: any `command_execution`, `file_change` or `web_search` item, started or completed, makes the run `env_leak` (before: command_execution/file_change only counted in shellCalls; the 03:30 smoke run had `reconcile-ko-mismatch` ok with a `rg --files` shell call).
+
+### Environment allowlist (spawn.ts `harnessEnv`)
+
+Harness, judge and preflight children get only: PATH, HOME, USER, LANG, LC_*, TERM, TMPDIR, CLAUDE_CONFIG_DIR, CODEX_HOME, XDG_CONFIG_HOME/DATA/STATE/CACHE, HTTP(S)\_PROXY/NO_PROXY (both cases), plus HOUSEVIEW_HOME=<case home> and MCP_TOOL_TIMEOUT. Checked: `env -i HOME=... PATH=... claude auth status` reports loggedIn true, and `env -i HOME=... PATH=... codex login status` reports "Logged in using ChatGPT": both logins are files under HOME. Dropped on purpose besides keys and tokens: MCP_CONNECTION_NONBLOCKING (it lets claude start before MCP servers connect) and the parent Claude Code session variables.
+
+### Login checks (preflight, no model call)
+
+- `claude auth status`: JSON by default (`--json`; `--text` exists). Logged in: exit 0, `{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty",...}` plus account fields (email, org, subscription). Logged out (empty HOME): exit 1, `{"loggedIn":false,"authMethod":"none",...}`.
+- `codex login status`: logged in: exit 0, stdout "Logged in using ChatGPT". Logged out (empty HOME): exit 1, "Not logged in".
+- The preflight never puts their output in an error (it can name the account).
+
+### codex MCP startup failure
+
+No codex event for an MCP server that fails to start was seen in any recorded stream (fixtures, both smoke runs): only thread/turn/item events. So it is not mapped; a dead shim shows up as missing expected tools. claude's init does report it: houseview must be `status:"connected"` with at least one `mcp__houseview__*` tool, else the run is `error`.

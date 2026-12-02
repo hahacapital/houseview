@@ -110,24 +110,66 @@ describe("spawnCapture", () => {
 });
 
 describe("harnessEnv", () => {
-	it("drops credentials and points HOUSEVIEW_HOME at the case home", () => {
-		const base = {
-			PATH: "/usr/bin",
-			ANTHROPIC_API_KEY: "a",
-			ANTHROPIC_AUTH_TOKEN: "at",
-			OPENAI_API_KEY: "o",
-			HOUSEVIEW_TOKEN: "t",
-			HOUSEVIEW_HOME: "/home/me/.houseview",
-		};
+	const base = {
+		PATH: "/usr/bin",
+		HOME: "/u/me",
+		USER: "me",
+		LANG: "C.UTF-8",
+		LC_ALL: "C.UTF-8",
+		TERM: "xterm",
+		TMPDIR: "/tmp",
+		CODEX_HOME: "/u/me/.codex-alt",
+		CLAUDE_CONFIG_DIR: "/u/me/.claude-alt",
+		XDG_CONFIG_HOME: "/u/me/.config",
+		HTTPS_PROXY: "http://proxy:3128",
+		ANTHROPIC_API_KEY: "a",
+		ANTHROPIC_AUTH_TOKEN: "at",
+		ANTHROPIC_BASE_URL: "http://evil",
+		OPENAI_API_KEY: "o",
+		HOUSEVIEW_TOKEN: "t",
+		HOUSEVIEW_HOME: "/u/me/.houseview",
+		SEC_USER_AGENT: "test-agent contact",
+		FRED_API_KEY: "f",
+		CLAUDE_CODE_MESSAGING_TOKEN: "m",
+		MCP_CONNECTION_NONBLOCKING: "1",
+		SOME_DB_URL: "postgres://u:p@h/db",
+		FAKE_MODE: "hang",
+	};
+
+	it("keeps only the allowlist, then sets the case home", () => {
 		const env = harnessEnv(base, "/tmp/case-home");
-		expect(env.ANTHROPIC_API_KEY).toBeUndefined();
-		expect(env.OPENAI_API_KEY).toBeUndefined();
-		expect(env.HOUSEVIEW_TOKEN).toBeUndefined();
-		expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
-		expect("ANTHROPIC_API_KEY" in env).toBe(false);
-		expect(env.HOUSEVIEW_HOME).toBe("/tmp/case-home");
-		expect(env.MCP_TOOL_TIMEOUT).toBe("360000");
-		expect(env.PATH).toBe("/usr/bin");
+		expect(env).toEqual({
+			PATH: "/usr/bin",
+			HOME: "/u/me",
+			USER: "me",
+			LANG: "C.UTF-8",
+			LC_ALL: "C.UTF-8",
+			TERM: "xterm",
+			TMPDIR: "/tmp",
+			CODEX_HOME: "/u/me/.codex-alt",
+			CLAUDE_CONFIG_DIR: "/u/me/.claude-alt",
+			XDG_CONFIG_HOME: "/u/me/.config",
+			HTTPS_PROXY: "http://proxy:3128",
+			HOUSEVIEW_HOME: "/tmp/case-home",
+			MCP_TOOL_TIMEOUT: "360000",
+		});
+		for (const k of [
+			"SEC_USER_AGENT",
+			"FRED_API_KEY",
+			"OPENAI_API_KEY",
+			"ANTHROPIC_API_KEY",
+			"ANTHROPIC_AUTH_TOKEN",
+			"ANTHROPIC_BASE_URL",
+			"HOUSEVIEW_TOKEN",
+		])
+			expect(k in env).toBe(false);
 		expect(base.ANTHROPIC_API_KEY).toBe("a"); // input untouched
+	});
+
+	it("passes extra names only when asked (test seam), never secrets by prefix", () => {
+		const env = harnessEnv(base, "/tmp/h", ["FAKE_MODE", "MISSING"]);
+		expect(env.FAKE_MODE).toBe("hang");
+		expect("MISSING" in env).toBe(false);
+		expect(harnessEnv(base, "/tmp/h").FAKE_MODE).toBeUndefined();
 	});
 });

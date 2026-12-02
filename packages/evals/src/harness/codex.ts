@@ -6,6 +6,7 @@ import { repoRoot } from "../paths.js";
 import { harnessEnv, spawnCapture } from "../spawn.js";
 import {
 	binVersion,
+	checkLogin,
 	emptyParsed,
 	finish,
 	jsonLines,
@@ -55,7 +56,9 @@ const toml = (s: string) => JSON.stringify(s);
 /**
  * Turns off everything besides houseview that reaches outside the case
  * (PROBE.md). Features go through --disable, which rejects an unknown name;
- * `-c features.<typo>=false` would be silently ignored.
+ * `-c features.<typo>=false` would be silently ignored. `shell_tool` removes
+ * exec_command/write_stdin and `view_image` the local image reader, so the
+ * agent has no way to read the real file system (`codex debug prompt-input`).
  */
 const DISABLED_FEATURES = [
 	"apps",
@@ -66,6 +69,8 @@ const DISABLED_FEATURES = [
 	"skill_search",
 	"browser_use",
 	"computer_use",
+	"shell_tool",
+	"view_image",
 ];
 const ISOLATION_CONFIG = [
 	"skills.include_instructions=false",
@@ -106,7 +111,11 @@ export function codexArgs(r: HarnessRun): string[] {
 	return a;
 }
 
-/** Item types that are a tool use other than a houseview MCP call. */
+/**
+ * Item types that are a tool use other than a houseview MCP call. Each one
+ * invalidates the run: a shell or patch reaches the real file system and
+ * environment, a web search the live web, both outside the frozen snapshot.
+ */
 const SHELL_ITEMS = new Set(["command_execution", "file_change", "web_search"]);
 
 function mcpCall(item: Record<string, unknown>): ToolCall {
@@ -160,8 +169,7 @@ function parse(
 			if (item.type === "mcp_tool_call" && item.server !== "houseview") {
 				leaked.add(`${String(item.server)}.${String(item.tool)}`);
 			}
-			// the live web bypasses the frozen snapshot
-			if (item.type === "web_search") leaked.add("web_search");
+			if (SHELL_ITEMS.has(String(item.type))) leaked.add(String(item.type));
 			if (
 				ev.type === "item.completed" &&
 				item.type === "agent_message" &&
@@ -243,6 +251,23 @@ export function codexHarness(
 	return {
 		name: "codex",
 		version: () => binVersion(bin),
+		async preflight(model?: string): Promise<void> {
+			// a model without a price has no cost estimate, so no budget either
+			const prices = loadPrices(pricesFile);
+			const m = model ?? prices.default_model;
+			if (!prices.codex[m]) {
+				throw new Error(
+					`codex 模型 ${m} 不在 ${pricesFile} 的价格表里：花费没法估算，预算也就管不住；先把它的价格加进 prices.yaml`,
+				);
+			}
+			// `codex login status` exits 1 with "Not logged in"
+			await checkLogin(
+				bin,
+				["login", "status"],
+				(cap) => cap.code === 0,
+				"codex login",
+			);
+		},
 		async run(r: HarnessRun): Promise<Transcript> {
 			let prices: ReturnType<typeof loadPrices>;
 			try {
@@ -260,7 +285,7 @@ export function codexHarness(
 			try {
 				cap = await spawnCapture(bin, codexArgs({ ...r, model }), {
 					cwd: r.workdir,
-					env: harnessEnv(process.env, r.caseHome),
+					env: harnessEnv(process.env, r.caseHome, r.passEnv),
 					timeoutMs: r.timeoutMs,
 					signal: r.signal,
 				});

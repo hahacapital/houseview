@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	coverage,
@@ -67,6 +69,22 @@ describe("repo evals content", () => {
 				const sym = key.split(":")[1] ?? "";
 				expect(ALLOWED.has(sym) || !key.startsWith("yahoo:"), key).toBe(true);
 			}
+		}
+	});
+
+	it("a calendar case on a snapshot without calendar rows says it tests 查不到", () => {
+		const { cases } = load();
+		for (const c of cases.filter((k) =>
+			k.expect_tools.includes("calendar_query"),
+		)) {
+			const m = JSON.parse(
+				readFileSync(
+					join(evalsDir(), "scenarios", c.scenario, "manifest.json"),
+					"utf8",
+				),
+			) as { content?: { calendar?: number } };
+			if (m.content?.calendar !== 0) continue;
+			expect(c.notes, c.id).toMatch(/查不到/);
 		}
 	});
 });

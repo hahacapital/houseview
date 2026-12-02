@@ -7,6 +7,15 @@
 import { writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
+// preflight: `--version` and `auth status` (always logged in)
+if (args[0] === "--version") {
+	console.log("fake-judge 1.0");
+	process.exit(0);
+}
+if (args[0] === "auth" && args[1] === "status") {
+	console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }));
+	process.exit(0);
+}
 if (process.env.FAKE_JUDGE_ARGS) {
 	writeFileSync(
 		process.env.FAKE_JUDGE_ARGS,

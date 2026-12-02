@@ -1,7 +1,12 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
-import { type Captured, spawnCapture, tailLines } from "../spawn.js";
+import {
+	type Captured,
+	harnessEnv,
+	spawnCapture,
+	tailLines,
+} from "../spawn.js";
 import type { HarnessName, Transcript } from "./types.js";
 
 export type Parsed = Omit<Transcript, "harness">;
@@ -95,18 +100,22 @@ export function spawnFailure(harness: HarnessName, e: unknown): Transcript {
 	};
 }
 
-/** `<bin> --version`; throws with a readable reason when it does not work. */
-export async function binVersion(bin: string): Promise<string> {
-	let cap: Captured;
+/** Runs `<bin> <args>` the way a case would see it: allowlisted env, no stdin. */
+async function preflightRun(bin: string, args: string[]): Promise<Captured> {
 	try {
-		cap = await spawnCapture(bin, ["--version"], {
+		return await spawnCapture(bin, args, {
 			cwd: tmpdir(),
-			env: process.env,
+			env: harnessEnv(process.env, tmpdir()),
 			timeoutMs: 30_000,
 		});
 	} catch (e) {
 		throw new Error(`cannot run "${bin}": ${(e as Error).message}`);
 	}
+}
+
+/** `<bin> --version`; throws with a readable reason when it does not work. */
+export async function binVersion(bin: string): Promise<string> {
+	const cap = await preflightRun(bin, ["--version"]);
 	const v = cap.stdout.trim();
 	if (cap.code !== 0 || !v) {
 		throw new Error(
@@ -114,4 +123,23 @@ export async function binVersion(bin: string): Promise<string> {
 		);
 	}
 	return v;
+}
+
+/**
+ * Runs a CLI's own login check (no model call, PROBE.md) in the harness env
+ * and throws unless `loggedIn` accepts its result. The output is never put in
+ * the message: it can name the account.
+ */
+export async function checkLogin(
+	bin: string,
+	args: string[],
+	loggedIn: (cap: Captured) => boolean,
+	fix: string,
+): Promise<void> {
+	const cap = await preflightRun(bin, args);
+	if (!loggedIn(cap)) {
+		throw new Error(
+			`${bin} 没有登录（${bin} ${args.join(" ")} 退出码 ${cap.code}${cap.timedOut ? "，超时" : ""}）；先运行 ${fix}`,
+		);
+	}
 }

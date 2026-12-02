@@ -26,7 +26,12 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const header = (
 	runId: string,
-	o: { harness?: string; model?: string | null; sha?: string } = {},
+	o: {
+		harness?: string;
+		model?: string | null;
+		sha?: string | null;
+		judgeModel?: string | null;
+	} = {},
 ) => ({
 	type: "run",
 	runId,
@@ -34,8 +39,8 @@ const header = (
 	harness: o.harness ?? "claude",
 	harnessVersion: "1",
 	model: o.model === undefined ? "m1" : o.model,
-	judgeModel: null,
-	judgePromptSha: o.sha ?? "sha1",
+	judgeModel: o.judgeModel === undefined ? null : o.judgeModel,
+	judgePromptSha: o.sha === undefined ? "sha1" : o.sha,
 	gitCommit: "x",
 	gitDirty: false,
 	cases: [],
@@ -112,10 +117,47 @@ describe("compareRuns", () => {
 		expect(c.removed).toEqual(["gone"]);
 		expect(c.snapshotChanged).toEqual(["snap"]);
 		expect(c.judgeChanged).toBe(true);
-		expect(c.summary.b.cases).toBe(5);
+		// summaries only cover the 4 cases both runs have
+		expect(c.summary.a.cases).toBe(4);
+		expect(c.summary.b.cases).toBe(4);
 		const text = formatComparison(c);
 		expect(text).toContain("变好");
 		expect(text).toContain("变差");
+		expect(text).toContain("汇总只算两边都有的 4 个用例");
+	});
+
+	it("summaries over shared ids only; no note when the sets match", () => {
+		const a = write("20260803T000000Z-claude.jsonl", [
+			header("a"),
+			kase("x", 1, true),
+			kase("only-a", 0, false),
+			END,
+		]);
+		const b = write("20260804T000000Z-claude.jsonl", [
+			header("b"),
+			kase("x", 1, true),
+			END,
+		]);
+		const c = compareRuns(a, b);
+		expect(c.summary.a).toMatchObject({ cases: 1, passed: 1, meanScore: 1 });
+		const same = compareRuns(b, b);
+		expect(formatComparison(same)).not.toContain("汇总只算");
+	});
+
+	it("judged vs unjudged runs are flagged as not comparable", () => {
+		const judged = write("20260805T000000Z-claude.jsonl", [
+			header("a", { judgeModel: "claude-haiku-5-5", sha: "s" }),
+			kase("x", 1, true),
+			END,
+		]);
+		// files written before the fix carry a sha even with the judge off
+		const unjudged = write("20260806T000000Z-claude.jsonl", [
+			header("b", { judgeModel: null, sha: "s" }),
+			kase("x", 1, true),
+			END,
+		]);
+		expect(compareRuns(judged, unjudged).judgeChanged).toBe(true);
+		expect(compareRuns(judged, judged).judgeChanged).toBe(false);
 	});
 });
 

@@ -20,7 +20,7 @@ import {
 	type ScenarioDef,
 	selectCases,
 } from "./cases.js";
-import { JUDGE_MODEL, runJudge } from "./grade/judge.js";
+import { JUDGE_MODEL, judgePreflight, runJudge } from "./grade/judge.js";
 import { type CaseScores, gradeCase } from "./grade/score.js";
 import type { Harness, Transcript } from "./harness/types.js";
 import { repoRoot, shimCommand } from "./paths.js";
@@ -50,6 +50,8 @@ export interface EvalOptions {
 	log: (line: string) => void;
 	/** Test seam: overrides every case's `timeout_sec * 1000`. */
 	caseTimeoutMs?: number;
+	/** Test seam: extra env names for harness and judge children (harnessEnv). */
+	passEnv?: string[];
 }
 
 /** Judge prompt and schema ship with the code, not with an evals dir. */
@@ -136,7 +138,11 @@ function emptyTranscript(harness: Transcript["harness"]): Transcript {
 export async function runCase(
 	c: Case,
 	def: ScenarioDef,
-	o: EvalOptions & { runId: string },
+	o: EvalOptions & {
+		runId: string;
+		/** what is left of maxTotalUsd; caps this case's budget */
+		remainingUsd?: number;
+	},
 ): Promise<CaseResult> {
 	const started = Date.now();
 	let snap = { snapshotId: "", snapshotCommitted: false };
@@ -191,12 +197,13 @@ export async function runCase(
 			workdir,
 			caseHome: home,
 			model: o.model,
-			budgetUsd: c.budget_usd,
+			budgetUsd: Math.min(c.budget_usd, o.remainingUsd ?? c.budget_usd),
 			maxTurns: c.max_turns,
 			timeoutMs: o.caseTimeoutMs ?? c.timeout_sec * 1000,
 			signal: o.signal,
 			shim: shimCommand(),
 			rawOut: join(o.dataDir, "transcripts", o.runId, `${c.id}.jsonl`),
+			...(o.passEnv ? { passEnv: o.passEnv } : {}),
 		});
 		if (t.status === "ok" && o.judge) {
 			// the judge sees the dated prompt too, so a past date isn't "stale"
@@ -204,12 +211,14 @@ export async function runCase(
 				bin: o.judgeBin,
 				graderDir: graderDir(),
 				signal: o.signal,
+				...(o.passEnv ? { passEnv: o.passEnv } : {}),
 			});
 		}
 		const scores = await gradeCase({
 			c,
 			t,
 			judge: judge?.verdict ?? null,
+			...(judge?.error ? { judgeError: judge.error } : {}),
 			resolve: async (ref) =>
 				(
 					(await rpc(home, "ref.resolve", { ref })) as {
@@ -265,7 +274,8 @@ function progress(i: number, n: number, r: CaseResult): string {
 /**
  * Runs the selected cases one by one and writes <evalsDir>/results/<runId>.jsonl.
  * Everything that would make the whole run useless (bad definitions, stale
- * snapshots, a harness that cannot start) throws before any harness runs and
+ * snapshots, a harness or judge that cannot start or is not logged in, a
+ * codex model without a price) throws before any harness runs and
  * before the results file exists. An abort ends the run with an
  * "interrupted" end line instead of throwing; a case cut short by the abort
  * is not recorded.
@@ -289,6 +299,8 @@ export async function runEval(o: EvalOptions): Promise<{
 		checkSnapshot(scenarios.get(name) as ScenarioDef, o);
 	}
 	const harnessVersion = await o.harness.version();
+	await o.harness.preflight(o.model);
+	if (o.judge) await judgePreflight(o.judgeBin);
 
 	const startedAt = now();
 	const resultsDir = join(o.evalsDir, "results");
@@ -307,7 +319,10 @@ export async function runEval(o: EvalOptions): Promise<{
 		harnessVersion,
 		model: o.model ?? null,
 		judgeModel: o.judge ? JUDGE_MODEL : null,
-		judgePromptSha: sha256(readFileSync(join(graderDir(), "judge.md"))),
+		// null with the judge off, so judged and unjudged runs never look alike
+		judgePromptSha: o.judge
+			? sha256(readFileSync(join(graderDir(), "judge.md")))
+			: null,
 		...gitInfo(o.evalsDir),
 		cases: cases.map((c) => c.id),
 	};
@@ -322,7 +337,11 @@ export async function runEval(o: EvalOptions): Promise<{
 			stopped = "interrupted";
 			break;
 		}
-		const r = await runCase(c, defOf(c), { ...o, runId });
+		const r = await runCase(c, defOf(c), {
+			...o,
+			runId,
+			remainingUsd: o.maxTotalUsd - total,
+		});
 		total += (r.costUsd ?? 0) + (r.judgeCostUsd ?? 0);
 		if (o.signal?.aborted) {
 			// cut short by the abort: not a result

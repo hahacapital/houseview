@@ -65,6 +65,10 @@ describe("codexArgs", () => {
 			"browser_use",
 			"--disable",
 			"computer_use",
+			"--disable",
+			"shell_tool",
+			"--disable",
+			"view_image",
 			"-c",
 			"skills.include_instructions=false",
 			"-c",
@@ -149,35 +153,42 @@ describe("parseCodexEvents", () => {
 		});
 	});
 
-	it("shell event -> shellCalls === 1", () => {
-		// Synthetic: codex's command_execution item was not captured by the probe.
-		const lines = events.trim().split("\n");
-		const started = JSON.stringify({
-			type: "item.started",
-			item: {
+	it("command_execution / file_change -> env_leak, even if only started (fail closed)", () => {
+		// command_execution shape from the 2026-12-02 smoke run (PROBE.md)
+		const items = [
+			{
 				id: "item_9",
 				type: "command_execution",
-				command: "ls",
+				command: "/bin/bash -lc 'rg --files'",
 				aggregated_output: "",
 				exit_code: null,
 				status: "in_progress",
 			},
-		});
-		const done = JSON.stringify({
-			type: "item.completed",
-			item: {
+			{
 				id: "item_9",
-				type: "command_execution",
-				command: "ls",
-				aggregated_output: "a\n",
-				exit_code: 0,
+				type: "file_change",
+				changes: [{ path: "/tmp/w/x", kind: "add" }],
 				status: "completed",
 			},
-		});
-		lines.splice(5, 0, started, done);
-		const t = parseCodexEvents(lines.join("\n"), prices, "gpt-6-luna");
-		expect(t.shellCalls).toBe(1);
-		expect(t.toolCalls).toHaveLength(1);
+		];
+		for (const item of items) {
+			for (const kinds of [
+				["item.started", "item.completed"],
+				["item.started"],
+			]) {
+				const lines = events.trim().split("\n");
+				lines.splice(
+					5,
+					0,
+					...kinds.map((type) => JSON.stringify({ type, item })),
+				);
+				const t = parseCodexEvents(lines.join("\n"), prices, "gpt-6-luna");
+				expect(t.status).toBe("env_leak");
+				expect(t.error).toContain(item.type);
+				expect(t.shellCalls).toBe(1);
+				expect(t.toolCalls).toHaveLength(1);
+			}
+		}
 	});
 
 	it("failed mcp call -> isError with the error message", () => {

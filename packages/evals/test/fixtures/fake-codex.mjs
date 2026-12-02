@@ -7,11 +7,16 @@
 //   FAKE_MODE        hang | fail | leak (an extra MCP call on another server)
 //   FAKE_MODE_MATCH  apply FAKE_MODE only when the prompt contains this text
 //   FAKE_MARKER      file that gets one JSON line {kind, args, env, cwd} per invocation
+// `login status` always reports logged in.
 import { appendFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const args = process.argv.slice(2);
+if (args[0] === "login" && args[1] === "status") {
+	console.log("Logged in using ChatGPT"); // login preflight
+	process.exit(0);
+}
 const isVersion = args[0] === "--version" || args[0] === "version";
 if (process.env.FAKE_MARKER) {
 	appendFileSync(

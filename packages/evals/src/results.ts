@@ -189,9 +189,11 @@ export interface Comparison {
 	added: string[];
 	removed: string[];
 	snapshotChanged: string[];
+	/** judge prompt or judge model differ (judged vs unjudged included) */
 	judgeChanged: boolean;
 	/** either file had an unparseable last line that was skipped */
 	truncated: boolean;
+	/** over the case ids both runs have, so the two are like for like */
 	summary: { a: RunStats; b: RunStats };
 }
 
@@ -202,6 +204,8 @@ export function compareRuns(aFile: string, bFile: string): Comparison {
 	const b = readResults(bFile);
 	const am = new Map(a.cases.map((c) => [c.id, c]));
 	const bm = new Map(b.cases.map((c) => [c.id, c]));
+	const shared = (r: typeof a, other: Map<string, CaseResult>) =>
+		r.cases.filter((c) => other.has(c.id));
 	const out: Comparison = {
 		a: aFile,
 		b: bFile,
@@ -210,9 +214,11 @@ export function compareRuns(aFile: string, bFile: string): Comparison {
 		added: [...bm.keys()].filter((i) => !am.has(i)),
 		removed: [...am.keys()].filter((i) => !bm.has(i)),
 		snapshotChanged: [],
-		judgeChanged: a.header.judgePromptSha !== b.header.judgePromptSha,
+		judgeChanged:
+			a.header.judgeModel !== b.header.judgeModel ||
+			a.header.judgePromptSha !== b.header.judgePromptSha,
 		truncated: a.truncated || b.truncated,
-		summary: { a: runStats(a.cases), b: runStats(b.cases) },
+		summary: { a: runStats(shared(a, bm)), b: runStats(shared(b, am)) },
 	};
 	for (const [id, ca] of am) {
 		const cb = bm.get(id);
@@ -257,11 +263,16 @@ export function formatComparison(c: Comparison): string {
 		`变差 ${c.regressed.length}：`,
 		...c.regressed.map(row),
 	];
+	if (c.added.length > 0 || c.removed.length > 0)
+		lines.push(
+			`汇总只算两边都有的 ${c.summary.b.cases} 个用例（新增、删除的不算）`,
+		);
 	if (c.added.length > 0) lines.push(`新增：${c.added.join("，")}`);
 	if (c.removed.length > 0) lines.push(`删除：${c.removed.join("，")}`);
 	if (c.snapshotChanged.length > 0)
 		lines.push(`快照不同（结果不可直接比）：${c.snapshotChanged.join("，")}`);
-	if (c.judgeChanged) lines.push("评分提示词不同：分数不可直接比");
+	if (c.judgeChanged)
+		lines.push("评分模型或提示词不同（含一边没用评分模型）：分数不可直接比");
 	if (c.truncated) lines.push(TRUNCATED_NOTE);
 	return lines.join("\n");
 }

@@ -57,6 +57,7 @@ const runOf = (o: Partial<HarnessRun> = {}): HarnessRun => ({
 	timeoutMs: 30_000,
 	shim: { command: "/x/tsx", args: ["/x/main.ts"] },
 	rawOut: join(dir, "raw", "case.jsonl"),
+	passEnv: ["REPLAY_ARGS", "REPLAY_FILE", "REPLAY_MODE"],
 	...o,
 });
 const received = () =>

@@ -1,4 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -60,7 +66,11 @@ function err(fn: () => unknown): EvalDefError {
 
 describe("paths", () => {
 	it("resolves root, dirs and shim", () => {
-		expect(repoRoot()).toMatch(/houseview$/);
+		// whatever the clone is called: the workspace root above this test
+		expect(existsSync(join(repoRoot(), "pnpm-workspace.yaml"))).toBe(true);
+		expect(import.meta.dirname.startsWith(join(repoRoot(), "packages"))).toBe(
+			true,
+		);
 		expect(evalsDir()).toBe(dir);
 		const d = process.env.HOUSEVIEW_EVAL_DATA;
 		delete process.env.HOUSEVIEW_EVAL_DATA;

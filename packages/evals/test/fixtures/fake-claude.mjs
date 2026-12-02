@@ -7,11 +7,17 @@
 //   FAKE_MODE        hang | fail | leak
 //   FAKE_MODE_MATCH  apply FAKE_MODE only when the prompt contains this text
 //   FAKE_MARKER      file that gets one JSON line {kind, args, env, cwd} per invocation
+// `auth status` always reports logged in.
 import { appendFileSync, readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const args = process.argv.slice(2);
+if (args[0] === "auth" && args[1] === "status") {
+	// login preflight; the real one prints more (account fields)
+	console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }));
+	process.exit(0);
+}
 const isVersion = args[0] === "--version" || args[0] === "version";
 if (process.env.FAKE_MARKER) {
 	appendFileSync(

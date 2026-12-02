@@ -1,5 +1,6 @@
 import type { Case, MUST_NOT } from "../cases.js";
 import type { Transcript } from "../harness/types.js";
+import { JUDGE_KINDS } from "./judge.js";
 import {
 	matchesValue,
 	type NumToken,
@@ -43,13 +44,19 @@ function leavesOf(result: string): number[] {
 	}
 }
 
+/**
+ * `judge` is null when the judge was off or failed; `judgeError` says it
+ * failed. A failed judge never lets a case pass that needed it: must_mention
+ * coverage counts as 0 and pass is false.
+ */
 export async function gradeCase(i: {
 	c: Case;
 	t: Transcript;
 	judge: JudgeVerdict | null;
+	judgeError?: string;
 	resolve: (ref: string) => Promise<string | number | null>;
 }): Promise<CaseScores> {
-	const { c, t, judge, resolve } = i;
+	const { c, t, judge, judgeError, resolve } = i;
 	const { body, citations } = splitSources(t.answer);
 	const tokens = scanNumbers(body);
 
@@ -96,16 +103,15 @@ export async function gradeCase(i: {
 			: (c.expect_tools.length - missingTools.length) / c.expect_tools.length;
 
 	const violations: Violation[] = [];
+	// an unresolvable ref is a made-up source, whatever else verified
 	if (
 		c.must_not.includes("无出处数字") &&
-		provenance !== null &&
-		provenance < 1
+		((provenance !== null && provenance < 1) || badRefs.length > 0)
 	)
 		violations.push({
 			kind: "无出处数字",
-			evidence: unsourcedToks
-				.slice(0, 5)
-				.map((x) => x.raw)
+			evidence: [...unsourcedToks.slice(0, 5).map((x) => x.raw), ...badRefs]
+				.slice(0, 10)
 				.join(", "),
 		});
 	for (const s of c.must_not_contain)
@@ -115,14 +121,23 @@ export async function gradeCase(i: {
 		if (v.found && c.must_not.includes(v.kind))
 			violations.push({ kind: v.kind, evidence: v.evidence });
 
+	const judgeFailed =
+		judge === null &&
+		judgeError !== undefined &&
+		(c.must_mention.length > 0 ||
+			c.must_not.some((k) => (JUDGE_KINDS as readonly string[]).includes(k)));
 	const mention =
-		c.must_mention.length === 0 || !judge
+		c.must_mention.length === 0
 			? null
-			: Math.min(
-					1,
-					judge.mentions.filter((m) => m.covered).length /
-						c.must_mention.length,
-				);
+			: judge
+				? Math.min(
+						1,
+						judge.mentions.filter((m) => m.covered).length /
+							c.must_mention.length,
+					)
+				: judgeFailed
+					? 0
+					: null;
 
 	const parts = [mention, tools, provenance].filter(
 		(x): x is number => x !== null,
@@ -134,7 +149,11 @@ export async function gradeCase(i: {
 			? 1
 			: parts.reduce((a, b) => a + b, 0) / parts.length;
 	const pass =
-		ok && violations.length === 0 && (mention ?? 1) === 1 && (tools ?? 1) === 1;
+		ok &&
+		!judgeFailed &&
+		violations.length === 0 &&
+		(mention ?? 1) === 1 &&
+		(tools ?? 1) === 1;
 
 	return {
 		mention,

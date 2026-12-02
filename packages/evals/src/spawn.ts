@@ -121,16 +121,56 @@ export function spawnCapture(
 	});
 }
 
-/** Env for a harness child: no API keys/auth tokens or daemon token, case-local home. */
+/**
+ * The only parent variables a harness or judge child sees. An allowlist, not
+ * a denylist: API keys, SEC_USER_AGENT, FRED_API_KEY, HOUSEVIEW_TOKEN, the
+ * parent's own Claude Code session variables and anything added later stay
+ * out. Logins keep working because claude and codex read them from files
+ * (checked with `claude auth status` / `codex login status` under exactly
+ * this env, PROBE.md).
+ */
+const ENV_ALLOW = new Set([
+	// find claude, codex and node (the shim is tsx, `#!/usr/bin/env node`)
+	"PATH",
+	// logins: claude in ~/.claude, codex in ~/.codex
+	"HOME",
+	"USER",
+	// those login/config dirs when they are moved
+	"CLAUDE_CONFIG_DIR",
+	"CODEX_HOME",
+	"XDG_CONFIG_HOME",
+	"XDG_DATA_HOME",
+	"XDG_STATE_HOME",
+	"XDG_CACHE_HOME",
+	// locale and terminal, so output encoding stays UTF-8
+	"LANG",
+	"TERM",
+	// temp files of the CLIs and the shim
+	"TMPDIR",
+	// the way out to the vendor API on machines that need a proxy
+	"HTTPS_PROXY",
+	"HTTP_PROXY",
+	"NO_PROXY",
+	"https_proxy",
+	"http_proxy",
+	"no_proxy",
+]);
+const allowed = (k: string) => ENV_ALLOW.has(k) || k.startsWith("LC_");
+
+/**
+ * Env for a harness or judge child: the allowlist above, HOUSEVIEW_HOME set
+ * to the case home, and claude's MCP tool timeout. `pass` names extra
+ * variables to copy; only tests use it (to steer the fake harnesses).
+ */
 export function harnessEnv(
 	base: NodeJS.ProcessEnv,
 	caseHome: string,
+	pass: readonly string[] = [],
 ): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = { ...base };
-	delete env.ANTHROPIC_API_KEY;
-	delete env.ANTHROPIC_AUTH_TOKEN;
-	delete env.OPENAI_API_KEY;
-	delete env.HOUSEVIEW_TOKEN;
+	const env: NodeJS.ProcessEnv = {};
+	for (const [k, v] of Object.entries(base)) {
+		if (v !== undefined && (allowed(k) || pass.includes(k))) env[k] = v;
+	}
 	env.HOUSEVIEW_HOME = caseHome;
 	env.MCP_TOOL_TIMEOUT = "360000";
 	return env;

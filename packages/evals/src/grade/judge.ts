@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Case } from "../cases.js";
+import { claudeLogin } from "../harness/claude.js";
+import { binVersion } from "../harness/common.js";
 import {
 	type Captured,
 	harnessEnv,
@@ -121,10 +123,22 @@ function parseOutput(stdout: string): Record<string, unknown> | null {
 	return null;
 }
 
+/** The judge is a claude too: its binary runs and is logged in. */
+export async function judgePreflight(bin = "claude"): Promise<void> {
+	await binVersion(bin);
+	await claudeLogin(bin);
+}
+
 export async function runJudge(
 	c: Case,
 	answer: string,
-	o: { bin?: string; graderDir: string; signal?: AbortSignal },
+	o: {
+		bin?: string;
+		graderDir: string;
+		signal?: AbortSignal;
+		/** Test seam: extra variable names the judge may see (harnessEnv). */
+		passEnv?: string[];
+	},
 ): Promise<{
 	verdict: JudgeVerdict | null;
 	costUsd: number | null;
@@ -184,7 +198,7 @@ export async function runJudge(
 		try {
 			cap = await spawnCapture(o.bin ?? "claude", args, {
 				cwd,
-				env: harnessEnv(process.env, cwd),
+				env: harnessEnv(process.env, cwd, o.passEnv),
 				timeoutMs: JUDGE_TIMEOUT_MS,
 				signal: o.signal,
 			});

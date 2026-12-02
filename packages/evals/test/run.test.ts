@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+	chmodSync,
 	existsSync,
 	mkdtempSync,
 	readdirSync,
@@ -29,6 +30,7 @@ import {
 	zRunHeader,
 } from "../src/index.js";
 import {
+	AS_OF,
 	FAKE_CLAUDE,
 	FAKE_CODEX,
 	FAKE_JUDGE,
@@ -49,7 +51,20 @@ const ENV_KEYS = [
 	"FAKE_MARKER",
 	"FAKE_TOOL",
 	"FAKE_JUDGE_OUT",
+	"FAKE_JUDGE_MODE",
 	"ANTHROPIC_API_KEY",
+	"SEC_USER_AGENT",
+	"FRED_API_KEY",
+];
+/** What the fakes read; harnessEnv drops everything else (test seam). */
+const FAKE_ENV = [
+	"FAKE_MODE",
+	"FAKE_MODE_MATCH",
+	"FAKE_MARKER",
+	"FAKE_TOOL",
+	"FAKE_JUDGE_OUT",
+	"FAKE_JUDGE_ARGS",
+	"FAKE_JUDGE_MODE",
 ];
 const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 
@@ -97,6 +112,7 @@ const opts = (o: Partial<EvalOptions> = {}): EvalOptions => ({
 	evalsDir,
 	dataDir,
 	log: () => {},
+	passEnv: FAKE_ENV,
 	...o,
 });
 
@@ -261,6 +277,65 @@ describe("runEval guards", () => {
 		expect(leftovers()).toEqual([]);
 	});
 
+	/** A claude-like CLI whose `auth status` says logged out. */
+	const loggedOut = () => {
+		const bin = join(scratch, `logged-out-${n}.cjs`);
+		writeFileSync(
+			bin,
+			`#!/usr/bin/env node
+if (process.argv[2] === "--version") { console.log("stub 1.0"); process.exit(0); }
+console.log(JSON.stringify({ loggedIn: false }));
+process.exit(1);
+`,
+		);
+		chmodSync(bin, 0o755);
+		return bin;
+	};
+	const resultNames = () =>
+		existsSync(join(evalsDir, "results"))
+			? readdirSync(join(evalsDir, "results"))
+			: [];
+
+	it("aborts when the harness is not logged in", async () => {
+		setup();
+		const before = resultNames();
+		await expect(
+			runEval(opts({ harness: claudeHarness(loggedOut()) })),
+		).rejects.toThrow(/没有登录/);
+		expect(resultNames()).toEqual(before);
+		expect(leftovers()).toEqual([]);
+	});
+
+	it("aborts when the judge is not logged in; no judge, no judge check", async () => {
+		setup();
+		const before = resultNames();
+		await expect(runEval(opts({ judgeBin: loggedOut() }))).rejects.toThrow(
+			/没有登录/,
+		);
+		expect(resultNames()).toEqual(before);
+		expect(existsSync(marker)).toBe(false);
+		const out = await runEval(
+			opts({
+				judge: false,
+				judgeBin: join(scratch, "no-such-judge"),
+				caseIds: ["t-case-a"],
+			}),
+		);
+		expect(out.results.map((r) => r.status)).toEqual(["ok"]);
+	}, 60_000);
+
+	it("aborts when the codex model has no price", async () => {
+		setup();
+		const before = resultNames();
+		await expect(
+			runEval(
+				opts({ harness: codexHarness(FAKE_CODEX), model: "gpt-unknown" }),
+			),
+		).rejects.toThrow(/gpt-unknown.*prices\.yaml/);
+		expect(resultNames()).toEqual(before);
+		expect(existsSync(marker)).toBe(false);
+	});
+
 	it("rejects a scenario whose definition no longer matches its snapshot", async () => {
 		setup();
 		const file = join(evalsDir, "scenarios", "t-baseline", "scenario.yaml");
@@ -339,6 +414,25 @@ describe("runCase failure paths", () => {
 		expect(out.end.totalCostUsd).toBeGreaterThanOrEqual(0.0001);
 	}, 60_000);
 
+	it("each case's budget is capped by what is left of max_total_usd", async () => {
+		setup();
+		const real = claudeHarness(FAKE_CLAUDE);
+		const budgets: number[] = [];
+		const spy: Harness = {
+			name: "claude",
+			version: () => real.version(),
+			preflight: (m) => real.preflight(m),
+			run: (r) => {
+				budgets.push(r.budgetUsd);
+				return real.run(r);
+			},
+		};
+		await runEval(opts({ harness: spy, judge: false, maxTotalUsd: 0.5 }));
+		expect(budgets).toHaveLength(2);
+		expect(budgets[0]).toBe(0.5); // case budget_usd is 1
+		expect(budgets[1]).toBeCloseTo(0.5 - 0.0012, 10);
+	}, 60_000);
+
 	it("env leak is recorded", async () => {
 		setup();
 		process.env.FAKE_MODE = "leak";
@@ -356,9 +450,23 @@ describe("runCase failure paths", () => {
 		}
 	}, 60_000);
 
+	it("a failed judge fails the case instead of passing it", async () => {
+		setup();
+		process.env.FAKE_JUDGE_MODE = "fail";
+		const out = await runEval(opts({ caseIds: ["t-case-a"] }));
+		const [r] = out.results;
+		expect(r?.status).toBe("ok");
+		expect(r?.judge.verdict).toBeNull();
+		expect(r?.judge.error).toMatch(/boom/);
+		expect(r?.scores.mention).toBe(0);
+		expect(r?.scores.pass).toBe(false);
+	}, 60_000);
+
 	it("harness child gets a sanitized env", async () => {
 		setup();
 		process.env.ANTHROPIC_API_KEY = "sk-fake-for-test";
+		process.env.SEC_USER_AGENT = "should-not-leak";
+		process.env.FRED_API_KEY = "should-not-leak";
 		await runEval(opts({ caseIds: ["t-case-b"], judge: false }));
 		const [r] = runs();
 		expect(r).toBeDefined();
@@ -369,6 +477,8 @@ describe("runCase failure paths", () => {
 		expect(r?.cwd).toBe(join(dirname(home), "work"));
 		expect(r?.env.ANTHROPIC_API_KEY).toBeUndefined();
 		expect(r?.env.HOUSEVIEW_TOKEN).toBeUndefined();
+		expect(r?.env.SEC_USER_AGENT).toBeUndefined();
+		expect(r?.env.FRED_API_KEY).toBeUndefined();
 	}, 60_000);
 
 	it("a harness that throws is recorded as an error and the run goes on", async () => {
@@ -378,6 +488,7 @@ describe("runCase failure paths", () => {
 		const flaky: Harness = {
 			name: "claude",
 			version: () => real.version(),
+			preflight: (m) => real.preflight(m),
 			run: (r) => {
 				if (++calls === 1) throw new Error("kaboom");
 				return real.run(r);
@@ -388,6 +499,7 @@ describe("runCase failure paths", () => {
 		expect(out.results[0]?.error).toContain("kaboom");
 		expect(out.results[0]?.scores.score).toBe(0);
 		expect(out.header.judgeModel).toBeNull();
+		expect(out.header.judgePromptSha).toBeNull();
 		expect(expectValidLines(out.file).stopped).toBe("done");
 		expect(leftovers()).toEqual([]);
 	}, 60_000);
@@ -399,6 +511,7 @@ describe("runCase failure paths", () => {
 		const spy: Harness = {
 			name: "claude",
 			version: () => real.version(),
+			preflight: (m) => real.preflight(m),
 			run: (r) => {
 				prompts.push(r.prompt);
 				return real.run(r);
@@ -428,6 +541,35 @@ describe("runCase failure paths", () => {
 			"今天是 2026-03-11（美东时间）。\n\n问",
 		);
 	});
+
+	it("the daemon clock is frozen at the scenario as_of", async () => {
+		setup();
+		process.env.FAKE_TOOL = "portfolio_get";
+		const out = await runEval(opts({ caseIds: ["t-case-a"], judge: false }));
+		const raw = readFileSync(
+			join(dataDir, "transcripts", out.header.runId, "t-case-a.jsonl"),
+			"utf8",
+		);
+		// the tool_result the fake got back through the real shim and daemon
+		const text = raw
+			.trimEnd()
+			.split("\n")
+			.map(
+				(l) =>
+					JSON.parse(l) as {
+						type: string;
+						message?: { content?: { type: string; content?: string }[] };
+					},
+			)
+			.filter((e) => e.type === "user")
+			.flatMap((e) => e.message?.content ?? [])
+			.find((c) => c.type === "tool_result")?.content;
+		const view = JSON.parse(text ?? "{}") as {
+			asOf?: string;
+			result?: { asOf?: string };
+		};
+		expect(view.asOf ?? view.result?.asOf).toBe(AS_OF);
+	}, 60_000);
 
 	it("keep leaves the case directory in place", async () => {
 		setup();

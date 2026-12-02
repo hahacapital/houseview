@@ -10,6 +10,8 @@ export interface HarnessRun {
 	signal?: AbortSignal;
 	shim: { command: string; args: string[] };
 	rawOut: string; // 原始输出写到这个路径
+	/** Test seam: extra variable names the child may see (see harnessEnv). */
+	passEnv?: string[];
 }
 export interface ToolCall {
 	name: string;
@@ -40,5 +42,10 @@ export interface Harness {
 	name: HarnessName;
 	/** 预检：可执行文件存在且能打印版本；失败时抛错，消息说明原因。 */
 	version(): Promise<string>;
+	/**
+	 * 预检：已登录（用和用例相同的环境，不调用模型）；codex 还要求模型在价格表里。
+	 * `model` 是 eval run --model，没给时是 undefined。失败时抛错。
+	 */
+	preflight(model?: string): Promise<void>;
 	run(r: HarnessRun): Promise<Transcript>;
 }

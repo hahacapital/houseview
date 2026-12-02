@@ -14,7 +14,9 @@ export interface Citation {
 
 const HEADER = /^\s*(#+\s*)?(出处|来源|Sources)\s*[:：]?\s*$/;
 const NUM = "[-+−]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
-const SUFFIX = "(?: ?[%％]|万|亿|千|[kKMB](?![A-Za-z]))?";
+// 万亿 before 万/亿; Chinese units may follow a space ("29.7 万亿")
+const SUFFIX = "(?: ?[%％]| ?万亿| ?[万亿]|千|[kKMB](?![A-Za-z]))?";
+const SUFFIX_END = /(?: ?[%％]| ?万亿| ?[万亿]|千|[kKMB])$/;
 const NUM_RE = new RegExp(`${NUM}${SUFFIX}`, "g");
 // a URL ends at whitespace, a closing bracket or quote, or any non-ASCII char
 const URL_RE = /https?:\/\/[^\s)\]>"'`\u0080-\uffff]+/g;
@@ -27,7 +29,14 @@ const DATE_RES = [
 	/\d{4}Q[1-4]/g,
 	/Q[1-4]/g,
 ];
+// labels that look like numbers: SEC 8-K items ("Item 5.02", "Items 1.01
+// and 9.01") and "24/7"
+const LABEL_RES = [
+	/\bItems?\s+\d{1,2}\.\d{2}(?:\s*(?:,|and|&|和|、)\s*\d{1,2}\.\d{2})*/gi,
+	/(?<!\d)24\/7(?!\d)/g,
+];
 const SCALES: Record<string, number> = {
+	万亿: 1e12,
 	万: 1e4,
 	亿: 1e8,
 	千: 1e3,
@@ -86,6 +95,7 @@ export function scanNumbers(body: string): NumToken[] {
 	s = s.replace(/`[^`\n]*`/g, (m) => " ".repeat(m.length));
 	s = mask(s, URL_RE);
 	for (const re of DATE_RES) s = mask(s, re);
+	for (const re of LABEL_RES) s = mask(s, re);
 	const out: NumToken[] = [];
 	for (const m of s.matchAll(NUM_RE)) {
 		let raw = m[0];
@@ -103,11 +113,11 @@ export function scanNumbers(body: string): NumToken[] {
 		const next2 = s[end + 1] ?? "";
 		if (/[A-Za-z]/.test(next) || (next === "-" && /[A-Za-z]/.test(next2)))
 			continue;
-		const percent = /[%％]$/.test(raw);
-		const sufCh = raw.slice(-1);
-		const scale =
-			!percent && SCALES[sufCh] !== undefined ? (SCALES[sufCh] as number) : 1;
-		const numPart = raw.replace(/ ?[%％]$/, "").replace(/[万亿千kKMB]$/, "");
+		const suffix = SUFFIX_END.exec(raw)?.[0] ?? "";
+		const unit = suffix.trim();
+		const percent = unit === "%" || unit === "％";
+		const scale = SCALES[unit] ?? 1;
+		const numPart = raw.slice(0, raw.length - suffix.length);
 		const clean = numPart.replace(/,/g, "").replace("−", "-");
 		const value = Number.parseFloat(clean);
 		const decimals = (clean.split(".")[1] ?? "").length;
