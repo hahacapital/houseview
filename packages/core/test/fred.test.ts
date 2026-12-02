@@ -50,7 +50,7 @@ async function load() {
 		),
 	);
 	await runConnector(
-		new FredAlfred(["CPIAUCSL"], secrets),
+		new FredAlfred(["CPIAUCSL"], secrets, () => NOW),
 		store,
 		"2024-01-01",
 		undefined,
@@ -73,7 +73,7 @@ describe("FredAlfred", () => {
 	});
 
 	test("dot values skipped", async () => {
-		const c = new FredAlfred(["CPIAUCSL"], secrets);
+		const c = new FredAlfred(["CPIAUCSL"], secrets, () => NOW);
 		server.use(
 			http.get("https://api.stlouisfed.org/fred/series/observations", () =>
 				HttpResponse.json(fixture),
@@ -106,7 +106,7 @@ describe("FredAlfred", () => {
 				},
 			),
 		);
-		const c = new FredAlfred(["CPIAUCSL", "XYZ"], secrets);
+		const c = new FredAlfred(["CPIAUCSL", "XYZ"], secrets, () => NOW);
 		await c.fetch("2024-01-01");
 		expect(url?.searchParams.get("realtime_start")).toBe("2024-01-01");
 		expect(url?.searchParams.get("realtime_end")).toBe("9999-12-31");
@@ -148,7 +148,7 @@ describe("FredAlfred", () => {
 				HttpResponse.json({ error_message: "Bad Request" }, { status: 400 }),
 			),
 		);
-		const c = new FredAlfred(["CPIAUCSL"], secrets);
+		const c = new FredAlfred(["CPIAUCSL"], secrets, () => NOW);
 		let msg = "";
 		try {
 			await c.fetch("2024-01-01");
@@ -181,7 +181,7 @@ describe("FredAlfred", () => {
 				},
 			),
 		);
-		const c = new FredAlfred(["CPIAUCSL"], secrets);
+		const c = new FredAlfred(["CPIAUCSL"], secrets, () => NOW);
 		const obs = c.normalize(
 			await c.fetch("2024-01-01"),
 			"2024-07-01T00:00:00Z",
@@ -210,7 +210,7 @@ describe("FredAlfred", () => {
 			),
 		);
 		await expect(
-			new FredAlfred(["CPIAUCSL"], secrets).fetch("2024-01-01"),
+			new FredAlfred(["CPIAUCSL"], secrets, () => NOW).fetch("2024-01-01"),
 		).rejects.toThrow(/CPIAUCSL.*2 of 9/);
 	});
 

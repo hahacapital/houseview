@@ -49,22 +49,22 @@ describe("codexArgs", () => {
 			'mcp_servers.houseview.default_tools_approval_mode="approve"',
 			"-c",
 			'approval_policy="never"',
-			"-c",
-			"features.apps=false",
-			"-c",
-			"features.plugins=false",
-			"-c",
-			"features.remote_plugin=false",
-			"-c",
-			"features.hooks=false",
-			"-c",
-			"features.tool_suggest=false",
-			"-c",
-			"features.skill_search=false",
-			"-c",
-			"features.browser_use=false",
-			"-c",
-			"features.computer_use=false",
+			"--disable",
+			"apps",
+			"--disable",
+			"plugins",
+			"--disable",
+			"remote_plugin",
+			"--disable",
+			"hooks",
+			"--disable",
+			"tool_suggest",
+			"--disable",
+			"skill_search",
+			"--disable",
+			"browser_use",
+			"--disable",
+			"computer_use",
 			"-c",
 			"skills.include_instructions=false",
 			"-c",
@@ -204,6 +204,32 @@ describe("parseCodexEvents", () => {
 		const t = parseCodexEvents(leak, prices, "gpt-6-luna");
 		expect(t.status).toBe("env_leak");
 		expect(t.error).toMatch(/github/);
+	});
+
+	it("web search -> env_leak, even if only started (fail closed)", () => {
+		// Item shape from the 2026-12-02 smoke run (PROBE.md).
+		const item = {
+			id: "exec-0",
+			type: "web_search",
+			query: "JPM 3Q26 earnings",
+			action: { type: "search", query: "JPM 3Q26 earnings" },
+			results: [],
+		};
+		for (const kinds of [
+			["item.started", "item.completed"],
+			["item.started"],
+		]) {
+			const lines = events.trim().split("\n");
+			lines.splice(
+				5,
+				0,
+				...kinds.map((type) => JSON.stringify({ type, item })),
+			);
+			const t = parseCodexEvents(lines.join("\n"), prices, "gpt-6-luna");
+			expect(t.status).toBe("env_leak");
+			expect(t.error).toMatch(/web_search/);
+			expect(t.toolCalls).toHaveLength(1);
+		}
 	});
 
 	it("no turn.completed -> error; turn.failed message surfaces", () => {

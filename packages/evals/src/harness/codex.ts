@@ -52,18 +52,22 @@ export function loadPrices(file: string): {
 /** A TOML basic string; JSON string escapes are valid TOML escapes. */
 const toml = (s: string) => JSON.stringify(s);
 
-/** Turns off everything besides houseview that reaches outside the case (PROBE.md). */
-const ISOLATION = [
-	...[
-		"apps",
-		"plugins",
-		"remote_plugin",
-		"hooks",
-		"tool_suggest",
-		"skill_search",
-		"browser_use",
-		"computer_use",
-	].map((f) => `features.${f}=false`),
+/**
+ * Turns off everything besides houseview that reaches outside the case
+ * (PROBE.md). Features go through --disable, which rejects an unknown name;
+ * `-c features.<typo>=false` would be silently ignored.
+ */
+const DISABLED_FEATURES = [
+	"apps",
+	"plugins",
+	"remote_plugin",
+	"hooks",
+	"tool_suggest",
+	"skill_search",
+	"browser_use",
+	"computer_use",
+];
+const ISOLATION_CONFIG = [
 	"skills.include_instructions=false",
 	'web_search="disabled"',
 ];
@@ -94,7 +98,8 @@ export function codexArgs(r: HarnessRun): string[] {
 		'approval_policy="never"',
 		// --ignore-user-config leaves account apps (codex_apps MCP), plugins,
 		// hooks, user skills and web search on (smoke run, 2026-12-02)
-		...ISOLATION.flatMap((kv) => ["-c", kv]),
+		...DISABLED_FEATURES.flatMap((f) => ["--disable", f]),
+		...ISOLATION_CONFIG.flatMap((kv) => ["-c", kv]),
 	];
 	if (r.model) a.push("-m", r.model);
 	a.push("--", r.prompt);
@@ -144,7 +149,7 @@ function parse(
 	let input = 0;
 	let cached = 0;
 	let output = 0;
-	// foreign MCP servers, from any state of any item (fail closed)
+	// foreign MCP servers and web searches, from any state of any item (fail closed)
 	const leaked = new Set<string>();
 
 	for (const ev of jsonLines(text)) {
@@ -155,6 +160,8 @@ function parse(
 			if (item.type === "mcp_tool_call" && item.server !== "houseview") {
 				leaked.add(`${String(item.server)}.${String(item.tool)}`);
 			}
+			// the live web bypasses the frozen snapshot
+			if (item.type === "web_search") leaked.add("web_search");
 			if (
 				ev.type === "item.completed" &&
 				item.type === "agent_message" &&
@@ -205,7 +212,7 @@ function parse(
 	}
 	if (leaked.size > 0) {
 		t.status = "env_leak";
-		t.error = `MCP calls outside houseview: ${[...leaked].join(", ")}`;
+		t.error = `calls outside houseview: ${[...leaked].join(", ")}`;
 	}
 	return { t, hasResult };
 }

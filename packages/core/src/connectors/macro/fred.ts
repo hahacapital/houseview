@@ -185,7 +185,7 @@ export class FredAlfred implements Connector {
 		if (!id) return { ok: false, detail: "no series configured" };
 		try {
 			const rows = await this.fetch(
-				DateTime.utc().minus({ days: 400 }).toFormat("yyyy-MM-dd"),
+				this.now().minus({ days: 400 }).toFormat("yyyy-MM-dd"),
 			);
 			return { ok: rows.length > 0, detail: `${rows.length} rows` };
 		} catch (e) {

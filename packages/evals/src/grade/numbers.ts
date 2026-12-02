@@ -16,7 +16,8 @@ const HEADER = /^\s*(#+\s*)?(出处|来源|Sources)\s*[:：]?\s*$/;
 const NUM = "[-+−]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
 const SUFFIX = "(?: ?[%％]|万|亿|千|[kKMB](?![A-Za-z]))?";
 const NUM_RE = new RegExp(`${NUM}${SUFFIX}`, "g");
-const URL_RE = /https?:\/\/[^\s)）\]>"'`，。]+/g;
+// a URL ends at whitespace, a closing bracket or quote, or any non-ASCII char
+const URL_RE = /https?:\/\/[^\s)\]>"'`\u0080-\uffff]+/g;
 const DATE_RES = [
 	/\d{4}-\d{2}-\d{2}/g,
 	/\d{4} ?年/g,

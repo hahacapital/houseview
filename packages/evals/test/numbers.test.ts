@@ -62,6 +62,7 @@ describe("review fixes", () => {
 				"看 [原文](https://www.sec.gov/Archives/edgar/data/21344/000155278126000567/e26458_ko-8k.htm) 和 http://x.com/a/12345 ，涨 12.5%",
 			),
 		).toEqual(["12.5%"]);
+		expect(v("见 https://x.com/a的数据显示12%")).toEqual(["12%"]);
 	});
 	it("fenced heading is not the cut point", () => {
 		expect(v("答 12.5\n```\n出处：\n```\n后面 88.8")).toEqual(["12.5", "88.8"]);
