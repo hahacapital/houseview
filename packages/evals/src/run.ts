@@ -55,6 +55,17 @@ export interface EvalOptions {
 /** Judge prompt and schema ship with the code, not with an evals dir. */
 const graderDir = () => join(repoRoot(), "evals", "graders");
 
+/**
+ * The case prompt as the agent sees it: a first line with the scenario date
+ * (US/Eastern), since the harness itself only knows the real date.
+ */
+export function scenarioPrompt(asOf: string, prompt: string): string {
+	const day = DateTime.fromISO(asOf, { zone: "utc" })
+		.setZone("America/New_York")
+		.toFormat("yyyy-MM-dd");
+	return `今天是 ${day}（美东时间）。\n\n${prompt}`;
+}
+
 const sha256 = (b: Buffer | string) =>
 	createHash("sha256").update(b).digest("hex");
 
@@ -174,8 +185,9 @@ export async function runCase(
 			Buffer.byteLength(JSON.stringify(tools), "utf8") / 4,
 		);
 
+		const prompt = scenarioPrompt(def.as_of, c.prompt);
 		t = await o.harness.run({
-			prompt: c.prompt,
+			prompt,
 			workdir,
 			caseHome: home,
 			model: o.model,
@@ -187,7 +199,8 @@ export async function runCase(
 			rawOut: join(o.dataDir, "transcripts", o.runId, `${c.id}.jsonl`),
 		});
 		if (t.status === "ok" && o.judge) {
-			judge = await runJudge(c, t.answer, {
+			// the judge sees the dated prompt too, so a past date isn't "stale"
+			judge = await runJudge({ ...c, prompt }, t.answer, {
 				bin: o.judgeBin,
 				graderDir: graderDir(),
 				signal: o.signal,

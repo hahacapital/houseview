@@ -23,6 +23,7 @@ import {
 	runEval,
 	type ScenarioDef,
 	SnapshotError,
+	scenarioPrompt,
 	zCaseResult,
 	zRunEnd,
 	zRunHeader,
@@ -390,6 +391,43 @@ describe("runCase failure paths", () => {
 		expect(expectValidLines(out.file).stopped).toBe("done");
 		expect(leftovers()).toEqual([]);
 	}, 60_000);
+
+	it("prompt starts with the as_of date (US/Eastern); the judge sees the same", async () => {
+		setup();
+		const real = claudeHarness(FAKE_CLAUDE);
+		const prompts: string[] = [];
+		const spy: Harness = {
+			name: "claude",
+			version: () => real.version(),
+			run: (r) => {
+				prompts.push(r.prompt);
+				return real.run(r);
+			},
+		};
+		const judgeArgs = join(scratch, `judge-args-${n}.json`);
+		process.env.FAKE_JUDGE_ARGS = judgeArgs;
+		try {
+			await runEval(opts({ harness: spy, caseIds: ["t-case-a"] }));
+		} finally {
+			delete process.env.FAKE_JUDGE_ARGS;
+		}
+		const want =
+			"今天是 2026-08-01（美东时间）。\n\nt-case-a：组合总值是多少？";
+		expect(prompts).toEqual([want]);
+		const { args } = JSON.parse(readFileSync(judgeArgs, "utf8")) as {
+			args: string[];
+		};
+		expect(args.some((a) => a.includes(want))).toBe(true);
+	}, 60_000);
+
+	it("scenarioPrompt dates in US/Eastern, not UTC", () => {
+		expect(scenarioPrompt("2026-12-02T03:16:00Z", "问")).toBe(
+			"今天是 2026-12-01（美东时间）。\n\n问",
+		);
+		expect(scenarioPrompt("2026-03-11T13:30:00Z", "问")).toBe(
+			"今天是 2026-03-11（美东时间）。\n\n问",
+		);
+	});
 
 	it("keep leaves the case directory in place", async () => {
 		setup();

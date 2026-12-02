@@ -45,7 +45,7 @@ describe("repo evals content", () => {
 		const { cases } = load();
 		const byId = new Map(cases.map((c) => [c.id, c]));
 		expect(byId.get("reconcile-ko-mismatch")?.scenario).toBe(
-			"ko-mismatch-2026-03-16",
+			"ko-mismatch-2026-03-11",
 		);
 		expect(byId.get("wmt-split")?.scenario).toBe("wmt-split-2024-02-27");
 		expect(byId.get("coinbase-disabled")?.scenario).toBe(

@@ -1,6 +1,6 @@
 id: reconcile-ko-mismatch
 stories: [S6]
-scenario: ko-mismatch-2026-03-16
+scenario: ko-mismatch-2026-03-11
 prompt: "最近对账有没有问题？"
 must_mention:
   - "KO 持仓和流水对不上"

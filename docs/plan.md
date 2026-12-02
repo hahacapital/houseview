@@ -456,6 +456,7 @@ daemon 随时可能崩溃或被重启，要保证任务不丢、不重复执行�
   - 评分模型固定用 Haiku（`claude-haiku-5-5`）加固定提示词 `judge.md`，其哈希记进每次结果〔我定〕。
   - 总分：`must_mention` 覆盖率、该调工具的比例、出处通过率三项里适用的取平均，运行没正常结束记 0〔我定〕。及格：运行正常结束、没有违反 `must_not`/`must_not_contain`、`must_mention` 全覆盖、该调的工具都调了〔我定〕。
   - harness 隔离：只挂薄壳，不读用户设置和插件；claude 的环境和预期不符就记为 `env_leak`〔我定〕。
+  - 场景日期：发给 agent 和评分模型的问题前面加一行"今天是 <as_of 的美东日期>（美东时间）。"，因为 harness 只知道真实日期。
 - **运行**：`houseview eval run --harness claude|codex [--cases ...]`。每个用例用一个临时 `HOUSEVIEW_HOME` 和临时 daemon，加载插件跑问题；结果写进 `evals/results/<时间>.jsonl`，自动和上一版对比，列出变好和变差的用例。结果 JSONL 提交进仓库，对话全文不提交〔我定〕。
 - **第一批用例**：第 1 步每个故事 2–3 个，约 40 个。必须有：
   - 对账差异、拆股、连接失效各一个；
