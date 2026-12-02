@@ -66,6 +66,8 @@ const FAKE_ENV = [
 	"FAKE_JUDGE_ARGS",
 	"FAKE_JUDGE_MODE",
 ];
+const savedTmpdir = process.env.TMPDIR;
+let caseTmp: string;
 const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 
 beforeAll(async () => {
@@ -73,6 +75,10 @@ beforeAll(async () => {
 	evalsDir = mkdtempSync(join(tmpdir(), "hv-evt-evals-"));
 	dataDir = mkdtempSync(join(tmpdir(), "hv-evt-data-"));
 	scratch = mkdtempSync(join(tmpdir(), "hv-evt-scratch-"));
+	// runEval's hv-eval-* case dirs land here, so leftover checks don't see
+	// dirs from other test files running in parallel (eval-cli)
+	caseTmp = mkdtempSync(join(tmpdir(), "hv-evt-tmp-"));
+	process.env.TMPDIR = caseTmp;
 	writeScenario(evalsDir, "t-baseline");
 	writeCases(evalsDir);
 	const def = loadScenarios(evalsDir).get("t-baseline") as ScenarioDef;
@@ -80,14 +86,16 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(() => {
-	for (const d of [src, evalsDir, dataDir, scratch])
+	if (savedTmpdir === undefined) delete process.env.TMPDIR;
+	else process.env.TMPDIR = savedTmpdir;
+	for (const d of [src, evalsDir, dataDir, scratch, caseTmp])
 		rmSync(d, { recursive: true, force: true });
 });
 
 let n = 0;
 let before: Set<string>;
 const evalTmps = () =>
-	new Set(readdirSync(tmpdir()).filter((f) => f.startsWith("hv-eval-")));
+	new Set(readdirSync(caseTmp).filter((f) => f.startsWith("hv-eval-")));
 afterEach(() => {
 	for (const k of ENV_KEYS) {
 		if (saved[k] === undefined) delete process.env[k];
