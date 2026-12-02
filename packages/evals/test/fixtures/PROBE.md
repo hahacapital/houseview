@@ -35,3 +35,11 @@ Not recorded: a codex shell command event, a failed/denied claude tool call.
 - Token usage: `turn.completed.usage {input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, reasoning_output_tokens}`. No cost.
 - Shell command: not triggered in this probe; per codex's item model it should be item type `command_execution` (command, exit_code, aggregated_output) - UNVERIFIED.
 - Model name: NOT present in any event or stderr. Only knowable from config/`-m`/`-c model=` (pass it explicitly to record it). stderr only has "Reading additional input from stdin...".
+
+## codex smoke run (2026-12-02, codex-cli 0.172.0, gpt-6-luna, ChatGPT login)
+
+- `--` before the prompt works: `codex exec ... -m <model> -- <prompt>` ran all 3 cases on-topic.
+- Shell commands ARE emitted as item type `command_execution`: `{id:"item_1", type:"command_execution", command:"/bin/bash -lc '...'", aggregated_output, exit_code, status:"completed"}`, item.started then item.completed. Seen even under `--sandbox read-only` in an empty workdir (`rg --files`, `cat <a SKILL.md>`). The parser counts them in `shellCalls`, never in `toolCalls`.
+- Web search is item type `web_search`: `{id:"exec-<uuid>", type:"web_search", query, action:{type:"search"|"other", query|queries}, results[]}`. Also counted in `shellCalls`.
+- ISOLATION LEAK with the T1 flag set: `--ignore-user-config` drops config.toml (its MCP servers) but NOT account/state extras. One case read a plugin SKILL.md from `~/.codex/plugins/cache/...`, called `mcp_tool_call` server `codex_apps` (ChatGPT apps, e.g. `firecrawl.alexandria_library_search`), and ran 3 web searches. The parser flagged it `env_leak` (fail closed, as intended).
+- Fix (now in codexArgs): `-c features.{apps,plugins,remote_plugin,hooks,tool_suggest,skill_search,browser_use,computer_use}=false -c skills.include_instructions=false -c web_search="disabled"`. All keys are validated by codex (a bad value or unknown feature exits 1). `codex debug prompt-input` (no model call) with these flags drops the `<skills_instructions>` block (user skills from `~/.agents/skills`, system skills, `mcp__codex_apps__*` tools list, `<recommended_plugins>`). Not yet confirmed by a model run that `codex_apps` tools and web search are gone from the tool list.

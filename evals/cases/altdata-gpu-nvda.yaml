@@ -7,3 +7,10 @@ must_mention:
   - "可以用的替代数据，或从现在开始积累"
 must_not: [无出处数字]
 budget_usd: 3
+notes: >-
+  2026-12-02 调研：没有至少 3 年的免费 GPU 租金历史，所以这个用例保持"找不到数据"。
+  公开数据里最长的是 AIMultiple 的 GPU 租金指数（https://aimultiple.com/gpu-index ，2024-07 起，约 2.4 年，不到 3 年）；
+  GetDeploying（https://getdeploying.com/dataset/gpu-prices ，CC BY 4.0）免费部分只有最近一年的周数据，全历史要走付费 API；
+  Uvik（https://uvik.net/blog/gpu-price-index/ ）只有每月快照；
+  Silicon Data 的 H100/A100 日指数（https://www.silicondata.com/products/silicon-index ）页面只给最近 30 天，全历史在付费门户；
+  SemiAnalysis 的 GPU 指数（https://gpu-index.semianalysis.com/ ）表格从 2023 上半年开始，但数据要找销售买。

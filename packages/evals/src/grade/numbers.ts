@@ -16,11 +16,12 @@ const HEADER = /^\s*(#+\s*)?(出处|来源|Sources)\s*[:：]?\s*$/;
 const NUM = "[-+−]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
 const SUFFIX = "(?: ?[%％]|万|亿|千|[kKMB](?![A-Za-z]))?";
 const NUM_RE = new RegExp(`${NUM}${SUFFIX}`, "g");
+const URL_RE = /https?:\/\/[^\s)）\]>"'`，。]+/g;
 const DATE_RES = [
 	/\d{4}-\d{2}-\d{2}/g,
-	/\d{4}年/g,
-	/(?<!\d)\d{1,2}月/g,
-	/(?<!\d)\d{1,2}日/g,
+	/\d{4} ?年/g,
+	/(?<!\d)\d{1,2} ?月/g,
+	/(?<!\d)\d{1,2} ?日/g,
 	/(?<!\d)\d{1,2}:\d{2}(?::\d{2})?/g,
 	/\d{4}Q[1-4]/g,
 	/Q[1-4]/g,
@@ -82,6 +83,7 @@ export function scanNumbers(body: string): NumToken[] {
 	let s = body;
 	s = s.replace(/```[\s\S]*?```/g, (m) => " ".repeat(m.length));
 	s = s.replace(/`[^`\n]*`/g, (m) => " ".repeat(m.length));
+	s = mask(s, URL_RE);
 	for (const re of DATE_RES) s = mask(s, re);
 	const out: NumToken[] = [];
 	for (const m of s.matchAll(NUM_RE)) {

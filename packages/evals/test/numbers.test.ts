@@ -52,6 +52,17 @@ describe("review fixes", () => {
 	it("letter-hyphen identifiers", () => {
 		expect(v("COVID-19 和 A-120")).toEqual([]);
 	});
+	it("dates written with spaces around CJK units (smoke run)", () => {
+		expect(v("截至 3 月 15 日，12 月 1 日起，2026 年")).toEqual([]);
+		expect(v("持有 25 股，共 13 天")).toEqual(["25", "13"]);
+	});
+	it("digits inside URLs (smoke run)", () => {
+		expect(
+			v(
+				"看 [原文](https://www.sec.gov/Archives/edgar/data/21344/000155278126000567/e26458_ko-8k.htm) 和 http://x.com/a/12345 ，涨 12.5%",
+			),
+		).toEqual(["12.5%"]);
+	});
 	it("fenced heading is not the cut point", () => {
 		expect(v("答 12.5\n```\n出处：\n```\n后面 88.8")).toEqual(["12.5", "88.8"]);
 		expect(

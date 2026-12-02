@@ -52,6 +52,22 @@ export function loadPrices(file: string): {
 /** A TOML basic string; JSON string escapes are valid TOML escapes. */
 const toml = (s: string) => JSON.stringify(s);
 
+/** Turns off everything besides houseview that reaches outside the case (PROBE.md). */
+const ISOLATION = [
+	...[
+		"apps",
+		"plugins",
+		"remote_plugin",
+		"hooks",
+		"tool_suggest",
+		"skill_search",
+		"browser_use",
+		"computer_use",
+	].map((f) => `features.${f}=false`),
+	"skills.include_instructions=false",
+	'web_search="disabled"',
+];
+
 /** Flag set verified against codex in PROBE.md, in order. */
 export function codexArgs(r: HarnessRun): string[] {
 	const a = [
@@ -76,6 +92,9 @@ export function codexArgs(r: HarnessRun): string[] {
 		'mcp_servers.houseview.default_tools_approval_mode="approve"',
 		"-c",
 		'approval_policy="never"',
+		// --ignore-user-config leaves account apps (codex_apps MCP), plugins,
+		// hooks, user skills and web search on (smoke run, 2026-12-02)
+		...ISOLATION.flatMap((kv) => ["-c", kv]),
 	];
 	if (r.model) a.push("-m", r.model);
 	a.push("--", r.prompt);

@@ -108,7 +108,7 @@ describe("FredAlfred", () => {
 		);
 		const c = new FredAlfred(["CPIAUCSL", "XYZ"], secrets);
 		await c.fetch("2024-01-01");
-		expect(url?.searchParams.get("realtime_start")).toBe("1776-07-04");
+		expect(url?.searchParams.get("realtime_start")).toBe("2024-01-01");
 		expect(url?.searchParams.get("realtime_end")).toBe("9999-12-31");
 		expect(url?.searchParams.get("observation_start")).toBe("2024-01-01");
 		expect(url?.searchParams.get("file_type")).toBe("json");
@@ -212,5 +212,73 @@ describe("FredAlfred", () => {
 		await expect(
 			new FredAlfred(["CPIAUCSL"], secrets).fetch("2024-01-01"),
 		).rejects.toThrow(/CPIAUCSL.*2 of 9/);
+	});
+
+	test("a long history is read in realtime windows under FRED's 2000-vintage cap", async () => {
+		const windows: [string | null, string | null][] = [];
+		server.use(
+			http.get(
+				"https://api.stlouisfed.org/fred/series/observations",
+				({ request }) => {
+					const q = new URL(request.url).searchParams;
+					const w: [string | null, string | null] = [
+						q.get("realtime_start"),
+						q.get("realtime_end"),
+					];
+					windows.push(w);
+					// 2018-03-01 straddles the window boundary: the second window
+					// repeats it clamped to the window start. 2018-04-01 is revised
+					// inside the second window.
+					const rows =
+						w[0] === "2018-01-01"
+							? [
+									{
+										realtime_start: "2018-03-01",
+										date: "2018-03-01",
+										value: "2.8",
+									},
+									{
+										realtime_start: "2018-04-02",
+										date: "2018-04-01",
+										value: "2.7",
+									},
+								]
+							: [
+									{
+										realtime_start: "2023-01-01",
+										date: "2018-03-01",
+										value: "2.8",
+									},
+									{
+										realtime_start: "2023-01-01",
+										date: "2018-04-01",
+										value: "2.7",
+									},
+									{
+										realtime_start: "2024-02-01",
+										date: "2018-04-01",
+										value: "2.75",
+									},
+								];
+					return HttpResponse.json({ count: rows.length, observations: rows });
+				},
+			),
+		);
+		const c = new FredAlfred(["DGS10"], secrets, () =>
+			DateTime.fromISO("2026-12-02T00:00:00Z", { zone: "utc" }),
+		);
+		const obs = c.normalize(
+			await c.fetch("2018-01-01"),
+			"2026-12-02T00:00:00Z",
+		);
+		expect(windows).toEqual([
+			["2018-01-01", "2022-12-31"],
+			["2023-01-01", "9999-12-31"],
+		]);
+		expect(obs.map((o) => [o.obsDate, o.vintage, o.value])).toEqual([
+			["2018-03-01", "2018-03-01", 2.8],
+			["2018-04-01", "2018-04-02", 2.7],
+			["2018-04-01", "2024-02-01", 2.75],
+		]);
 	});
 });
