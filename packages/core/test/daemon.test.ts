@@ -124,7 +124,7 @@ describe("daemon", () => {
 	test("tools.list is scope filtered", async () => {
 		const d = await start();
 		const all = await rpc(d, "tools.list", {});
-		expect(all.result.tools).toHaveLength(11);
+		expect(all.result.tools).toHaveLength(15);
 		expect(all.result.tools[0].inputSchema).toBeTypeOf("object");
 		const store = openStore();
 		const tok = store.issueToken({ scopes: ["series"], ttlSec: 600 });
@@ -820,12 +820,12 @@ describe("main-only groups and services", () => {
 		expect(l.result.tools.map((t: { name: string }) => t.name)).toEqual([
 			"news_query",
 		]);
-		// The main agent reaches the placeholder.
+		// The main agent reaches it.
 		const main = await rpc(d, "tools.call", {
 			name: "config_show",
 			arguments: {},
 		});
-		expect(main.result).toEqual({ result: {} });
+		expect(main.result.result.limits.value.monthly_usd).toBe(30);
 	});
 
 	test("the method table covers every RPC method and derives the main-only set", () => {

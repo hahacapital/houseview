@@ -122,12 +122,16 @@ describe("main-only tools", () => {
 		]);
 	});
 	test("the main agent reaches the placeholders", async () => {
-		expect(await callTool(ctx, "config_show", {}, "all")).toEqual({});
-		expect(await codeOf(callTool(ctx, "config_apply", {}, "all"))).toEqual([
+		expect(await codeOf(callTool(ctx, "vault_delete", {}, "all"))).toEqual([
 			"failed",
 			-32003,
 			"还没实现",
 		]);
+	});
+	test("config tools outside the daemon say the service is off", async () => {
+		const r = await codeOf(callTool(ctx, "config_show", {}, "all"));
+		expect(r?.slice(0, 2)).toEqual(["failed", -32003]);
+		expect(r?.[2]).toContain("配置服务没有启用");
 	});
 	test("placeholders are not listed", () => {
 		expect(listTools("all").some((t) => t.placeholder)).toBe(false);

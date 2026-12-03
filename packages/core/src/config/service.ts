@@ -18,7 +18,20 @@ import {
 	type ToolCaller,
 	type ToolContext,
 } from "../tools/context.js";
-import type { ChangeRecord } from "./changes.js";
+import {
+	type ApplyResult,
+	applyConfirmed,
+	applyProposal,
+	CLIENTS_WITHOUT_TOOL_CONFIRM,
+	type ConfirmGateway,
+	cancelProposal,
+	history,
+	recoveryNote,
+	show,
+	type UndoResult,
+	undoChange,
+} from "./apply.js";
+import type { ChangeRecord, ChangeSource } from "./changes.js";
 import {
 	monthlyEstimate,
 	perRunCost,
@@ -36,6 +49,14 @@ import {
 } from "./propose.js";
 import { describeCron, nextFires } from "./schedule.js";
 import { type ChangeMeta, ConfigStore, isConfigFile, sha256 } from "./store.js";
+
+export type { PendingConfirmation } from "./apply.js";
+export {
+	type ApplyResult,
+	CLIENTS_WITHOUT_TOOL_CONFIRM,
+	type ConfirmGateway,
+	type UndoResult,
+};
 
 /** How often the daemon looks for hand edits (plan 6 B1: every minute). */
 export const MANUAL_EDIT_CHECK_MS = 60_000;
@@ -116,6 +137,8 @@ export interface ConfigServiceOptions {
 	checkMs?: number;
 	/** Test seam, passed to ConfigStore. */
 	hooks?: ConstructorParameters<typeof ConfigStore>[2];
+	/** Default CLIENTS_WITHOUT_TOOL_CONFIRM. */
+	clientsWithoutToolConfirm?: readonly string[];
 }
 
 export interface ProposeResult {
@@ -151,11 +174,16 @@ export class ConfigService implements DaemonModule {
 	protected readonly testers = new Map<string, ConfigTester>();
 	protected readonly targets = new Map<string, TargetHandler>();
 	protected readonly resources = new Map<string, ConfigResource>();
+	/** Clients whose config_apply/config_undo go through the confirm gateway. */
+	readonly clientsWithoutToolConfirm: readonly string[];
+	private gateway: ConfirmGateway | undefined;
 	private timer: NodeJS.Timeout | undefined;
 
 	constructor(o: ConfigServiceOptions) {
 		this.o = o;
 		this.localZone = o.localZone ?? machineZone();
+		this.clientsWithoutToolConfirm =
+			o.clientsWithoutToolConfirm ?? CLIENTS_WITHOUT_TOOL_CONFIRM;
 		this.store = new ConfigStore(o.home, o.clock, o.hooks);
 		const ctx = o.ctx;
 		if (ctx !== undefined)
@@ -202,6 +230,15 @@ export class ConfigService implements DaemonModule {
 		this.resources.set(name, r);
 	}
 
+	/** Confirmation outside the harness (D2 sets the Telegram one). */
+	setConfirmGateway(g: ConfirmGateway | undefined): void {
+		this.gateway = g;
+	}
+
+	get confirmGateway(): ConfirmGateway | undefined {
+		return this.gateway;
+	}
+
 	targetHandler(target: string): TargetHandler | undefined {
 		return this.targets.get(target);
 	}
@@ -222,7 +259,7 @@ export class ConfigService implements DaemonModule {
 
 	/** Look for hand edits now (also run at start and every minute). */
 	checkManualEdits(): void {
-		this.store.load();
+		this.store.load((file, hash) => recoveryNote(this, file, hash));
 	}
 
 	start(): void {
@@ -380,6 +417,41 @@ export class ConfigService implements DaemonModule {
 			expiresAt: expires_at,
 		});
 		return { proposal_id: id, expires_at, preview: full };
+	}
+
+	// ---- apply, undo, history, show (B3) ----
+
+	/** config_apply. */
+	apply(proposalId: string, caller: ToolCaller): Promise<ApplyResult> {
+		return applyProposal(this, proposalId, caller);
+	}
+
+	/** A confirmation from outside the harness (D2's Telegram 确认 button). */
+	applyConfirmed(
+		proposalId: string,
+		source: Extract<ChangeSource, "telegram_confirm">,
+	): ApplyResult | UndoResult {
+		return applyConfirmed(this, proposalId, source);
+	}
+
+	/** D2's 取消 button; false when the proposal was not pending. */
+	cancel(proposalId: string): boolean {
+		return cancelProposal(this, proposalId);
+	}
+
+	/** config_undo. */
+	undo(changeId: string | undefined, caller: ToolCaller): Promise<UndoResult> {
+		return undoChange(this, changeId, caller);
+	}
+
+	/** config_history. */
+	history(o: { limit?: number; file?: string }) {
+		return history(this, o);
+	}
+
+	/** config_show. */
+	show(o: { targets?: (keyof ConfigSnapshot)[] }) {
+		return show(this, o);
 	}
 
 	protected nextRuns(

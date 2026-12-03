@@ -1,10 +1,6 @@
-import type { ConfigChange } from "@houseview/protocol";
+import type { ConfigChange, ConfigFileName } from "@houseview/protocol";
 import type { ConfigService } from "../config/service.js";
 import { type HandlerTable, type ToolContext, ToolFailed } from "./context.js";
-
-const notYet = (): never => {
-	throw new ToolFailed("还没实现");
-};
 
 function service(ctx: ToolContext): ConfigService {
 	const s = ctx.services?.config;
@@ -19,7 +15,11 @@ function service(ctx: ToolContext): ConfigService {
 export const CONFIG_HANDLERS: HandlerTable = {
 	config_propose: (ctx, a: { change: ConfigChange }, caller) =>
 		service(ctx).propose(a.change, caller),
-	config_show: () => ({}),
-	config_apply: notYet,
-	config_undo: notYet,
+	config_apply: (ctx, a: { proposal_id: string }, caller) =>
+		service(ctx).apply(a.proposal_id, caller),
+	config_undo: (ctx, a: { change_id?: string }, caller) =>
+		service(ctx).undo(a.change_id, caller),
+	config_history: (ctx, a: { limit: number; file?: string }) =>
+		service(ctx).history(a),
+	config_show: (ctx, a: { targets?: ConfigFileName[] }) => service(ctx).show(a),
 };
