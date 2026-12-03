@@ -9,3 +9,4 @@ export * from "./scopes.js";
 export * from "./series.js";
 export * from "./snapshot.js";
 export * from "./tools/index.js";
+export * from "./vault.js";
