@@ -59,8 +59,12 @@ describe("skills", () => {
 		// the ref exactly as portfolio_get emits it (the timestamp is URI-encoded)
 		expect(text).toContain("- 4.2%：`pf:2026-11-30T14%3A30%3A00Z:JPM:weight`");
 		expect(text).toContain(
-			"- 1,234.50 美元：`pos:acc-1:2026-11-30:JPM:units` `pos:acc-1:2026-11-30:JPM:price`",
+			"- 1,234.50 美元：`pos:acc-1:2026-11-30:JPM:units` × `pos:acc-1:2026-11-30:JPM:price`",
 		);
+		expect(text).toContain(
+			"- 2,345.67 美元：`pf:2026-11-30T14%3A30%3A00Z:KO:marketValue` × 10%",
+		);
+		expect(text).toContain("表达式里只写 ref 和数字");
 	});
 
 	test("core skill tells the agent what to do when Houseview is not running", () => {
