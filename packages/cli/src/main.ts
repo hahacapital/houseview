@@ -54,12 +54,7 @@ import { Command, CommanderError, Option } from "commander";
 import { DateTime } from "luxon";
 import { parse as parseYaml } from "yaml";
 import { registerEval } from "./eval.js";
-import {
-	installService,
-	realRunner,
-	tsxCliPath,
-	uninstallService,
-} from "./service.js";
+import { installService, realRunner, uninstallService } from "./service.js";
 
 type Env = Record<string, string | undefined>;
 type Out = (text: string) => void;
@@ -503,12 +498,11 @@ export async function run(
 		userHome: env.HOME ?? userInfo().homedir,
 		hvHome: resolve(home),
 		node: process.execPath,
+		// tsx's CLI is resolved by installService only (uninstall works without it).
 		repo: resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."),
-		tsxCli: tsxCliPath(
-			resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."),
-		),
 		user: userInfo().username,
 		uid: userInfo().uid,
+		envPath: env.PATH ?? process.env.PATH,
 		run: realRunner,
 		...o,
 	});

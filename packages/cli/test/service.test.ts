@@ -14,6 +14,7 @@ import {
 	detectPlatform,
 	installService,
 	type Runner,
+	servicePath,
 	serviceSpec,
 	tsxCliPath,
 	uninstallService,
@@ -58,6 +59,7 @@ const base = (run: Runner, extra: object = {}) => ({
 	tsxCli: TSX,
 	user: "alice",
 	uid: 1000,
+	envPath: "/usr/bin:/bin",
 	run,
 	...extra,
 });
@@ -70,6 +72,7 @@ const spec = (over: object = {}) =>
 		repo: REPO,
 		tsxCli: TSX,
 		user: "alice",
+		path: "/usr/bin:/bin",
 		...over,
 	});
 
@@ -82,7 +85,7 @@ test("systemd unit has the exact ExecStart and HOUSEVIEW_HOME", () => {
 	expect(s.unitPath).toBe("/h/.config/systemd/user/houseviewd.service");
 });
 
-test("launchd plist has RunAtLoad and KeepAlive", () => {
+test("launchd plist has RunAtLoad and restarts only after a failure", () => {
 	const s = spec();
 	expect(s.plistPath).toBe(
 		"/h/Library/LaunchAgents/com.houseview.daemon.plist",
@@ -99,7 +102,10 @@ test("launchd plist has RunAtLoad and KeepAlive", () => {
 	}
 	expect(s.launchdPlist).toContain("<key>HOUSEVIEW_HOME</key>");
 	expect(s.launchdPlist).toMatch(/<key>RunAtLoad<\/key>\s*<true\/>/);
-	expect(s.launchdPlist).toMatch(/<key>KeepAlive<\/key>\s*<true\/>/);
+	// Like systemd Restart=on-failure: `daemon stop` exits 0 and stays stopped.
+	expect(s.launchdPlist).toMatch(
+		/<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>\s*<\/dict>/,
+	);
 	expect(s.launchdPlist).toContain("/h/.houseview/logs/houseviewd.log");
 });
 
@@ -117,14 +123,27 @@ test("paths with spaces and specials are quoted and escaped", () => {
 
 test("detectPlatform", () => {
 	const ok = fakeRun();
-	expect(detectPlatform({ platform: "linux", run: ok.run })).toBe("systemd");
+	expect(detectPlatform({ platform: "linux", run: ok.run, uid: 501 })).toBe(
+		"systemd",
+	);
 	expect(ok.calls).toEqual(["systemctl --user show-environment"]);
-	expect(detectPlatform({ platform: "darwin", run: ok.run })).toBe("launchd");
+	expect(detectPlatform({ platform: "darwin", run: ok.run, uid: 501 })).toBe(
+		"launchd",
+	);
+	// read-only check of the GUI session
+	expect(ok.calls[1]).toBe("launchctl print gui/501");
 	const bad = fakeRun(() => ({ code: 1, stderr: "no bus" }));
-	expect(detectPlatform({ platform: "linux", run: bad.run })).toEqual({
-		unsupported: expect.stringContaining("systemd"),
+	expect(detectPlatform({ platform: "linux", run: bad.run, uid: 501 })).toEqual(
+		{
+			unsupported: expect.stringContaining("systemd"),
+		},
+	);
+	expect(
+		detectPlatform({ platform: "darwin", run: bad.run, uid: 501 }),
+	).toEqual({
+		unsupported: expect.stringContaining("gui/501"),
 	});
-	expect(detectPlatform({ platform: "win32", run: ok.run })).toEqual({
+	expect(detectPlatform({ platform: "win32", run: ok.run, uid: 501 })).toEqual({
 		unsupported: expect.stringContaining("win32"),
 	});
 });
@@ -153,7 +172,10 @@ test("launchd install bootstraps the plist", async () => {
 		"Library/LaunchAgents/com.houseview.daemon.plist",
 	);
 	expect(existsSync(plist)).toBe(true);
-	expect(calls).toEqual([`launchctl bootstrap gui/1000 ${plist}`]);
+	expect(calls).toEqual([
+		"launchctl print gui/1000",
+		`launchctl bootstrap gui/1000 ${plist}`,
+	]);
 	expect(existsSync(join(hvHome, "logs"))).toBe(true);
 });
 
@@ -272,7 +294,10 @@ test("launchd uninstall boots out and removes the plist", async () => {
 	const u = fakeRun();
 	await uninstallService(base(u.run, { platform: "darwin" }));
 	expect(existsSync(plist)).toBe(false);
-	expect(u.calls).toEqual([`launchctl bootout gui/1000 ${plist}`]);
+	expect(u.calls).toEqual([
+		"launchctl print gui/1000",
+		`launchctl bootout gui/1000 ${plist}`,
+	]);
 });
 
 test("tsxCliPath is the stable node_modules path and fails clearly if missing", () => {
@@ -286,4 +311,150 @@ test("tsxCliPath is the stable node_modules path and fails clearly if missing", 
 	// the real checkout resolves to the stable path too
 	const real = tsxCliPath(join(__dirname, "..", "..", ".."));
 	expect(real).not.toContain(".pnpm");
+});
+
+test("darwin without a GUI session (e.g. over SSH) refuses and writes nothing", async () => {
+	const { calls, run } = fakeRun((c, a) =>
+		c === "launchctl" && a[0] === "print"
+			? { code: 113, stderr: "Bad request. Could not find domain for gui/1000" }
+			: undefined,
+	);
+	await expect(
+		installService(base(run, { platform: "darwin" })),
+	).rejects.toThrow(/图形|gui\/1000/);
+	expect(calls).toEqual(["launchctl print gui/1000"]);
+	expect(readdirSync(userHome)).toEqual([]);
+	expect(existsSync(hvHome)).toBe(false);
+});
+
+test("a failed enable removes the new unit and reports the error", async () => {
+	const { calls, run } = fakeRun((c, a) =>
+		c === "systemctl" && a[1] === "enable"
+			? { code: 1, stderr: "Failed to start houseviewd.service" }
+			: undefined,
+	);
+	await expect(installService(base(run))).rejects.toThrow(
+		/enable --now houseviewd.*Failed to start/s,
+	);
+	const unit = join(userHome, ".config/systemd/user/houseviewd.service");
+	expect(existsSync(unit)).toBe(false);
+	// the directories it created are gone too
+	expect(readdirSync(userHome)).toEqual([]);
+	expect(calls).toEqual([
+		"systemctl --user show-environment",
+		"systemctl --user daemon-reload",
+		"systemctl --user enable --now houseviewd",
+		"systemctl --user disable houseviewd",
+		"systemctl --user daemon-reload",
+	]);
+});
+
+test("a failed bootstrap removes the new plist", async () => {
+	const { run } = fakeRun((c, a) =>
+		c === "launchctl" && a[0] === "bootstrap"
+			? { code: 5, stderr: "Bootstrap failed: 5: Input/output error" }
+			: undefined,
+	);
+	await expect(
+		installService(base(run, { platform: "darwin" })),
+	).rejects.toThrow(/Bootstrap failed/);
+	expect(readdirSync(userHome)).toEqual([]);
+});
+
+test("a failed install over an existing unit restores the previous one", async () => {
+	const dir = join(userHome, ".config/systemd/user");
+	const unit = join(dir, "houseviewd.service");
+	mkdirSync(dir, { recursive: true });
+	const old = "[Service]\nEnvironment=HOUSEVIEW_HOME=/somewhere/else\n";
+	writeFileSync(unit, old);
+	const { calls, run } = fakeRun((c, a) =>
+		c === "systemctl" && a[1] === "enable" ? { code: 1 } : undefined,
+	);
+	await expect(installService(base(run, { force: true }))).rejects.toThrow(
+		/恢复/,
+	);
+	expect(readFileSync(unit, "utf8")).toBe(old);
+	// the previous unit stays enabled; only a reload
+	expect(calls.slice(-1)).toEqual(["systemctl --user daemon-reload"]);
+	expect(calls).not.toContain("systemctl --user disable houseviewd");
+});
+
+test("the service gets the install-time PATH plus the node and uv directories", async () => {
+	const bin = join(tmp, "uvbin");
+	mkdirSync(bin);
+	writeFileSync(join(bin, "uv"), "#!/bin/sh\n", { mode: 0o755 });
+	const { run } = fakeRun((c) =>
+		c === "loginctl" ? { stdout: "Linger=yes" } : undefined,
+	);
+	const lines = await installService(
+		base(run, {
+			envPath: `/usr/bin:${bin}:/bin`,
+			node: "/opt/node 22/bin/node",
+		}),
+	);
+	const text = readFileSync(
+		join(userHome, ".config/systemd/user/houseviewd.service"),
+		"utf8",
+	);
+	expect(text).toContain(
+		`Environment="PATH=/opt/node 22/bin:/usr/bin:${bin}:/bin"\n`,
+	);
+	expect(lines.join("\n")).not.toContain("uv");
+});
+
+test("install warns when uv is not on PATH", async () => {
+	const { run } = fakeRun((c) =>
+		c === "loginctl" ? { stdout: "Linger=yes" } : undefined,
+	);
+	const lines = await installService(
+		base(run, { envPath: join(tmp, "empty") }),
+	);
+	expect(lines.join("\n")).toMatch(/找不到 uv.*回测/);
+	// the unit is still written, with node's directory on PATH
+	const text = readFileSync(
+		join(userHome, ".config/systemd/user/houseviewd.service"),
+		"utf8",
+	);
+	expect(text).toContain(`Environment=PATH=/usr/bin:${join(tmp, "empty")}\n`);
+});
+
+test("servicePath keeps order, dedupes and puts missing tool dirs first", () => {
+	expect(
+		servicePath({ envPath: "/a:/b::/a", node: "/n/bin/node", uv: "/b/uv" }),
+	).toBe("/n/bin:/a:/b");
+	// no PATH at all: a conservative default
+	expect(servicePath({ envPath: undefined, node: "/usr/bin/node" })).toBe(
+		"/usr/local/bin:/usr/bin:/bin",
+	);
+});
+
+test("PATH in the unit and plist is quoted and escaped", () => {
+	const s = spec({ path: "/x y/bin:/p%q:/d$e:/usr/bin" });
+	// Environment= does no $ expansion; only % specifiers need doubling.
+	expect(s.systemdUnit).toContain(
+		'Environment="PATH=/x y/bin:/p%%q:/d$e:/usr/bin"\n',
+	);
+	expect(s.launchdPlist).toMatch(
+		/<key>PATH<\/key>\s*<string>\/x y\/bin:\/p%q:\/d\$e:\/usr\/bin<\/string>/,
+	);
+});
+
+test("uninstall does not need tsx; install without it fails before writing", async () => {
+	const repo = join(tmp, "bare-repo");
+	mkdirSync(repo);
+	const { run } = fakeRun((c) =>
+		c === "loginctl" ? { stdout: "Linger=yes" } : undefined,
+	);
+	await installService(base(run));
+	const u = fakeRun();
+	const lines = await uninstallService(
+		base(u.run, { repo, tsxCli: undefined }),
+	);
+	expect(lines.join("\n")).toContain("已删除");
+	const i = fakeRun();
+	await expect(
+		installService(base(i.run, { repo, tsxCli: undefined })),
+	).rejects.toThrow(/pnpm install/);
+	expect(readdirSync(userHome)).toEqual([".config"]);
+	expect(readdirSync(join(userHome, ".config/systemd/user"))).toEqual([]);
 });
