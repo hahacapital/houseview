@@ -1,0 +1,12 @@
+{
+	"name": "houseview",
+	"version": "0.1.0",
+	"description": "个人投资研究：查持仓、对账、行情、宏观、新闻，用规则做历史回测。只提供信息，不给买卖建议。",
+	"skills": "./skills",
+	"mcpServers": "./.codex-mcp.json",
+	"interface": {
+		"displayName": "Houseview",
+		"shortDescription": "持仓、行情、新闻和规则回测",
+		"category": "Productivity"
+	}
+}
