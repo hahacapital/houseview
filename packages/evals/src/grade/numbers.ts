@@ -24,8 +24,16 @@ const SUFFIX_END = /(?: ?[%％]| ?万亿| ?[万亿]|千|[kKMB])$/;
 const NUM_RE = new RegExp(`${NUM}${SUFFIX}`, "g");
 // a URL ends at whitespace, a closing bracket or quote, or any non-ASCII char
 const URL_RE = /https?:\/\/[^\s)\]>"'`\u0080-\uffff]+/g;
+// Year-less month-day ("11-29", "1-5", "11/29"). Conservative: month 1-12
+// and day 1-31 with no digit, dash, slash or dot on either side (so "2026-11-30",
+// "120-150", "1-11-29", "29.5-11" are left alone), and not followed by a
+// quantity word or unit ("10-20 笔", "11-29%", "3/5 个"), where it is far more
+// likely a range or a ratio than a date. 日 and plain words still mask it.
+const MONTH_DAY_RE =
+	/(?<![\d\-/.])(?:1[0-2]|0?[1-9])[-/](?:3[01]|[12]\d|0?[1-9])(?![\d\-/]|\.\d|\s*[%％万亿千kKMB笔个只股家次天周月倍点元美年份套张手]|\s*[A-Za-z])/g;
 const DATE_RES = [
 	/\d{4}-\d{2}-\d{2}/g,
+	MONTH_DAY_RE,
 	/\d{4} ?年/g,
 	/(?<!\d)\d{1,2} ?月/g,
 	/(?<!\d)\d{1,2} ?日/g,
