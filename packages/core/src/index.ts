@@ -45,3 +45,4 @@ export * from "./tools/data.js";
 export * from "./tools/portfolio.js";
 export * from "./tools/refs.js";
 export * from "./tools/registry.js";
+export * from "./vault/index.js";

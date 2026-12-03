@@ -3,6 +3,7 @@ import type { RecoverReport } from "../state/recover.js";
 import type { StateStore } from "../state/store.js";
 import type { Clock } from "../time.js";
 import type { ToolContext } from "../tools/context.js";
+import { VaultService } from "../vault/service.js";
 
 /**
  * What every optional daemon module (config, vault, push, ...) may provide.
@@ -26,7 +27,7 @@ export interface DaemonModule {
 export type ConfigService = DaemonModule;
 
 /** Unlocked vault and secret provider (plan 6 part C). */
-export type VaultService = DaemonModule;
+export type { VaultService };
 
 /** Push channels, binding, caps and confirm buttons (plan 6 part D). */
 export type PushService = DaemonModule;
@@ -88,4 +89,7 @@ export type ModuleOptions = { [K in ModuleKey]?: ModuleOption<K> };
  * line; StartOptions.services overrides a key (set it to undefined to turn the
  * module off in a test).
  */
-export const DEFAULT_MODULES: ModuleOptions = {};
+export const DEFAULT_MODULES: ModuleOptions = {
+	vault: (svc) =>
+		new VaultService({ home: svc.runtime.home, clock: svc.runtime.clock }),
+};

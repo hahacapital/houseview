@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { zScope } from "./scopes.js";
+import { zVaultRpcParams } from "./vault.js";
 
 export const zRpcRequest = z.object({
 	jsonrpc: z.literal("2.0"),
@@ -46,4 +47,5 @@ export const zRpcParams = {
 		ttl_sec: z.number().int().min(TOKEN_TTL_MIN_SEC).max(TOKEN_TTL_MAX_SEC),
 		parent_token: z.string().optional(),
 	}),
+	...zVaultRpcParams,
 } as const;
