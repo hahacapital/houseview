@@ -17,6 +17,12 @@ const core = (): string =>
 const ruleReference = (): string =>
 	readFileSync(join(SKILLS_DIR, "backtest/rule-reference.md"), "utf8");
 
+const readingEarnings = (): string =>
+	readFileSync(join(SKILLS_DIR, "event-impact/reading-earnings.md"), "utf8");
+
+const skillBody = (dir: string): string =>
+	readSkills().find((s) => s.dir === dir)?.body ?? "";
+
 /** The contents of every ```yaml fenced block. */
 const yamlBlocks = (md: string): string[] =>
 	[...md.matchAll(/^```yaml\r?\n([\s\S]*?)^```$/gm)].map((m) => m[1] as string);
@@ -25,7 +31,13 @@ describe("skills", () => {
 	test("every skill has valid frontmatter", () => {
 		const skills = readSkills();
 		expect(skills.map((s) => s.dir)).toEqual(
-			expect.arrayContaining(["houseview", "portfolio", "backtest"]),
+			expect.arrayContaining([
+				"houseview",
+				"portfolio",
+				"backtest",
+				"brief",
+				"event-impact",
+			]),
 		);
 		for (const s of skills) {
 			expect(s.name, s.dir).toBe(s.dir);
@@ -132,5 +144,49 @@ describe("skills", () => {
 			"确认后才生效",
 		])
 			expect(body, p).toContain(p);
+	});
+
+	test("brief covers sources and ranking", () => {
+		const body = skillBody("brief");
+		for (const p of [
+			"portfolio_get",
+			"news_query",
+			"calendar_query",
+			"series_query",
+			"按重要程度",
+			"查不到",
+			"YYYY-MM-DDTHH:MM:SSZ",
+			"Nasdaq",
+			"先预览",
+			"确认后才生效",
+		])
+			expect(body, p).toContain(p);
+		// macro series ids exactly as series_query takes them
+		for (const id of ["CPIAUCSL", "UNRATE", "PAYEMS", "FEDFUNDS", "DGS10"])
+			expect(body, id).toContain(`fred:${id}`);
+	});
+
+	test("event-impact quantifies with refs", () => {
+		const body = skillBody("event-impact");
+		for (const p of [
+			"portfolio_get",
+			"news_query",
+			"series_query",
+			"公式",
+			"ref",
+			"reading-earnings.md",
+			"sec_edgar",
+			"不提供买卖建议",
+		])
+			expect(body, p).toContain(p);
+	});
+
+	test("earnings reading method names the filing parts, real tools and mock tickers only", () => {
+		const text = readingEarnings();
+		for (const p of ["Item 2.02", "99.1", "营收", "EPS", "指引", "原文"])
+			expect(text, p).toContain(p);
+		expect(unknownTools(text)).toEqual([]);
+		const allowed = new Set<string>(MOCK_TICKERS);
+		for (const t of explicitTickers(text)) expect(allowed.has(t), t).toBe(true);
 	});
 });
