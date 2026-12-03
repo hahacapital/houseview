@@ -154,6 +154,14 @@ const ENV_ALLOW = new Set([
 	"https_proxy",
 	"http_proxy",
 	"no_proxy",
+	"ALL_PROXY",
+	"all_proxy",
+	// custom CA bundles (file paths) for networks that intercept TLS: both
+	// CLIs read SSL_CERT_*, claude NODE_EXTRA_CA_CERTS, codex its own
+	"SSL_CERT_FILE",
+	"SSL_CERT_DIR",
+	"NODE_EXTRA_CA_CERTS",
+	"CODEX_CA_CERTIFICATE",
 ]);
 const allowed = (k: string) => ENV_ALLOW.has(k) || k.startsWith("LC_");
 
