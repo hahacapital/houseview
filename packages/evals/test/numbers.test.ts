@@ -137,3 +137,38 @@ describe("splitSources", () => {
 		});
 	});
 });
+
+describe("parseFormula / evalFormula", () => {
+	it("parses refs, literals with commas and percents, and operators", async () => {
+		const { parseFormula, evalFormula, formulaRefs } = await import(
+			"../src/grade/formula.js"
+		);
+		const f = parseFormula("`a` × 10% + 1,000 ÷ (`b` − 2)");
+		if (!f) throw new Error("not parsed");
+		expect(formulaRefs(f)).toEqual(["a", "b"]);
+		expect(
+			evalFormula(
+				f,
+				new Map([
+					["a", 50],
+					["b", 12],
+				]),
+			),
+		).toBeCloseTo(105);
+		expect(
+			evalFormula(parseFormula("-`a` * (2 + 3)") ?? f, new Map([["a", 2]])),
+		).toBe(-10);
+		// no operator, trailing prose, or junk: not a formula
+		for (const s of [
+			"`a`",
+			"`a` `b`",
+			"`a` × 2（据报道）",
+			"约 `a` × 2",
+			"",
+			"`a` ×",
+			"(`a`",
+		])
+			expect(parseFormula(s), s).toBeNull();
+		expect(parseFormula(" `a` × 2。 ")).not.toBeNull();
+	});
+});

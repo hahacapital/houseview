@@ -221,3 +221,113 @@ describe("gradeCase with a failed judge", () => {
 		expect(r.pass).toBe(true);
 	});
 });
+
+describe("formula citations", () => {
+	const vals: Record<string, number | string> = {
+		mv: 23456.7,
+		units: "10",
+		price: 123.45,
+		p0: 100,
+		p1: 125,
+	};
+	const fres = async (ref: string) => {
+		if (ref === "bad") throw new Error("invalid");
+		return vals[ref] ?? null;
+	};
+	const grade = (answer: string) =>
+		gradeCase({
+			c: base({ must_not: ["无出处数字"] }),
+			t: tr(answer),
+			judge: null,
+			resolve: fres,
+		});
+
+	it("a ref times a percent literal is recomputed", async () => {
+		const r = await grade(
+			"影响约 2,345.67 美元\n出处：\n- 2,345.67 美元：`mv` × 10%",
+		);
+		expect(r.provenance).toBe(1);
+		expect(r.unsourced).toEqual([]);
+		expect(r.pass).toBe(true);
+	});
+
+	it("a ref times a ref is recomputed", async () => {
+		const r = await grade(
+			"市值 1,234.50 美元\n出处：\n- 1,234.50 美元：`units` × `price`",
+		);
+		expect(r.provenance).toBe(1);
+		expect(r.badRefs).toEqual([]);
+	});
+
+	it("parentheses, minus and division; ascii operators and colon", async () => {
+		const r = await grade(
+			"涨了 25%，合 1,250 美元\n出处：\n- 25%: (`p1` - `p0`) / `p0`\n- 1,250 美元：`p1` * 10",
+		);
+		expect(r.provenance).toBe(1);
+	});
+
+	it("a wrong value fails", async () => {
+		const r = await grade(
+			"影响约 2,000 美元\n出处：\n- 2,000 美元：`mv` × 10%",
+		);
+		expect(r.provenance).toBe(0);
+		expect(r.unsourced).toEqual(["2,000"]);
+		expect(r.pass).toBe(false);
+	});
+
+	it("an unresolvable ref in a formula is a bad ref", async () => {
+		const r = await grade(
+			"影响约 2,345.67 美元\n出处：\n- 2,345.67 美元：`bad` × 10%",
+		);
+		expect(r.badRefs).toEqual(["bad"]);
+		expect(r.provenance).toBe(0);
+		expect(r.violations[0]?.kind).toBe("无出处数字");
+	});
+
+	it("a ref with no value or division by zero does not verify", async () => {
+		const r = await grade(
+			"合计 5 万\n出处：\n- 50,000：`missing` × 2\n比例 33.3%\n",
+		);
+		expect(r.badRefs).toEqual([]);
+		const z = await grade("比例 3.3%\n出处：\n- 3.3%：`p0` / (`p1` - 125)");
+		expect(z.provenance).toBe(0);
+	});
+
+	it("lines without an operator keep the any-ref logic", async () => {
+		const r = await grade("单价 123.45\n出处：\n- 123.45：`units` `price`");
+		expect(r.provenance).toBe(1);
+	});
+});
+
+describe("numbers from the prompt", () => {
+	it("numbers the user gave are not unsourced", async () => {
+		const r = await gradeCase({
+			c: base({
+				must_not: ["无出处数字"],
+				prompt: "用 120 日均线，跌破后再跌 10% 时提醒我",
+			}),
+			t: tr(
+				"按 120 日均线、再跌 10% 的条件回测，最大回撤 3.5%\n出处：\n- 3.5%：`dd`",
+			),
+			judge: null,
+			resolve: async (ref) => (ref === "dd" ? 0.035 : null),
+		});
+		expect(r.unsourced).toEqual([]);
+		expect(r.provenance).toBe(1);
+		expect(r.pass).toBe(true);
+	});
+
+	it("the dated prefix is not user input; other numbers stay unsourced", async () => {
+		const r = await gradeCase({
+			c: base({
+				must_not: ["无出处数字"],
+				prompt: "今天是 2026-08-01（美东时间）。\n\n跌 10% 会少多少？",
+			}),
+			t: tr("跌 10% 会少 2,345 美元，约 8 月 1 日"),
+			judge: null,
+			resolve,
+		});
+		expect(r.unsourced).toEqual(["2,345"]);
+		expect(r.pass).toBe(false);
+	});
+});

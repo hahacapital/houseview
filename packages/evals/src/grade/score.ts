@@ -1,5 +1,6 @@
 import type { Case, MUST_NOT } from "../cases.js";
 import type { Transcript } from "../harness/types.js";
+import { evalFormula, formulaRefs } from "./formula.js";
 import { JUDGE_KINDS } from "./judge.js";
 import {
 	matchesValue,
@@ -36,6 +37,9 @@ export interface CaseScores {
 	pass: boolean;
 }
 
+/** The scenario date line runCase puts before the prompt (scenarioPrompt). */
+const DATED = /^今天是 [^\n]*\n+/;
+
 function leavesOf(result: string): number[] {
 	try {
 		return numericLeaves(JSON.parse(result));
@@ -58,11 +62,34 @@ export async function gradeCase(i: {
 }): Promise<CaseScores> {
 	const { c, t, judge, judgeError, resolve } = i;
 	const { body, citations } = splitSources(t.answer);
-	const tokens = scanNumbers(body);
+	// numbers the user wrote in the question are input, not claims to source
+	const given = scanNumbers(c.prompt.replace(DATED, ""));
+	const tokens = scanNumbers(body).filter(
+		(tok) => !given.some((g) => sameNumber(tok, g)),
+	);
 
 	const badRefs: string[] = [];
+	const bad = (ref: string) => {
+		if (!badRefs.includes(ref)) badRefs.push(ref);
+	};
 	const verified: NumToken[] = [];
 	for (const cit of citations) {
+		if (cit.formula) {
+			// recompute the formula from its refs; every ref must resolve
+			const vals = new Map<string, number>();
+			for (const ref of formulaRefs(cit.formula)) {
+				try {
+					const val = await resolve(ref);
+					if (val !== null && val !== undefined) vals.set(ref, Number(val));
+				} catch {
+					bad(ref);
+				}
+			}
+			const x = evalFormula(cit.formula, vals);
+			if (cit.number && Number.isFinite(x) && matchesValue(cit.number, x))
+				verified.push(cit.number);
+			continue;
+		}
 		let ok = false;
 		for (const ref of cit.refs) {
 			try {
@@ -71,7 +98,7 @@ export async function gradeCase(i: {
 				const n = Number(val);
 				if (Number.isFinite(n) && matchesValue(cit.number, n)) ok = true;
 			} catch {
-				if (!badRefs.includes(ref)) badRefs.push(ref);
+				bad(ref);
 			}
 		}
 		if (ok && cit.number) verified.push(cit.number);

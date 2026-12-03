@@ -1,3 +1,5 @@
+import { type Formula, formulaRefs, parseFormula } from "./formula.js";
+
 export interface NumToken {
 	raw: string;
 	value: number;
@@ -10,6 +12,8 @@ export interface Citation {
 	raw: string;
 	number: NumToken | null;
 	refs: string[];
+	/** `- <数字>：<表达式>` with at least one ref and one operator */
+	formula: Formula | null;
 }
 
 const HEADER = /^\s*(#+\s*)?(出处|来源|Sources)\s*[:：]?\s*$/;
@@ -75,10 +79,14 @@ export function splitSources(answer: string): {
 			/^\s*[-*]\s*/,
 			"",
 		);
+		// the colon that ends the number, before any ref (refs hold colons)
+		const colon = (tick < 0 ? line : line.slice(0, tick)).search(/[:：]/);
+		const f = colon < 0 ? null : parseFormula(line.slice(colon + 1));
 		citations.push({
 			raw: line.trim(),
 			number: extractNumbers(before)[0] ?? null,
 			refs,
+			formula: f && formulaRefs(f).length > 0 ? f : null,
 		});
 	}
 	return { body: lines.slice(0, idx).join("\n"), citations };
