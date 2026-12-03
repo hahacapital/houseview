@@ -80,6 +80,52 @@ export interface TokenInfo {
 	expiresAt: string;
 }
 
+/** Version of SCHEMA below; bump it together with a MIGRATIONS entry. */
+export const SCHEMA_VERSION = 1;
+/**
+ * MIGRATIONS[n] upgrades a version-n database to n+1. All steps of one upgrade and
+ * the version bump run in a single transaction.
+ */
+export const MIGRATIONS: Record<number, (db: Database.Database) => void> = {};
+
+/** state.sqlite has a schema version this build cannot use. */
+export class SchemaVersionError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "SchemaVersionError";
+	}
+}
+
+/** Bring a database at some recorded version up to `target`, or fail without changing it. */
+export function migrateSchema(
+	db: Database.Database,
+	path: string,
+	target: number = SCHEMA_VERSION,
+	migrations: Record<number, (db: Database.Database) => void> = MIGRATIONS,
+): void {
+	const { v } = db.prepare("SELECT schema_version v FROM meta").get() as {
+		v: number;
+	};
+	if (v > target)
+		throw new SchemaVersionError(
+			`${path} has schema_version ${v}, but this houseview supports ${target}; upgrade houseview`,
+		);
+	if (v === target) return;
+	const steps: ((db: Database.Database) => void)[] = [];
+	for (let n = v; n < target; n++) {
+		const step = Object.hasOwn(migrations, n) ? migrations[n] : undefined;
+		if (!step)
+			throw new SchemaVersionError(
+				`${path}: no migration from schema_version ${n} to ${n + 1}`,
+			);
+		steps.push(step);
+	}
+	db.transaction(() => {
+		for (const step of steps) step(db);
+		db.prepare("UPDATE meta SET schema_version=?").run(target);
+	})();
+}
+
 const MAX_DEPTH = 2;
 const TOKEN_RE = /^hvt_([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/;
 
@@ -149,9 +195,23 @@ export class StateStore {
 		this.db = new Database(path);
 		this.db.pragma("journal_mode = WAL");
 		this.db.pragma("foreign_keys = ON");
-		this.db.exec(SCHEMA);
-		if (!this.db.prepare("SELECT 1 FROM meta").get())
-			this.db.prepare("INSERT INTO meta(schema_version) VALUES (1)").run();
+		try {
+			this.db.exec(
+				"CREATE TABLE IF NOT EXISTS meta(schema_version INTEGER NOT NULL)",
+			);
+			if (this.db.prepare("SELECT 1 FROM meta").get())
+				migrateSchema(this.db, path);
+			else
+				this.db.transaction(() => {
+					this.db.exec(SCHEMA);
+					this.db
+						.prepare("INSERT INTO meta(schema_version) VALUES (?)")
+						.run(SCHEMA_VERSION);
+				})();
+		} catch (e) {
+			this.db.close();
+			throw e;
+		}
 	}
 
 	close(): void {
