@@ -25,6 +25,7 @@ import type {
 	ConfigService,
 	DaemonServices,
 	PushService,
+	Scheduler,
 } from "../src/daemon/services.js";
 import { type OutboxRow, StateStore } from "../src/state/store.js";
 import { buildLedgerHome } from "./support/ledger-home.js";
@@ -843,6 +844,7 @@ describe("main-only groups and services", () => {
 		).toEqual([
 			"daemon.status",
 			"daemon.stop",
+			"jobs.run",
 			"ref.resolve",
 			"token.issue",
 			...Object.keys(zVaultRpcParams).sort(),
@@ -880,7 +882,7 @@ describe("main-only groups and services", () => {
 				scheduler: {
 					start: () => void log.push("scheduler"),
 					close: () => new Promise(() => {}), // hangs: must not block shutdown
-				},
+				} as unknown as Scheduler,
 			},
 			moduleCloseTimeoutMs: 100,
 		});

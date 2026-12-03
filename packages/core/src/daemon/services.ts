@@ -1,6 +1,7 @@
 import { ConfigService } from "../config/service.js";
 import { PushService } from "../push/service.js";
 import { AgentConnectors } from "../sandbox/agent.js";
+import { Scheduler } from "../scheduler/scheduler.js";
 import type { OutboxHandler } from "../state/dispatch.js";
 import type { RecoverReport } from "../state/recover.js";
 import type { StateStore } from "../state/store.js";
@@ -31,10 +32,8 @@ export interface DaemonModule {
 /** Unlocked vault and secret provider (plan 6 part C). */
 export type { VaultService };
 /** Push channels, binding, caps and confirm buttons (plan 6 part D). */
-export { ConfigService, PushService };
-
-/** Timers that write due tasks into the inbox (plan 6 part E). */
-export type Scheduler = DaemonModule;
+/** Timers, inbox processing and in-process jobs (plan 6 part E). */
+export { ConfigService, PushService, Scheduler };
 
 /** Unattended harness runs (plan 6 part F). */
 export type Runner = DaemonModule;
@@ -110,4 +109,5 @@ export const DEFAULT_MODULES: ModuleOptions = {
 					config: svc.config,
 				})
 			: undefined,
+	scheduler: (svc) => Scheduler.fromServices(svc),
 };

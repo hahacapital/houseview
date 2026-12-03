@@ -241,3 +241,59 @@ export class YahooDaily implements Connector {
 		}
 	}
 }
+
+const zIntraday = z.object({
+	chart: z.object({
+		result: z
+			.array(
+				z.object({
+					meta: z
+						.object({
+							regularMarketPrice: z.number().nullish(),
+							regularMarketTime: z.number().nullish(),
+						})
+						.loose(),
+					timestamp: z.array(z.number()).default([]),
+					indicators: z.object({
+						quote: z.array(z.object({ close: zNums.default([]) })),
+					}),
+				}),
+			)
+			.min(1),
+	}),
+});
+
+/**
+ * The latest intraday price (delayed) from the chart API at 15-minute bars
+ * (plan 6 E4): the quote's regularMarketPrice, else the last bar's close.
+ * `symbol` is Yahoo's (crypto as `BTC-USD`).
+ */
+export async function fetchIntradayQuote(
+	symbol: string,
+): Promise<{ symbol: string; price: number; at: UtcString }> {
+	const body = await getJson(
+		`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=15m&range=1d`,
+	);
+	const r = zIntraday.parse(body).chart.result[0];
+	if (r === undefined) throw new Error(`no intraday quote for ${symbol}`);
+	let price = r.meta.regularMarketPrice ?? null;
+	let at = r.meta.regularMarketTime ?? null;
+	if (price === null || at === null) {
+		const closes = r.indicators.quote[0]?.close ?? [];
+		for (let i = r.timestamp.length - 1; i >= 0; i--) {
+			const c = closes[i];
+			if (c != null) {
+				price = c;
+				at = r.timestamp[i] as number;
+				break;
+			}
+		}
+	}
+	if (price === null || at === null)
+		throw new Error(`no intraday quote for ${symbol}`);
+	return {
+		symbol,
+		price,
+		at: isoUtc(DateTime.fromSeconds(at, { zone: "utc" })),
+	};
+}

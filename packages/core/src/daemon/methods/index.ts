@@ -1,3 +1,4 @@
+import { jobsRun } from "./jobs.js";
 import type { RpcMethod } from "./method.js";
 import { refResolve } from "./ref.js";
 import { daemonStatus } from "./status.js";
@@ -19,4 +20,5 @@ export const METHODS: readonly RpcMethod[] = [
 	refResolve,
 	tokenIssue,
 	...VAULT_METHODS,
+	jobsRun,
 ];
