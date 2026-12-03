@@ -9,7 +9,7 @@ import {
 	statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { repoRoot } from "../paths.js";
@@ -232,11 +232,15 @@ export function promptInputSkills(stdout: string): {
 	for (const m of text.matchAll(/^- `(\w+)` = `([^`]*)`\s*$/gm))
 		roots.set(m[1] as string, m[2] as string);
 	const skills: { name: string; root: string }[] = [];
-	for (const m of text.matchAll(
-		/^- ([^:\n]+?): .*\(file: (\w+)\/[^)]*\)\s*$/gm,
-	)) {
-		const key = m[2] as string;
-		skills.push({ name: m[1] as string, root: roots.get(key) ?? key });
+	for (const m of text.matchAll(/^- ([^:\n]+?): .*\(file: ([^)]*)\)\s*$/gm)) {
+		// "r0/<dir>/SKILL.md" against the roots table, or an absolute path
+		const file = m[2] as string;
+		const keyed = /^(\w+)\/[^/]+\/SKILL\.md$/.exec(file);
+		const root =
+			keyed && roots.has(keyed[1] as string)
+				? (roots.get(keyed[1] as string) as string)
+				: dirname(dirname(file));
+		skills.push({ name: m[1] as string, root });
 	}
 	return { skills };
 }

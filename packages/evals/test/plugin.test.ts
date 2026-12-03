@@ -128,6 +128,13 @@ describe("codex user skills", () => {
 				{ name: "share", root: "/u/me/.agents/skills" },
 			],
 		});
+		// an entry with an absolute path instead of a root key
+		const abs = JSON.stringify([
+			"<skills_instructions>\n### Available skills\n- x: d (file: /u/me/.agents/skills/x/SKILL.md)\n</skills_instructions>",
+		]);
+		expect(promptInputSkills(abs)).toEqual({
+			skills: [{ name: "x", root: "/u/me/.agents/skills" }],
+		});
 		expect(promptInputSkills("[]")).toEqual({ skills: null });
 		expect(() => promptInputSkills("not json")).toThrow(/prompt-input/);
 	});
