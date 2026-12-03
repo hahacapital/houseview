@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { RpcError, rpc } from "../src/daemon/client.js";
 import { type Daemon, startDaemon } from "../src/daemon/server.js";
 import type { DaemonServices } from "../src/daemon/services.js";
+import { connectedVault } from "../src/vault/grants.js";
 import type { Keychain } from "../src/vault/keychain.js";
 import { VaultService } from "../src/vault/service.js";
 import { VaultStore } from "../src/vault/store.js";
@@ -248,4 +249,48 @@ test("without a vault module, vault.status says so", async () => {
 	const e = await rpcErr("vault.status", {});
 	expect(e.code).toBe(RPC_ERR.toolFailed);
 	expect(await rpc(home, "daemon.status")).not.toHaveProperty("vault");
+});
+
+test("vault tools and grants run in the daemon", async () => {
+	const d = await startDaemon({
+		home,
+		clock,
+		services: {
+			vault: (s: DaemonServices) =>
+				connectedVault(
+					new VaultService({
+						home: s.runtime.home,
+						clock,
+						kdf: KDF_TEST,
+						keychain: null,
+					}),
+					s.config,
+				),
+		},
+	});
+	daemons.push(d);
+	await rpc(home, "vault.init", { passphrase: PASS, remember: false });
+	const call = (name: string, args: object) =>
+		rpc(home, "tools.call", { name, arguments: args }) as Promise<
+			Record<string, unknown>
+		>;
+	const link = await call("vault_input_link", {
+		name: "fred",
+		kind: "connector_key",
+		for_connector: "fred",
+	});
+	expect(link.result).toMatchObject({ replacing: false });
+	// The entry is not saved yet: the grant target is wired and checks it.
+	const e = await rpcErr("tools.call", {
+		name: "config_propose",
+		arguments: {
+			change: { target: "vault_grant", entry: "fred", connector: "fred" },
+		},
+	});
+	expect(e.code).toBe(RPC_ERR.params);
+	expect(e.message).toContain("vault_input_link");
+	expect((await call("vault_list", {})).result).toMatchObject({
+		locked: false,
+		entries: [],
+	});
 });

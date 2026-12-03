@@ -91,7 +91,9 @@ function staleResource(svc: ConfigService, p: Proposal): string | undefined {
 		let cur: string;
 		try {
 			cur = svc.hashOf(res);
-		} catch {
+		} catch (e) {
+			// A resource that cannot be read now (a locked vault) says why itself.
+			if (e instanceof ToolFailed) throw e;
 			return res;
 		}
 		if (cur !== h) return res;

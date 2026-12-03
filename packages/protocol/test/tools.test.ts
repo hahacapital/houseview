@@ -20,7 +20,7 @@ function spec(name: string) {
 }
 
 describe("tool specs", () => {
-	it("has exactly the 15 tools", () => {
+	it("has exactly the 19 tools", () => {
 		const names = TOOL_SPECS.map((t) => t.name);
 		expect([...names].sort()).toEqual(
 			[
@@ -39,6 +39,10 @@ describe("tool specs", () => {
 				"series_query",
 				"series_search",
 				"transactions_query",
+				"vault_delete",
+				"vault_input_link",
+				"vault_list",
+				"vault_view_link",
 			].sort(),
 		);
 		expect(new Set(names).size).toBe(names.length);
@@ -133,7 +137,7 @@ describe("tool groups", () => {
 		]);
 	});
 	it("placeholders are registered but not offered", () => {
-		expect(findToolSpec("vault_delete")?.placeholder).toBe(true);
+		expect(findToolSpec("vault_delete")?.placeholder).toBeUndefined();
 		expect(TOOL_SPECS.some((t) => t.placeholder)).toBe(false);
 		expect(TOOL_SPECS.every((t) => ALL_TOOL_SPECS.includes(t))).toBe(true);
 	});

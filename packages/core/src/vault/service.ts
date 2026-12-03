@@ -52,15 +52,14 @@ export class VaultService implements DaemonModule {
 	readonly redactor: Redactor;
 	/** What connectors call: `secrets.get(name, connectorId)`. */
 	readonly secrets: VaultSecretProvider;
+	/** The environment fallback given at construction (limits.env_secrets turns it off and on). */
+	readonly env: SecretProvider | null;
 
 	constructor(private readonly o: VaultServiceOptions) {
 		this.path = vaultPath(o.home);
 		this.redactor = new Redactor(this);
-		this.secrets = new VaultSecretProvider(
-			this,
-			o.env === undefined ? new EnvSecretProvider() : o.env,
-			o.home,
-		);
+		this.env = o.env === undefined ? new EnvSecretProvider() : o.env;
+		this.secrets = new VaultSecretProvider(this, this.env, o.home);
 	}
 
 	now(): DateTime {

@@ -4,6 +4,7 @@ import type { RecoverReport } from "../state/recover.js";
 import type { StateStore } from "../state/store.js";
 import type { Clock } from "../time.js";
 import type { ToolContext } from "../tools/context.js";
+import { connectedVault } from "../vault/grants.js";
 import { VaultService } from "../vault/service.js";
 import { WebServer } from "../web/server.js";
 
@@ -92,13 +93,17 @@ export type ModuleOptions = { [K in ModuleKey]?: ModuleOption<K> };
 export const DEFAULT_MODULES: ModuleOptions = {
 	config: (svc) => ConfigService.fromServices(svc),
 	vault: (svc) =>
-		new VaultService({ home: svc.runtime.home, clock: svc.runtime.clock }),
+		connectedVault(
+			new VaultService({ home: svc.runtime.home, clock: svc.runtime.clock }),
+			svc.config,
+		),
 	web: (svc) =>
 		svc.vault
 			? new WebServer({
 					vault: svc.vault,
 					home: svc.runtime.home,
 					clock: svc.runtime.clock,
+					config: svc.config,
 				})
 			: undefined,
 };

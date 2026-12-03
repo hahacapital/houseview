@@ -121,12 +121,10 @@ describe("main-only tools", () => {
 			"news_query",
 		]);
 	});
-	test("the main agent reaches the placeholders", async () => {
-		expect(await codeOf(callTool(ctx, "vault_delete", {}, "all"))).toEqual([
-			"failed",
-			-32003,
-			"还没实现",
-		]);
+	test("vault tools outside the daemon say the service is off", async () => {
+		const r = await codeOf(callTool(ctx, "vault_list", {}, "all"));
+		expect(r?.slice(0, 2)).toEqual(["failed", -32003]);
+		expect(r?.[2]).toContain("Vault 服务没有启用");
 	});
 	test("config tools outside the daemon say the service is off", async () => {
 		const r = await codeOf(callTool(ctx, "config_show", {}, "all"));
