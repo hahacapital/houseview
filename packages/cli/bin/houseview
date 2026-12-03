@@ -1,0 +1,23 @@
+#!/bin/sh
+# houseview entry script: resolves its own real location (through any chain of
+# symlinks) and runs the repo's CLI with the repo's tsx.
+set -eu
+
+self=$0
+if resolved=$(readlink -f -- "$self" 2>/dev/null) && [ -n "$resolved" ]; then
+	self=$resolved
+else
+	# No GNU readlink -f (stock macOS): follow the links by hand.
+	while [ -L "$self" ]; do
+		dir=$(cd -P -- "$(dirname -- "$self")" && pwd)
+		target=$(readlink -- "$self")
+		case $target in
+		/*) self=$target ;;
+		*) self=$dir/$target ;;
+		esac
+	done
+	self=$(cd -P -- "$(dirname -- "$self")" && pwd)/$(basename -- "$self")
+fi
+
+repo=$(cd -P -- "$(dirname -- "$self")/../../.." && pwd)
+exec "$repo/node_modules/.bin/tsx" "$repo/packages/cli/src/main.ts" "$@"
