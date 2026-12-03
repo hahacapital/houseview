@@ -291,6 +291,14 @@ export class WebServer implements DaemonModule {
 				return this.send(res, 200, "text/html", html);
 			}
 			const body = await this.readBody(req);
+			// Re-check after the await: another POST may have used the link meanwhile.
+			if (!this.links.isLive(l))
+				return this.page(
+					res,
+					method,
+					410,
+					"链接已用过或已过期，请回到对话里重新要一个",
+				);
 			if (kind === "input") return this.saveInput(res, l, body);
 			return await this.reveal(res, l, body);
 		} catch (e) {

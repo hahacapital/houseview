@@ -417,3 +417,35 @@ test("static assets: app.js generates passwords with getRandomValues", async () 
 	const css = await req(`${new URL(link.url).origin}/app.css`);
 	expect(css.status).toBe(200);
 });
+
+test("concurrent posts on one input link: exactly one saves", async () => {
+	const link = await web.createLink("input", {
+		name: "fred",
+		kind: "connector_key",
+	});
+	const rs = await Promise.all(
+		Array.from({ length: 8 }, (_, i) =>
+			req(link.url, { body: { secret: `${FAKE_SECRET}-${i}` } }),
+		),
+	);
+	expect(rs.filter((r) => r.status === 200)).toHaveLength(1);
+	expect(rs.filter((r) => r.status === 410)).toHaveLength(7);
+});
+
+test("concurrent passphrase guesses on one view link are not run in parallel", async () => {
+	vault.store().put("gmail", { kind: "login" }, Buffer.from(FAKE_SECRET));
+	const link = await web.createLink("view", { name: "gmail" });
+	const rs = await Promise.all(
+		Array.from({ length: 6 }, () =>
+			req(link.url, { body: { passphrase: "wrong-pass-1" } }),
+		),
+	);
+	// At most MAX_FAILURES guesses are ever checked; the rest are refused.
+	expect(rs.filter((r) => r.status === 401).length).toBeLessThanOrEqual(3);
+	expect(rs.every((r) => [401, 410, 429].includes(r.status))).toBe(true);
+	// Refused guesses (429) were never checked, so only the 401s used up tries.
+	const checked = rs.filter((r) => r.status === 401).length;
+	expect((await req(link.url, { body: { passphrase: PASS } })).status).toBe(
+		checked >= 3 ? 410 : 200,
+	);
+});
