@@ -6,7 +6,6 @@ import {
 	openSync,
 	readFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,7 +54,12 @@ import { Command, CommanderError, Option } from "commander";
 import { DateTime } from "luxon";
 import { parse as parseYaml } from "yaml";
 import { registerEval } from "./eval.js";
-import { installService, realRunner, uninstallService } from "./service.js";
+import {
+	installService,
+	realRunner,
+	tsxCliPath,
+	uninstallService,
+} from "./service.js";
 
 type Env = Record<string, string | undefined>;
 type Out = (text: string) => void;
@@ -500,7 +504,9 @@ export async function run(
 		hvHome: resolve(home),
 		node: process.execPath,
 		repo: resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."),
-		tsxCli: createRequire(import.meta.url).resolve("tsx/cli"),
+		tsxCli: tsxCliPath(
+			resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."),
+		),
 		user: userInfo().username,
 		uid: userInfo().uid,
 		run: realRunner,

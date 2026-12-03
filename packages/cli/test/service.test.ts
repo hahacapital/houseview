@@ -15,6 +15,7 @@ import {
 	installService,
 	type Runner,
 	serviceSpec,
+	tsxCliPath,
 	uninstallService,
 } from "../src/service.js";
 
@@ -79,7 +80,6 @@ test("systemd unit has the exact ExecStart and HOUSEVIEW_HOME", () => {
 	expect(s.systemdUnit).toContain("Restart=on-failure\n");
 	expect(s.systemdUnit).toContain("WantedBy=default.target\n");
 	expect(s.unitPath).toBe("/h/.config/systemd/user/houseviewd.service");
-	console.log(s.systemdUnit);
 });
 
 test("launchd plist has RunAtLoad and KeepAlive", () => {
@@ -101,7 +101,6 @@ test("launchd plist has RunAtLoad and KeepAlive", () => {
 	expect(s.launchdPlist).toMatch(/<key>RunAtLoad<\/key>\s*<true\/>/);
 	expect(s.launchdPlist).toMatch(/<key>KeepAlive<\/key>\s*<true\/>/);
 	expect(s.launchdPlist).toContain("/h/.houseview/logs/houseviewd.log");
-	console.log(s.launchdPlist);
 });
 
 test("paths with spaces and specials are quoted and escaped", () => {
@@ -274,4 +273,17 @@ test("launchd uninstall boots out and removes the plist", async () => {
 	await uninstallService(base(u.run, { platform: "darwin" }));
 	expect(existsSync(plist)).toBe(false);
 	expect(u.calls).toEqual([`launchctl bootout gui/1000 ${plist}`]);
+});
+
+test("tsxCliPath is the stable node_modules path and fails clearly if missing", () => {
+	const repo = join(tmp, "repo");
+	mkdirSync(join(repo, "node_modules/tsx/dist"), { recursive: true });
+	writeFileSync(join(repo, "node_modules/tsx/dist/cli.mjs"), "");
+	const p = tsxCliPath(repo);
+	expect(p).toBe(join(repo, "node_modules/tsx/dist/cli.mjs"));
+	expect(p).not.toContain(".pnpm");
+	expect(() => tsxCliPath(join(tmp, "nope"))).toThrow(/pnpm install/);
+	// the real checkout resolves to the stable path too
+	const real = tsxCliPath(join(__dirname, "..", "..", ".."));
+	expect(real).not.toContain(".pnpm");
 });

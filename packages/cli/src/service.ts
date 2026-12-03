@@ -274,3 +274,16 @@ export async function uninstallService(o: ServiceOpts): Promise<string[]> {
 	}
 	return out;
 }
+
+/**
+ * tsx's CLI module under the repo root. Built from the stable
+ * node_modules/tsx symlink, not the version-pinned .pnpm realpath, so a tsx
+ * upgrade does not break an installed unit.
+ */
+export function tsxCliPath(repo: string): string {
+	const p = join(repo, "node_modules", "tsx", "dist", "cli.mjs");
+	if (!existsSync(p)) {
+		throw new Error(`找不到 ${p}；请先在仓库根目录运行 pnpm install`);
+	}
+	return p;
+}
