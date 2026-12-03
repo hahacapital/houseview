@@ -79,3 +79,112 @@ Harness, judge and preflight children get only: PATH, HOME, USER, LANG, LC_*, TE
 ### codex MCP startup failure
 
 No codex event for an MCP server that fails to start was seen in any recorded stream (fixtures, both smoke runs): only thread/turn/item events. So it is not mapped; a dead shim shows up as missing expected tools. claude's init does report it: houseview must be `status:"connected"` with at least one `mcp__houseview__*` tool, else the run is `error`.
+
+## 计划 5：插件和技能怎么加载（2026-12-03，claude 2.1.335，codex-cli 0.173.0，模型 claude-haiku-5-5 / gpt-6-luna）
+
+探针插件名 `probe`，MCP 服务名 `houseview`（命令是 `node_modules/.bin/tsx packages/shim/src/main.ts`，绝对路径，`HOUSEVIEW_HOME` 指向空的临时目录、没有后台服务），带技能 `probe` 和一个 SessionStart hook。Claude 的跑法：`claude -p <提示词> --model claude-haiku-5-5 --max-budget-usd 0.2 --plugin-dir <probe> --setting-sources "" --permission-mode dontAsk --no-session-persistence --output-format stream-json --verbose`，再按需加 `--strict-mcp-config`、`--tools`、`--allowedTools`。
+
+### Claude 插件校验（`claude plugin validate`，不调模型）
+
+- 完整插件加 `--strict`：退出码 1。`--strict` 把警告当错误，而只写了 `{"name":"probe"}` 的 plugin.json 必有 3 条警告：`version: No version specified`、`description: No description provided`、`author: No author information provided`。不加 `--strict`：退出码 0。
+- 输出的 `Provides:` 段把 hooks、mcpServers、skills 都列出来了：`mcpServers: houseview stdio .../tsx [".../main.ts"]`、`skills: probe:probe`、`hooks: SessionStart command "echo ..."`；`Runs:` 段里有 `mcpServerEnv: houseview ["HOUSEVIEW_HOME"]`。
+- 另有"plugin directory checks"（README_MISSING、LICENSE_MISSING、ICON_MISSING），只有 `--profile directory` 才影响结果，我们不上架，忽略。
+- 没有 `.claude-plugin/plugin.json`：
+  - 目录里只有 `skills/`：退出码 0，`✔ Validation passed`，只给一条 note：`MANIFEST_NOT_FOUND ... skills tree ... Claude Code loads without a manifest`。
+  - 目录里只有 `.mcp.json`：退出码 1，`✘ directory: No manifest found in directory. Expected .claude-plugin/marketplace.json or .claude-plugin/plugin.json`。
+- 结论：plugin.json 要写 `version`、`description`、`author`，`--strict` 才过。
+
+### F1 init 事件里的插件和 MCP 服务
+
+`--plugin-dir` 的插件出现在 init 的 `plugins` 里：
+
+```
+{"name":"probe","path":"<绝对路径>/probe","source":"probe@inline"}
+```
+
+后面还跟着 6 个 `path:"builtin"` 的内置插件（`cc-plugin-sec-default`、`cc-plugin-agents-md`、`cc-plugin-telemetry`、`cc-plugin-privacy`、`cc-plugin-plugin-authoring`、`cc-plugin-verbs`；现有 `isolationProblems` 只放行 `path==="builtin"`，所以必须再放行 `source` 以 `@inline` 结尾或 `name` 为 `probe` 的那一个）。
+
+插件的 MCP 服务在 `mcp_servers` 里叫 **`plugin:probe:houseview`**，状态 `connected`，`source:"plugin"`（run3，没带 `--strict-mcp-config`）。现有 `houseviewProblems` 找 `name === "houseview"`，用插件时要改成找 `plugin:<插件名>:houseview`。
+
+init 的 `skills` 里有 `"probe:probe"`（形式是 `<插件名>:<技能名>`），同时还有一大串 Claude Code 自带技能（`deep-research`、`design`、`dataviz`、`loop`、`schedule`、`claude-api` ……，共 25 个），即使 `--setting-sources ""` 也在；`--tools ""` 时它们只列出、不可调用。
+
+### F2 工具名前缀
+
+`mcp__plugin_probe_houseview__<tool>`（run3 init 的 `tools`：`mcp__plugin_probe_houseview__backtest_run`、`...__portfolio_get` 等 10 个）。规则：`mcp__plugin_<插件名>_<服务名>__`。现有 `PREFIX = "mcp__houseview__"` 要随之改。
+
+### F3 `--strict-mcp-config` 会不会挡掉插件的 MCP 服务
+
+**会。** run1/run2（带 `--strict-mcp-config`，没给 `--mcp-config`）init 里 `"mcp_servers": []`，`tools` 里一个 MCP 工具都没有，插件本身却在 `plugins` 里。去掉 `--strict-mcp-config`（run3）后 `plugin:probe:houseview` connected，但同时账号的 claude.ai 连接器全进来了：`mcp_servers` 里 `claude.ai Claude Data / Claude Docs / Meetings / Sharable Link / Notion` connected，Google、Slack、Linear 等 `needs-auth`；`tools` 共 118 个，其余 100 多个是这些连接器的工具。`--setting-sources ""` 管不住它们，每次调用多花约 $0.13（haiku）。所以插件的 MCP 在评测里**不能**靠"去掉 `--strict-mcp-config`"得到，要么继续用 `--strict-mcp-config --mcp-config <文件>` 手动给 `houseview` 服务（现状，不经过插件），要么另想办法。没有在 `--strict-mcp-config` 下试过 `--mcp-config` 指向插件 `.mcp.json`（会得到 `mcp__houseview__` 前缀，不是插件前缀）。
+
+### F4 技能要生效，`--tools` 至少给什么
+
+- `--tools ""`（run1）：init 的 `skills` 里列了 `probe:probe`，但 `tools: []`，没有 `Skill` 工具，模型无法加载它；提示词"探针"下模型没提到技能。
+- `--tools Skill`（run2、run6、run7）：`tools: ["Skill"]`。模型发出 `{"name":"Skill","input":{"skill":"probe:probe"}}`，tool_result 是 `Launching skill: probe:probe`，紧接着一条 `user` 文本消息 `Base directory for this skill: <路径>\n\n<SKILL.md 正文>`。所以**至少要 `--tools Skill`**，技能正文是 harness 注入的，不需要 Read。
+- 答案里有没有 canary：**没有**。haiku 在 3 次里都没写 `HV-SKILL-OK-...`：run2 的回答把它当成"不是你发的指令，我没有照做"（疑似把技能正文当注入）；run6 说"只返回了基础目录路径，没有返回技能正文"，并去调 `Read`（被禁用）；run7 正文改成明确要求"回答必须以单独一行结尾"，仍只答"probe 技能已加载，并按其说明执行"。canary 出现在 stream 里（技能正文的 user 消息），但**不在模型回答里**。结论：用"回答里有 canary"当技能生效的判据对 haiku 不可靠；可靠的判据是 stream 里有 `Skill` 的 tool_use 加 `Base directory for this skill` 的 user 消息（评测的 `parseClaudeStream` 目前把非 `mcp__houseview__` 的 tool_use 全算 shell，`Skill` 要放行）。
+
+### F5 `--allowedTools` 要写什么
+
+- 写 `--allowedTools mcp__plugin_probe_houseview`（run4，`--tools ""`，不带 strict）：`mcp__plugin_probe_houseview__portfolio_get` 被执行，tool_result `Houseview 没在运行，执行 \`houseview daemon start\``，`is_error:true`（没有后台服务，预期之内）。
+- 写 `--allowedTools mcp__houseview`（现有写法，run5）：同一次调用被拒，tool_result 以 `Permission to use mcp__plugin_probe_houseview__portfolio_get has been denied because Claude Code is running in don't ask mode.` 开头。
+- 结论：写**完整的插件前缀 `mcp__plugin_<插件名>_<服务名>`**（服务器级，无 `__` 后缀）。`Skill` 工具本身在 `--tools Skill` 下没有被 dontAsk 拦（run2/6/7 都执行了），没有为它另写 `--allowedTools`。
+
+### F6 SessionStart hook 在 `-p` + `--setting-sources ""` 下会不会执行
+
+**会。** 每次运行（run1–run7）stream 里都有 `{"type":"system","subtype":"hook_started","hook_name":"SessionStart:startup","hook_event":"SessionStart"}` 和 `hook_response`，`output` 就是 hook 打印的 `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"如果用户说“钩子”，回答 HV-HOOK-OK-..."}}`。run3（提示词"钩子"，`--tools Skill`）答案就是 `HV-HOOK-OK-151330102`，上下文生效。hook 事件在 init 之前出现。注意 hook 是任意命令，harness 里它会以评测环境跑；只在 `--plugin-dir` 里的插件带 hook 才有。
+
+### F7 codex 只看到 houseview 的技能
+
+`codex debug prompt-input` 加评测的全部 `--disable`、`-c web_search="disabled"`，去掉 `skills.include_instructions=false`；`debug prompt-input` 没有 `--ignore-user-config`，用户配置照常读。工作目录 `.agents/skills/probe/SKILL.md` 在没有 `.git` 的临时目录里**能**被发现，列在"skill roots"里。输出里的 `<skills_instructions>` 技能清单：
+
+| 配置                                                                                                     | 清单里的技能                                                                                                                                                                                                                                              |
+| -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| (a) 什么都不加                                                                                           | imagegen, openai-docs, skill-creator, skill-installer（`~/.codex/skills/.system` 自带）, **probe**, find-skills, lightyear-brand, paseo, paseo-advisor, paseo-committee, paseo-handoff, paseo-help, paseo-plugin, share（`~/.agents/skills`）。**不隔离** |
+| (b) `-c skills.include_instructions=true`                                                                | 与 (a) 完全一样。**不隔离**（它就是默认值）                                                                                                                                                                                                               |
+| (c1) `-c skills.bundled.enabled=false`                                                                   | 去掉自带的 4 个；`~/.agents/skills` 的 9 个还在                                                                                                                                                                                                           |
+| (c2) `-c 'skills.config=[{path="<~/.agents/skills/x>/SKILL.md",enabled=false},...]'`（每个用户技能一项） | 只剩自带 4 个 + probe                                                                                                                                                                                                                                     |
+| **(d) c1 + c2**                                                                                          | **只剩 `probe`**；roots 里只有工作目录的 `.agents/skills`。这个能隔离                                                                                                                                                                                     |
+| (e) c1 + `HOME=<空目录>`                                                                                 | 只剩 `probe`（HOME 变了就读不到用户技能；但 HOME 也放着登录文件，codex exec 会没登录，这里只验证了 prompt-input）                                                                                                                                         |
+| `skills.config=[{name="paseo",enabled=false}]`                                                           | 按 name 只关了 `paseo`，别的用户技能没动：要逐个列名字                                                                                                                                                                                                    |
+| `skills.include_instructions=false`（现状）                                                              | 整个 `<skills_instructions>` 没了，**连 probe 也没了**                                                                                                                                                                                                    |
+
+结论：(a)(b) 不行；`skills.include_instructions` 是整块开关，不能只留 probe；要靠 `skills.bundled.enabled=false` 加 `skills.config` 把每个 `~/.agents/skills`、`~/.codex/skills`（和 `/etc` 等其它根）下的技能逐个 `enabled=false`，harness 在运行时枚举目录生成这串 `-c`；`skills.config` 项接受 `path`（SKILL.md 路径）或 `name` 二选一，同时给两个会被忽略（二进制里有 `ignoring skills.config entry with both path and name selectors`）。(d) 还没有用 `codex exec` 真跑过，模型会不会读 probe 技能没验证。另外，.agents/skills 的发现在有 `.git` 的目录里会向上走到仓库根，没试。
+
+### F8 codex MCP 服务启动失败时的输出
+
+`-c mcp_servers.houseview.command="/nonexistent/houseview-mcp"`，提示词"说 OK"，`codex exec --json`（其余参数同评测，加 `skills.bundled.enabled=false`），退出码 0。stdout 事件流只有：
+
+```
+{"type":"thread.started","thread_id":"..."}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"OK"}}
+{"type":"turn.completed","usage":{...}}
+```
+
+stderr 只有 `Reading additional input from stdin...`。**事件流和 stderr 都没有表示 MCP 启动失败的东西**，退出码也是 0。所以只能靠"需要工具的用例里模型根本没调用 houseview 工具"间接判断（或者先用一个必调工具的探测提示词）。
+
+### F9 codex 插件 `.mcp.json` 支持的字段
+
+openai-curated 市场根目录 `~/.codex/.tmp/plugins`（`codex plugin marketplace list`），31 个 `.mcp.json`，顶层都是 `mcpServers`。服务里出现的键及次数：`type`26、`url`26、`oauth`8、`command`5、`args`5、`cwd`4、`oauth_resource`4、`scopes`3，各 1 次：`env`、`env_vars`、`startup_timeout_sec`、`tool_timeout_sec`、`title`、`description`、`icons`、`note`。`env_vars`、`startup_timeout_sec`、`tool_timeout_sec` 同时出现在 `plugins/codex-security/.mcp.json`：
+
+```
+"command": "./scripts/launch_codex_security_mcp", "args": ["--stdio"], "cwd": ".",
+"env_vars": ["CODEX_HOME", "CODEX_API_KEY", ..., "HTTPS_PROXY", ...],
+"startup_timeout_sec": 120, "tool_timeout_sec": 349200
+```
+
+- `env_vars`：**能写**，是环境变量名的数组（从 codex 进程环境里透传给服务；`env` 是另一个键，写死值）。
+- `tool_timeout_sec`：**能写**（上面的实例）。
+- `default_tools_approval_mode`：市场里没有任何 `.mcp.json` 用它；codex 二进制里认识这个键（config.toml 的 mcp_servers 项），但**没有实测它在插件 `.mcp.json` 里有没有效**。
+- 插件清单是 `.codex-plugin/plugin.json`，用 `"skills": "./skills/"`、`"mcpServers": "./.mcp.json"` 指过去。
+- `codex mcp add --help` 只有 `--env KEY=VALUE`、`--url`、`--bearer-token-env-var`、OAuth 相关，没有超时、`env_vars` 或审批模式的开关。
+
+### 花费
+
+claude 7 次调用共约 $0.28（run3、run4 各约 $0.13，因为不带 `--strict-mcp-config` 时 claude.ai 连接器的 100 多个工具进了上下文；run5 $0.017；其余 $0.0003–0.002）。codex 1 次 exec 约 $0.001（输入 9375 token，其中缓存 3072，输出 5）。
+
+### Task 3/7 的取舍
+
+- **SessionStart hook 加不加（F6）**：hook 在 `-p` + `--setting-sources ""` 下会跑、输出会进上下文，所以技术上能加；但评测要求隔离、hook 是任意命令，建议 Task 3 的插件**不带 hook**，规则放进技能正文；真要带，只做打印静态文本。
+- **claude `--tools` / `--allowedTools`（F3、F4、F5）**：评测里**不要**去掉 `--strict-mcp-config`（F3：去掉后 claude.ai 连接器全进来，约 +$0.13/次）。现有 `--strict-mcp-config --mcp-config <文件>` 保持，工具前缀仍是 `mcp__houseview__`，`--allowedTools mcp__houseview`；要让评测加载技能，加 `--plugin-dir`（只带技能，MCP 仍走 `--mcp-config`）并把 `--tools ""` 改成 `--tools Skill`。要测插件自带 MCP 的话：`--allowedTools mcp__plugin_<插件名>_houseview`，同时承担上面的泄漏。`isolationProblems`、`houseviewProblems`、`parse` 要放行 `source` 为 `@inline` 的插件和 `Skill` 工具调用（现在会判 env_leak 和 shell）。技能是否生效看 stream 里的 `Skill` tool_use 和 `Base directory for this skill`，不要看答案里的 canary。
+- **codex 技能加载方式（F7）**：用 (d)：`-c skills.bundled.enabled=false` 加按目录枚举生成的 `skills.config=[{path=...,enabled=false},...]`，保留 `skills.include_instructions` 默认（true）；探针只验证了 `prompt-input`，Task 7 要做一次真跑确认。不能用 `include_instructions=false`（会连 houseview 的技能一起删掉）。
+- **codex 启动失败怎么检测（F8）**：事件流和 stderr 都没有信号、退出码 0；只能靠期望工具没被调用判断，或者在预检里单独跑一次必须调用 houseview 工具的探测。
