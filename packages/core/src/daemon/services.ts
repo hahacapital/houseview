@@ -4,6 +4,7 @@ import type { StateStore } from "../state/store.js";
 import type { Clock } from "../time.js";
 import type { ToolContext } from "../tools/context.js";
 import { VaultService } from "../vault/service.js";
+import { WebServer } from "../web/server.js";
 
 /**
  * What every optional daemon module (config, vault, push, ...) may provide.
@@ -39,7 +40,7 @@ export type Scheduler = DaemonModule;
 export type Runner = DaemonModule;
 
 /** The 127.0.0.1 page server for vault input and viewing (plan 6 part C4). */
-export type WebServer = DaemonModule;
+export type { WebServer };
 
 /** Facts about this daemon process, for daemon.status and modules. */
 export interface DaemonRuntime {
@@ -92,4 +93,12 @@ export type ModuleOptions = { [K in ModuleKey]?: ModuleOption<K> };
 export const DEFAULT_MODULES: ModuleOptions = {
 	vault: (svc) =>
 		new VaultService({ home: svc.runtime.home, clock: svc.runtime.clock }),
+	web: (svc) =>
+		svc.vault
+			? new WebServer({
+					vault: svc.vault,
+					home: svc.runtime.home,
+					clock: svc.runtime.clock,
+				})
+			: undefined,
 };
