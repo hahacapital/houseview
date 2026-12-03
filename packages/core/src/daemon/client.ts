@@ -1,5 +1,6 @@
 import net from "node:net";
 import { join } from "node:path";
+import { CONNECTOR_TEST_TIMEOUT_SEC } from "@houseview/protocol";
 // The supervisor module only uses node builtins, so the shim can still load this file.
 import {
 	DEFAULT_METHOD_TIMEOUTS,
@@ -18,9 +19,13 @@ const ENGINE_TOOL_METHODS: Record<string, string> = {
 
 /**
  * How long a client waits for tools.call of `tool`: engine-backed tools get the
- * supervisor's default timeout for their method plus a margin, others the rpc default.
+ * supervisor's default timeout for their method plus a margin, connector_test its
+ * sandbox limit plus that margin, others the rpc default.
  */
 export function toolCallTimeoutMs(tool: string): number {
+	// The sandbox run plus copying and validating its output.
+	if (tool === "connector_test")
+		return CONNECTOR_TEST_TIMEOUT_SEC * 1000 + ENGINE_TOOL_MARGIN_MS;
 	if (!Object.hasOwn(ENGINE_TOOL_METHODS, tool)) return RPC_TIMEOUT_MS;
 	const method = ENGINE_TOOL_METHODS[tool] as string;
 	const engine = Object.hasOwn(DEFAULT_METHOD_TIMEOUTS, method)

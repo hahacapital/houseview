@@ -1,6 +1,7 @@
 export * from "./backtest.js";
 export * from "./brokerage.js";
 export * from "./config.js";
+export * from "./connectors.js";
 export * from "./decimal.js";
 export * from "./events.js";
 export * from "./reconcile.js";

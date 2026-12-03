@@ -1,4 +1,5 @@
 import { ConfigService } from "../config/service.js";
+import { AgentConnectors } from "../sandbox/agent.js";
 import type { OutboxHandler } from "../state/dispatch.js";
 import type { RecoverReport } from "../state/recover.js";
 import type { StateStore } from "../state/store.js";
@@ -60,6 +61,7 @@ export interface DaemonServices {
 	runtime: DaemonRuntime;
 	config?: ConfigService;
 	vault?: VaultService;
+	connectors?: AgentConnectors;
 	web?: WebServer;
 	push?: PushService;
 	runner?: Runner;
@@ -70,6 +72,7 @@ export interface DaemonServices {
 export const MODULE_KEYS = [
 	"config",
 	"vault",
+	"connectors",
 	"web",
 	"push",
 	"runner",
@@ -93,6 +96,7 @@ export const DEFAULT_MODULES: ModuleOptions = {
 	config: (svc) => ConfigService.fromServices(svc),
 	vault: (svc) =>
 		new VaultService({ home: svc.runtime.home, clock: svc.runtime.clock }),
+	connectors: (svc) => AgentConnectors.fromServices(svc),
 	web: (svc) =>
 		svc.vault
 			? new WebServer({
