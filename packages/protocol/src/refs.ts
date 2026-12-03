@@ -8,14 +8,20 @@ export type RefParts =
 			vintage: string;
 			asOf: string;
 	  }
+	/**
+	 * `ver` is the syncedAt of the snapshot version read, encoded as
+	 * `<stateDate>@<ver>`. null is the unversioned format, which resolves to
+	 * the day's newest version and so may drift after a later same-day sync.
+	 */
 	| {
 			kind: "pos";
 			accountId: string;
 			stateDate: string;
+			ver: string | null;
 			symbol: string;
 			field: "units" | "price" | "costBasis";
 	  }
-	| { kind: "cash"; accountId: string; stateDate: string }
+	| { kind: "cash"; accountId: string; stateDate: string; ver: string | null }
 	| {
 			kind: "pf";
 			asOf: string;
@@ -29,10 +35,17 @@ export type RefParts =
 				| "totalValue"
 				| "cash";
 	  }
+	/**
+	 * `fromAsOf`/`toAsOf` are the instants the two portfolios were read at,
+	 * encoded as `<from>@<fromAsOf>:<to>@<toAsOf>`. Both null is the unpinned
+	 * format, which re-derives (and re-clamps) them and so may drift.
+	 */
 	| {
 			kind: "chg";
 			from: string;
+			fromAsOf: string | null;
 			to: string;
+			toAsOf: string | null;
 			symbol: string;
 			field: "unitsDelta" | "valueDelta";
 	  }
@@ -73,6 +86,25 @@ function dec(s: string): string {
 	}
 }
 
+/** `<v>` or `<v>@<at>`; enc() escapes "@", so a raw "@" is always the separator. */
+function withAt(v: string, at: string | null): string {
+	if (at === "") throw new Error("invalid ref: empty version");
+	return at === null ? enc(v) : `${enc(v)}@${enc(at)}`;
+}
+
+function splitAt(seg: string): [string, string | null] {
+	const i = seg.indexOf("@");
+	if (i < 0) return [dec(seg), null];
+	const at = dec(seg.slice(i + 1));
+	if (at === "") throw new Error("invalid ref: empty version");
+	return [dec(seg.slice(0, i)), at];
+}
+
+function checkChgInstants(fromAsOf: string | null, toAsOf: string | null) {
+	if ((fromAsOf === null) !== (toAsOf === null))
+		throw new Error("invalid ref: chg pins both instants or neither");
+}
+
 function oneOf<T extends string>(v: string, allowed: readonly T[]): T {
 	if (!(allowed as readonly string[]).includes(v))
 		throw new Error(`invalid ref: bad field ${v}`);
@@ -95,17 +127,18 @@ export function makeRef(p: RefParts): Ref {
 			"invalid ref: rec index and issue must be non-negative integers",
 		);
 	if (p.kind === "bt") checkBt(p.runId, p.pointer);
+	if (p.kind === "chg") checkChgInstants(p.fromAsOf, p.toAsOf);
 	switch (p.kind) {
 		case "series":
 			return `series:${enc(p.seriesId)}:${enc(p.obsDate)}:${enc(p.vintage)}@${enc(p.asOf)}`;
 		case "pos":
-			return `pos:${enc(p.accountId)}:${enc(p.stateDate)}:${enc(p.symbol)}:${p.field}`;
+			return `pos:${enc(p.accountId)}:${withAt(p.stateDate, p.ver)}:${enc(p.symbol)}:${p.field}`;
 		case "cash":
-			return `cash:${enc(p.accountId)}:${enc(p.stateDate)}`;
+			return `cash:${enc(p.accountId)}:${withAt(p.stateDate, p.ver)}`;
 		case "pf":
 			return `pf:${enc(p.asOf)}:${p.symbol === null ? "" : enc(p.symbol)}:${p.field}`;
 		case "chg":
-			return `chg:${enc(p.from)}:${enc(p.to)}:${enc(p.symbol)}:${p.field}`;
+			return `chg:${withAt(p.from, p.fromAsOf)}:${withAt(p.to, p.toAsOf)}:${enc(p.symbol)}:${p.field}`;
 		case "txn":
 			return `txn:${enc(p.accountId)}:${enc(p.transactionId)}:${p.field}`;
 		case "rec":
@@ -141,25 +174,33 @@ export function parseRef(r: Ref): RefParts {
 				asOf: dec(tail.slice(at + 1)),
 			};
 		}
-		case "pos":
+		case "pos": {
+			// pos:<acc>:<stateDate>[@<ver>]:<SYM>:<field>
 			need(5);
+			const [stateDate, ver] = splitAt(parts[2] as string);
 			return {
 				kind,
 				accountId: dec(parts[1] as string),
-				stateDate: dec(parts[2] as string),
+				stateDate,
+				ver,
 				symbol: dec(parts[3] as string),
 				field: oneOf(
 					parts[4] as string,
 					["units", "price", "costBasis"] as const,
 				),
 			};
-		case "cash":
+		}
+		case "cash": {
+			// cash:<acc>:<stateDate>[@<ver>]
 			need(3);
+			const [stateDate, ver] = splitAt(parts[2] as string);
 			return {
 				kind,
 				accountId: dec(parts[1] as string),
-				stateDate: dec(parts[2] as string),
+				stateDate,
+				ver,
 			};
+		}
 		case "pf":
 			need(4);
 			return {
@@ -179,15 +220,22 @@ export function parseRef(r: Ref): RefParts {
 					] as const,
 				),
 			};
-		case "chg":
+		case "chg": {
+			// chg:<from>[@<fromAsOf>]:<to>[@<toAsOf>]:<SYM>:<field>
 			need(5);
+			const [from, fromAsOf] = splitAt(parts[1] as string);
+			const [to, toAsOf] = splitAt(parts[2] as string);
+			checkChgInstants(fromAsOf, toAsOf);
 			return {
 				kind,
-				from: dec(parts[1] as string),
-				to: dec(parts[2] as string),
+				from,
+				fromAsOf,
+				to,
+				toAsOf,
 				symbol: dec(parts[3] as string),
 				field: oneOf(parts[4] as string, ["unitsDelta", "valueDelta"] as const),
 			};
+		}
 		case "txn":
 			need(4);
 			return {

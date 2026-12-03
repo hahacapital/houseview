@@ -1,9 +1,15 @@
-import { decimalString, parseRef } from "@houseview/protocol";
+import { decimalString, parseRef, zUtc } from "@houseview/protocol";
 import type { Decimal } from "decimal.js";
+import { isoUtc } from "../time.js";
 import { readRunValue } from "./backtest.js";
 import type { ToolContext } from "./context.js";
 import { clean, MAX_TITLE } from "./data.js";
-import { portfolioChanges, portfolioGet } from "./portfolio.js";
+import {
+	type ChangeView,
+	changesAt,
+	portfolioChanges,
+	portfolioGet,
+} from "./portfolio.js";
 
 export class RefNotFound extends Error {
 	constructor(ref: string) {
@@ -15,6 +21,8 @@ export class RefNotFound extends Error {
 const str = (d: Decimal | null): string | null =>
 	d === null ? null : decimalString(d);
 
+const version = (ver: string | null) => (ver === null ? {} : { version: ver });
+
 /** Recomputes the value a ref points at, from the ledger, stores or run records. */
 export function resolveRef(
 	ctx: ToolContext,
@@ -23,9 +31,12 @@ export function resolveRef(
 	const p = parseRef(ref);
 	const miss = () => new RefNotFound(ref);
 	switch (p.kind) {
+		// An unversioned pos/cash ref (ver null, written before snapshots were
+		// versioned) reads the day's newest version: it may drift if the day
+		// was synced again after the answer that cited it.
 		case "pos": {
 			const snap = ctx.ledger
-				.readSnapshot(p.stateDate)
+				.readSnapshot(p.stateDate, version(p.ver))
 				?.find((s) => s.accountId === p.accountId);
 			const pos = snap?.positions.find((x) => x.symbol === p.symbol);
 			if (pos === undefined) throw miss();
@@ -33,7 +44,7 @@ export function resolveRef(
 		}
 		case "cash": {
 			const snap = ctx.ledger
-				.readSnapshot(p.stateDate)
+				.readSnapshot(p.stateDate, version(p.ver))
 				?.find((s) => s.accountId === p.accountId);
 			if (snap === undefined) throw miss();
 			return str(snap.cash);
@@ -65,9 +76,25 @@ export function resolveRef(
 			return h[p.field].value;
 		}
 		case "chg": {
-			const c = portfolioChanges(ctx, { from: p.from, to: p.to }).changes.find(
-				(x) => x.symbol === p.symbol,
-			);
+			let changes: ChangeView[];
+			if (p.fromAsOf !== null && p.toAsOf !== null) {
+				// Pinned: read the two portfolios at exactly those instants. An
+				// instant after now was never handed out and could still change.
+				const now = isoUtc(ctx.clock());
+				for (const t of [p.fromAsOf, p.toAsOf])
+					if (!zUtc.safeParse(t).success || t > now) throw miss();
+				changes = changesAt(ctx, {
+					from: p.from,
+					fromAsOf: p.fromAsOf,
+					to: p.to,
+					toAsOf: p.toAsOf,
+				});
+			} else {
+				// Unpinned (older) format: re-derives and re-clamps both instants
+				// from the dates, so it may drift.
+				changes = portfolioChanges(ctx, { from: p.from, to: p.to }).changes;
+			}
+			const c = changes.find((x) => x.symbol === p.symbol);
 			if (c === undefined) throw miss();
 			return c[p.field].value;
 		}
