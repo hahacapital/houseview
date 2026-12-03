@@ -217,3 +217,128 @@ export interface ConfigSnapshot {
 	limits: LimitsFile;
 	sources: SourcesFile;
 }
+
+// ---- config_propose changes (plan 6 〔我定〕20) ----
+
+const upsert = <T extends string, I extends z.ZodType>(target: T, item: I) =>
+	z.strictObject({
+		target: z.literal(target),
+		op: z.literal("upsert"),
+		item,
+	});
+const remove = <T extends string>(target: T) =>
+	z.strictObject({
+		target: z.literal(target),
+		op: z.literal("remove"),
+		id: zSlug,
+	});
+
+/**
+ * `set` values: given keys replace the current ones; nested objects merge
+ * key by key; null removes an optional key (or resets it to its default).
+ */
+export const zPushSet = z.strictObject({
+	channels: z
+		.strictObject({
+			telegram: z
+				.strictObject({
+					vault_entry: zVaultName.optional(),
+					chat_id: z
+						.string()
+						.regex(/^-?\d{1,20}$/)
+						.nullable()
+						.optional(),
+				})
+				.nullable()
+				.optional(),
+		})
+		.optional(),
+	quiet_hours: zQuietHours.nullable().optional(),
+	event_alerts: z
+		.strictObject({
+			enabled: z.boolean().optional(),
+			move_pct: z.number().positive().max(100).optional(),
+			symbols: z.array(zSymbol).max(100).nullable().optional(),
+		})
+		.optional(),
+});
+
+export const zLimitsSet = z.strictObject(LIMIT_FIELDS).partial();
+
+export const zSourcesSet = z.strictObject({
+	mock_scenario: zSlug.nullable().optional(),
+	extra_symbols: z.array(zSymbol).max(200).nullable().optional(),
+	fred: z.array(zFredId).max(200).nullable().optional(),
+});
+
+export const zConfigChange = z.union([
+	upsert("schedules", zSchedule),
+	remove("schedules"),
+	upsert("rules", zAlertRule),
+	remove("rules"),
+	upsert("sources.agent_connectors", zAgentConnector),
+	remove("sources.agent_connectors"),
+	z.strictObject({
+		target: z.literal("push"),
+		op: z.literal("set"),
+		values: zPushSet,
+	}),
+	z.strictObject({
+		target: z.literal("limits"),
+		op: z.literal("set"),
+		values: zLimitsSet,
+	}),
+	z.strictObject({
+		target: z.literal("sources"),
+		op: z.literal("set"),
+		values: zSourcesSet,
+	}),
+	z.strictObject({
+		target: z.enum(["vault_grant", "vault_revoke"]),
+		entry: zVaultName,
+		connector: z.string().min(1).max(80),
+	}),
+	z.strictObject({
+		target: z.literal("connector_install"),
+		connector_id: zSlug,
+		staging_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+		schedule_cron: zCron,
+	}),
+]);
+export type ConfigChange = z.infer<typeof zConfigChange>;
+export type ConfigTarget = ConfigChange["target"];
+
+// ---- preview ----
+
+export const zNextRun = z.object({
+	id: z.string(),
+	/** Local wall-clock time in the schedule's zone, "YYYY-MM-DD HH:MM". */
+	local: z.string(),
+	zone: z.string(),
+	utc: z.string(),
+	describe: z.string(),
+});
+
+export const zProposalPreview = z.object({
+	/** Chinese text to relay to the user as is. */
+	summary: z.string(),
+	/** Unified diff of the YAML before and after (≤200 lines). */
+	diff: z.string(),
+	next_runs: z.array(zNextRun),
+	cost: z.object({
+		/** This change's own monthly estimate. */
+		monthly_usd: z.string(),
+		/** Every scheduled run after the change. */
+		total_monthly_usd: z.string(),
+		basis: z.enum(["history", "default"]),
+		label: z.literal("估算"),
+	}),
+	uses_quota: z.boolean(),
+	loosens: z.array(z.string()),
+	test: z.object({
+		status: z.enum(["ok", "failed", "skipped"]),
+		detail: z.string(),
+	}),
+	warnings: z.array(z.string()),
+});
+export type ProposalPreview = z.infer<typeof zProposalPreview>;
