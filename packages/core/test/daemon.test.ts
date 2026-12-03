@@ -21,7 +21,7 @@ import { rpc as clientRpc, toolCallTimeoutMs } from "../src/daemon/client.js";
 import { AlreadyRunning, acquireLock } from "../src/daemon/lock.js";
 import { METHODS } from "../src/daemon/methods/index.js";
 import { type Daemon, startDaemon } from "../src/daemon/server.js";
-import type { DaemonServices } from "../src/daemon/services.js";
+import type { ConfigService, DaemonServices } from "../src/daemon/services.js";
 import { StateStore } from "../src/state/store.js";
 import { buildLedgerHome } from "./support/ledger-home.js";
 
@@ -892,7 +892,7 @@ describe("main-only groups and services", () => {
 						start: () => {
 							throw new Error("bad config");
 						},
-					},
+					} as unknown as ConfigService,
 				},
 			}),
 		).rejects.toThrow("bad config");
