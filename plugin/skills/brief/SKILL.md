@@ -10,7 +10,7 @@ description: 用户要简报、今天要关注什么、最近有什么新闻或�
 ## 流程
 
 1. 用 `portfolio_get` 拿到持仓和各自占比（`weight`，小数，0.042 写成 4.2%）。后面每条都要对到具体持仓。
-2. 用 `news_query` 查持仓标的最近 3 天的新闻：`symbols` 填持仓代码，`since` 写成 `YYYY-MM-DDTHH:MM:SSZ`（例如三天前的 `2026-11-30T00:00:00Z`），持仓多时把 `limit` 调大（最多 200）。
+2. 用 `news_query` 查持仓标的最近 3 天的新闻：`symbols` 填持仓代码，一次最多 50 个，持仓更多时分批查；`since` 取今天往前 3 天的 00:00:00Z，格式是 `YYYY-MM-DDTHH:MM:SSZ`（例如 `2026-11-30T00:00:00Z`）；持仓多时把 `limit` 调大（最多 200）。
    - 每条结果有 `source`、`symbols`、`title`、`summary`、`url`、`publishedAt`、`ref`。
    - `source` 是 `sec_edgar` 的是公司向 SEC 提交的 8-K 公告，标题里写了公告涉及的条目（例如 "Results of Operations and Financial Condition" 就是 Item 2.02 财报）；`yahoo_rss` 是媒体报道。
 3. 用 `calendar_query` 查接下来两周的财报：`start` 是今天，`end` 是 14 天后，都写成 `YYYY-MM-DD`，`symbols` 填持仓代码。
