@@ -39,6 +39,8 @@ export interface DataEngineOptions {
 	locateDir?: () => string;
 	/** Base environment for the child, before sanitizedEnv (default process.env). */
 	env?: NodeJS.ProcessEnv;
+	/** HOUSEVIEW_HOME, where the default command looks for the install marker. */
+	home?: string;
 }
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
@@ -70,9 +72,12 @@ export function findDataEngineDir(): string {
 	}
 }
 
-/** Variables the engine may see: locale, paths, temp dirs, and uv's own settings. */
+/**
+ * Variables the engine may see: locale, paths, temp dirs, uv's own settings, and CA
+ * certificate locations (uv needs them behind a corporate proxy; they hold no credentials).
+ */
 const ENV_ALLOW =
-	/^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_\w+|TZ|TMPDIR|TEMP|TMP|XDG_\w+|SYSTEMROOT|COMSPEC|UV_\w+)$/i;
+	/^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_\w+|TZ|TMPDIR|TEMP|TMP|XDG_\w+|SYSTEMROOT|COMSPEC|UV_\w+|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|NODE_EXTRA_CA_CERTS)$/i;
 /** A uv setting that carries a credential. */
 const UV_CREDENTIAL = /(_TOKEN|_PASSWORD|_KEY|_SECRET)$/i;
 
@@ -89,16 +94,28 @@ export function sanitizedEnv(
 	return out;
 }
 
+/** Written by the install once the engine's environment is synced (plan 5). */
+export function installMarkerPath(home: string): string {
+	return join(home, "runtime", ".installed");
+}
+
+/**
+ * `uv run` for the engine. After the install (marker present) it neither syncs nor
+ * touches the network at run time; before it, uv resolves the locked environment.
+ */
 export function defaultCommand(
 	dbPath: string,
 	locate: () => string = findDataEngineDir,
+	home?: string,
 ): string[] {
+	const installed = home !== undefined && existsSync(installMarkerPath(home));
 	return [
 		"uv",
 		"run",
 		"--project",
 		locate(),
 		"--frozen",
+		...(installed ? ["--no-sync", "--offline"] : []),
 		"--quiet",
 		"python",
 		"-m",
@@ -141,6 +158,7 @@ export class DataEngine {
 	private readonly deadlineMarginMs: number;
 	private readonly backoff: (n: number) => number;
 	private readonly env: NodeJS.ProcessEnv | undefined;
+	private readonly home: string | undefined;
 	private run: Running | null = null;
 	private nextId = 1;
 	private failures = 0;
@@ -158,6 +176,7 @@ export class DataEngine {
 		this.deadlineMarginMs = opts.deadlineMarginMs ?? DEADLINE_MARGIN_MS;
 		this.backoff = opts.restartBackoffMs ?? defaultBackoff;
 		this.env = opts.env;
+		this.home = opts.home;
 	}
 
 	/** Last 200 lines of the engine's stderr (never logged elsewhere). */
@@ -255,7 +274,7 @@ export class DataEngine {
 		}
 		let command: string[];
 		try {
-			this.command ??= defaultCommand(this.dbPath, this.locateDir);
+			this.command ??= defaultCommand(this.dbPath, this.locateDir, this.home);
 			command = this.command;
 		} catch {
 			throw new DataEngineUnavailable("无法启动");

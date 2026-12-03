@@ -201,6 +201,27 @@ export class StateStore {
 		return this.db.transaction(fn)();
 	}
 
+	/** Open or awaiting proposals at or past expires_at become expired; returns how many. */
+	expireProposals(): number {
+		const now = this.now();
+		return this.db
+			.prepare(
+				`UPDATE proposals SET status = 'expired', decided_at = ?
+				 WHERE status IN ('open', 'awaiting_confirmation') AND expires_at <= ?`,
+			)
+			.run(now, now).changes;
+	}
+
+	/** Delete applied, cancelled and expired proposals decided before `before`. */
+	deleteProposalsDecidedBefore(before: UtcString): number {
+		return this.db
+			.prepare(
+				`DELETE FROM proposals
+				 WHERE status IN ('applied', 'cancelled', 'expired') AND decided_at < ?`,
+			)
+			.run(before).changes;
+	}
+
 	inboxPut(source: string, eventKey: string, payload: unknown): boolean {
 		return q.inboxPut(this.db, this.now(), source, eventKey, payload);
 	}

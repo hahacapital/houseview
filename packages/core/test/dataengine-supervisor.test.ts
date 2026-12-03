@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -6,6 +8,7 @@ import {
 	DataEngineError,
 	DataEngineUnavailable,
 	DEADLINE_MARGIN_MS,
+	defaultCommand,
 	ENGINE_TOOL_MARGIN_MS,
 	sanitizedEnv,
 } from "../src/index.js";
@@ -201,6 +204,11 @@ describe("DataEngine supervisor", () => {
 			FRED_API_KEY: "e",
 			NODE_OPTIONS: "--require x",
 			HTTPS_PROXY: "http://u:p@proxy",
+			SSL_CERT_FILE: "/ca.pem",
+			SSL_CERT_DIR: "/ca",
+			REQUESTS_CA_BUNDLE: "/ca.pem",
+			NODE_EXTRA_CA_CERTS: "/ca.pem",
+			AWS_SECRET_ACCESS_KEY: "y",
 		});
 		expect(Object.keys(env).sort()).toEqual(
 			[
@@ -210,8 +218,12 @@ describe("DataEngine supervisor", () => {
 				"LC_ALL",
 				"LC_CTYPE",
 				"LOGNAME",
+				"NODE_EXTRA_CA_CERTS",
 				"PATH",
+				"REQUESTS_CA_BUNDLE",
 				"SHELL",
+				"SSL_CERT_DIR",
+				"SSL_CERT_FILE",
 				"SYSTEMROOT",
 				"TEMP",
 				"TMP",
@@ -224,6 +236,47 @@ describe("DataEngine supervisor", () => {
 				"XDG_CACHE_HOME",
 			].sort(),
 		);
+	});
+
+	it("keeps CA certificate variables and drops other secrets", () => {
+		expect(
+			sanitizedEnv({ SSL_CERT_FILE: "/x", AWS_SECRET_ACCESS_KEY: "y" }),
+		).toEqual({ SSL_CERT_FILE: "/x" });
+	});
+
+	describe("default command", () => {
+		let home: string;
+		afterEach(() => rmSync(home, { recursive: true, force: true }));
+		const locate = () => "/repo/dataengine";
+
+		it("resolves dependencies at run time when there is no install marker", () => {
+			home = mkdtempSync(join(tmpdir(), "hv-de-"));
+			const cmd = defaultCommand("/db", locate, home);
+			expect(cmd).not.toContain("--no-sync");
+			expect(cmd).not.toContain("--offline");
+			expect(defaultCommand("/db", locate)).toEqual(cmd);
+		});
+
+		it("runs offline without syncing once runtime/.installed exists", () => {
+			home = mkdtempSync(join(tmpdir(), "hv-de-"));
+			mkdirSync(join(home, "runtime"));
+			writeFileSync(join(home, "runtime", ".installed"), "");
+			expect(defaultCommand("/db", locate, home)).toEqual([
+				"uv",
+				"run",
+				"--project",
+				"/repo/dataengine",
+				"--frozen",
+				"--no-sync",
+				"--offline",
+				"--quiet",
+				"python",
+				"-m",
+				"houseview_dataengine",
+				"--db",
+				"/db",
+			]);
+		});
 	});
 
 	it("spawns the child with the sanitized base environment", async () => {
