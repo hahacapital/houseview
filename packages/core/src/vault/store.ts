@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import {
 	type VaultEntryMeta,
 	type VaultPutMeta,
+	zConnectorId,
 	zVaultEntryMeta,
 	zVaultName,
 	zVaultPutMeta,
@@ -316,7 +317,7 @@ export class VaultStore {
 	}
 
 	grant(name: string, connector: string): VaultEntryMeta {
-		zVaultName.parse(connector);
+		zConnectorId.parse(connector);
 		return this.setConnectors(name, (cs) =>
 			cs.includes(connector) ? cs : [...cs, connector].sort(),
 		);

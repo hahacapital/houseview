@@ -18,8 +18,14 @@ export const zVaultName = z
 		"名称只能用小写字母、数字、_ . -，最长 64",
 	);
 
-/** Connector ids that may be granted an entry (same alphabet as entry names). */
-export const zConnectorId = zVaultName;
+/**
+ * Connector ids that may be granted an entry: a built-in connector (same
+ * alphabet as entry names) or an agent-written one, `agent:<id>` (plan 6 I2).
+ */
+export const zConnectorId = z.union([
+	zVaultName,
+	z.string().regex(/^agent:[a-z0-9][a-z0-9_-]{0,63}$/),
+]);
 
 /**
  * Everything about an entry except its secret. Kept inside the encrypted file

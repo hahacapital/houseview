@@ -20,7 +20,7 @@ function spec(name: string) {
 }
 
 describe("tool specs", () => {
-	it("has exactly the 20 tools", () => {
+	it("has exactly the 22 tools", () => {
 		const names = TOOL_SPECS.map((t) => t.name);
 		expect([...names].sort()).toEqual(
 			[
@@ -32,6 +32,8 @@ describe("tool specs", () => {
 				"config_propose",
 				"config_show",
 				"config_undo",
+				"connector_propose",
+				"connector_test",
 				"news_query",
 				"portfolio_changes",
 				"portfolio_get",
