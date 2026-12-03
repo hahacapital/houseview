@@ -135,6 +135,27 @@ describe("codex user skills", () => {
 		expect(promptInputSkills(abs)).toEqual({
 			skills: [{ name: "x", root: "/u/me/.agents/skills" }],
 		});
+		// entries the parser cannot read fail closed instead of being dropped
+		const block = (entries: string) =>
+			JSON.stringify([
+				"<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow that is stored in a `SKILL.md` file.\n" +
+					`### Skill roots\n- \`r0\` = \`/w/.agents/skills\`\n### Available skills\n- houseview: d (file: r0/houseview/SKILL.md)\n${entries}\n</skills_instructions>`,
+			]);
+		// the intro's own "`SKILL.md`" (real codex wording) is not an entry
+		expect(promptInputSkills(block("")).skills).toEqual([
+			{ name: "houseview", root: "/w/.agents/skills" },
+		]);
+		expect(() =>
+			promptInputSkills(
+				block("- share: 第一行\n第二行 (file: r1/share/SKILL.md)"),
+			),
+		).toThrow(/解析不了/);
+		expect(() =>
+			promptInputSkills(block("- ns:share: d (file: r1/share/SKILL.md)")),
+		).toThrow(/解析不了/);
+		expect(() =>
+			promptInputSkills(block("- odd: d (file: /p/a)b/SKILL.md)")),
+		).toThrow(/解析不了/);
 		expect(promptInputSkills("[]")).toEqual({ skills: null });
 		expect(() => promptInputSkills("not json")).toThrow(/prompt-input/);
 	});

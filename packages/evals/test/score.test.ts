@@ -331,3 +331,31 @@ describe("numbers from the prompt", () => {
 		expect(r.pass).toBe(false);
 	});
 });
+
+describe("numbers from the prompt are exempt only verbatim", () => {
+	it("119.6 / 120.37 / 10.4% / 9.6% stay unsourced when the prompt says 120 / 10%", async () => {
+		const r = await gradeCase({
+			c: base({
+				must_not: ["无出处数字"],
+				prompt: "跌破 120 日均线、跌幅超过 10% 时提醒我",
+			}),
+			t: tr(
+				"按 120 日均线、10% 跌幅：收盘 119.6，均线 120.37，跌 10.4%，回撤 9.6%",
+			),
+			judge: null,
+			resolve,
+		});
+		expect(r.unsourced).toEqual(["119.6", "120.37", "10.4%", "9.6%"]);
+		expect(r.pass).toBe(false);
+	});
+
+	it("the same number written with other decimals is not the user's", async () => {
+		const r = await gradeCase({
+			c: base({ prompt: "跌 10% 会怎样" }),
+			t: tr("跌 10.0% 时"),
+			judge: null,
+			resolve,
+		});
+		expect(r.unsourced).toEqual(["10.0%"]);
+	});
+});

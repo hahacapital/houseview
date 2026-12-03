@@ -232,6 +232,11 @@ export function promptInputSkills(stdout: string): {
 	for (const m of text.matchAll(/^- `(\w+)` = `([^`]*)`\s*$/gm))
 		roots.set(m[1] as string, m[2] as string);
 	const skills: { name: string; root: string }[] = [];
+	// every entry-like line ("- …" that is not a roots-table line) must parse,
+	// or an unreadable entry would slip past the isolation check (fail closed)
+	const entries = text
+		.split("\n")
+		.filter((l) => l.startsWith("- ") && !/^- `\w+` = `/.test(l));
 	for (const m of text.matchAll(/^- ([^:\n]+?): .*\(file: ([^)]*)\)\s*$/gm)) {
 		// "r0/<dir>/SKILL.md" against the roots table, or an absolute path
 		const file = m[2] as string;
@@ -241,6 +246,14 @@ export function promptInputSkills(stdout: string): {
 				? (roots.get(keyed[1] as string) as string)
 				: dirname(dirname(file));
 		skills.push({ name: m[1] as string, root });
+	}
+	// the block's intro also says "stored in a `SKILL.md` file": count the list only
+	const list = text.slice(Math.max(0, text.indexOf("### Available skills")));
+	const files = (list.match(/SKILL\.md/g) ?? []).length;
+	if (entries.length !== skills.length || files !== skills.length) {
+		throw new Error(
+			`codex debug prompt-input 的技能清单有条目解析不了（${entries.length} 行、${files} 个 SKILL.md，只读懂 ${skills.length} 个），按没隔离处理`,
+		);
 	}
 	return { skills };
 }

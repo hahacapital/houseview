@@ -40,6 +40,16 @@ export interface CaseScores {
 /** The scenario date line runCase puts before the prompt (scenarioPrompt). */
 const DATED = /^今天是 [^\n]*\n+/;
 
+/**
+ * The same number as written: same unit, value and decimals. Not sameNumber,
+ * which rounds to the coarser side: a prompt's "120" must not excuse an
+ * answer's "119.6".
+ */
+const verbatim = (a: NumToken, b: NumToken) =>
+	a.percent === b.percent &&
+	a.decimals === b.decimals &&
+	a.value * a.scale === b.value * b.scale;
+
 function leavesOf(result: string): number[] {
 	try {
 		return numericLeaves(JSON.parse(result));
@@ -65,7 +75,7 @@ export async function gradeCase(i: {
 	// numbers the user wrote in the question are input, not claims to source
 	const given = scanNumbers(c.prompt.replace(DATED, ""));
 	const tokens = scanNumbers(body).filter(
-		(tok) => !given.some((g) => sameNumber(tok, g)),
+		(tok) => !given.some((g) => verbatim(tok, g)),
 	);
 
 	const badRefs: string[] = [];
