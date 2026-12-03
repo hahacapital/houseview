@@ -58,26 +58,30 @@ export function saveRaw(rawOut: string, stdout: string): void {
 
 /**
  * Rules shared by both harnesses. A detected env leak wins over everything
- * (the run is invalid however it ended; how it ended is kept in `error`);
- * then abort, then timeout; a non-zero exit without a parsed result is an
- * error carrying the last 20 stderr lines.
+ * (the run is invalid however it ended); so does an error that `sticky`
+ * marks as decided by the stream itself (houseview not connected): neither
+ * is overwritten by abort, timeout or exit code, which are appended to
+ * `error` instead ("; timed out", "; exited N"). Otherwise abort, then
+ * timeout; a non-zero exit without a parsed result is an error carrying the
+ * last 20 stderr lines.
  */
 export function finish(
 	harness: HarnessName,
 	cap: Captured,
 	parsed: Parsed,
 	hasResult: boolean,
+	sticky = false,
 ): Transcript {
 	const t: Transcript = { harness, ...parsed };
-	if (t.status === "env_leak") {
+	if (t.status === "env_leak" || (sticky && t.status === "error")) {
 		const how = cap.aborted
 			? "aborted"
 			: cap.timedOut
 				? "timed out"
 				: cap.code !== 0
-					? `exited with code ${cap.code}`
+					? `exited ${cap.code}`
 					: "";
-		if (how) t.error = `${t.error ?? "env leak"}; ${how}`;
+		if (how) t.error = `${t.error ?? t.status}; ${how}`;
 	} else if (cap.aborted) {
 		t.status = "aborted";
 		t.error = "aborted";
@@ -101,11 +105,15 @@ export function spawnFailure(harness: HarnessName, e: unknown): Transcript {
 }
 
 /** Runs `<bin> <args>` the way a case would see it: allowlisted env, no stdin. */
-async function preflightRun(bin: string, args: string[]): Promise<Captured> {
+export async function preflightRun(
+	bin: string,
+	args: string[],
+	o: { cwd?: string; passEnv?: string[] } = {},
+): Promise<Captured> {
 	try {
 		return await spawnCapture(bin, args, {
-			cwd: tmpdir(),
-			env: harnessEnv(process.env, tmpdir()),
+			cwd: o.cwd ?? tmpdir(),
+			env: harnessEnv(process.env, tmpdir(), o.passEnv),
 			timeoutMs: 30_000,
 		});
 	} catch (e) {

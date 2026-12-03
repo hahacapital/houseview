@@ -1,6 +1,7 @@
 import {
 	chmodSync,
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
@@ -9,7 +10,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { claudeHarness, codexHarness, type HarnessRun } from "../src/index.js";
+import {
+	claudeHarness,
+	codexHarness,
+	type HarnessRun,
+	pluginDir,
+} from "../src/index.js";
 
 const FIX = join(import.meta.dirname, "fixtures");
 
@@ -22,6 +28,7 @@ const m = process.env.REPLAY_MODE;
 if (m === "fail") { process.stderr.write("line1\\nfatal: boom\\n"); process.exit(2); }
 process.stdout.write(fs.readFileSync(process.env.REPLAY_FILE, "utf8"));
 if (m === "hang") setInterval(() => {}, 1000);
+if (m === "exit3") process.exit(3);
 `;
 
 let dir: string;
@@ -112,6 +119,34 @@ describe("claudeHarness.run", () => {
 		expect(t.error).toMatch(/aborted/);
 	}, 15_000);
 
+	it("a houseview connection error survives a timeout or an exit code", async () => {
+		const lines = readFileSync(join(FIX, "claude-stream.jsonl"), "utf8")
+			.split("\n")
+			.slice(0, 2);
+		const init = JSON.parse(lines[0] ?? "{}") as Record<string, unknown>;
+		init.mcp_servers = [{ name: "houseview", status: "failed" }];
+		lines[0] = JSON.stringify(init);
+		process.env.REPLAY_FILE = join(dir, "down.jsonl");
+		writeFileSync(process.env.REPLAY_FILE, `${lines.join("\n")}\n`);
+		process.env.REPLAY_MODE = "hang";
+		const t = await claudeHarness(bin).run(runOf({ timeoutMs: 500 }));
+		expect(t.status).toBe("error");
+		expect(t.error).toMatch(/houseview MCP server status "failed"/);
+		expect(t.error?.endsWith("; timed out")).toBe(true);
+		process.env.REPLAY_MODE = "exit3";
+		const t2 = await claudeHarness(bin).run(runOf());
+		expect(t2.status).toBe("error");
+		expect(t2.error?.endsWith("; exited 3")).toBe(true);
+	}, 15_000);
+
+	it("with the plugin: --plugin-dir and --tools Skill", async () => {
+		process.env.REPLAY_FILE = join(FIX, "claude-stream.jsonl");
+		await claudeHarness(bin).run(runOf({ pluginDir: "/repo/plugin" }));
+		const { args } = received();
+		expect(args[args.indexOf("--plugin-dir") + 1]).toBe("/repo/plugin");
+		expect(args[args.indexOf("--tools") + 1]).toBe("Skill");
+	});
+
 	it("timeout", async () => {
 		process.env.REPLAY_FILE = join(FIX, "claude-stream.jsonl");
 		process.env.REPLAY_MODE = "hang";
@@ -137,6 +172,27 @@ describe("codexHarness.run", () => {
 		expect(args[args.indexOf("-m") + 1]).toBe("gpt-6-luna");
 		const t2 = await codexHarness(bin).run(runOf({ model: "gpt-5.6-terra" }));
 		expect(t2.model).toBe("gpt-5.6-terra");
+	});
+
+	it("with the plugin: copies its skills into the workdir, skips user skills", async () => {
+		process.env.REPLAY_FILE = join(FIX, "codex-events.jsonl");
+		const roots = join(dir, "user-skills");
+		mkdirSync(join(roots, "share"), { recursive: true });
+		writeFileSync(join(roots, "share", "SKILL.md"), "x");
+		const work = join(dir, "work");
+		mkdirSync(work);
+		const t = await codexHarness(bin, undefined, { skillRoots: [roots] }).run(
+			runOf({ workdir: work, pluginDir: pluginDir() }),
+		);
+		expect(t.status).toBe("ok");
+		expect(
+			existsSync(join(work, ".agents", "skills", "houseview", "SKILL.md")),
+		).toBe(true);
+		const { args } = received();
+		expect(args).not.toContain("skills.include_instructions=false");
+		expect(args).toContain(
+			`skills.config=[{path=${JSON.stringify(join(roots, "share", "SKILL.md"))},enabled=false}]`,
+		);
 	});
 
 	it("estimated cost above budget -> over_budget", async () => {

@@ -256,3 +256,61 @@ describe("R12 fixes", () => {
 		expect(() => readResults(f)).toThrow(/第 2 行/);
 	});
 });
+
+describe("plugin fields", () => {
+	const withPlugin = (
+		runId: string,
+		plugin: boolean,
+		pluginSha: string | null,
+	) => ({
+		...header(runId),
+		plugin,
+		pluginSha,
+	});
+
+	it("old result files without plugin fields still read", () => {
+		const f = write("20260901T000000Z-claude.jsonl", [
+			header("old"),
+			kase("x", 1, true),
+			END,
+		]);
+		const r = readResults(f);
+		expect(r.header.plugin).toBe(false);
+		expect(r.header.pluginSha).toBeNull();
+	});
+
+	it("compare notes a plugin change", () => {
+		const a = write("20260902T000000Z-claude.jsonl", [
+			withPlugin("a", true, "0123456789abcdef"),
+			kase("x", 1, true),
+			END,
+		]);
+		const b = write("20260903T000000Z-claude.jsonl", [
+			withPlugin("b", true, "fedcba9876543210"),
+			kase("x", 1, true),
+			END,
+		]);
+		const text = formatComparison(compareRuns(a, b));
+		expect(text).toContain("插件内容变了");
+		expect(text).not.toContain("一边带插件一边不带");
+		expect(formatComparison(compareRuns(a, a))).not.toContain("插件");
+	});
+
+	it("compare notes one side without the plugin, but still compares", () => {
+		const a = write("20260904T000000Z-claude.jsonl", [
+			header("a"),
+			kase("x", 0.5, false),
+			END,
+		]);
+		const b = write("20260905T000000Z-claude.jsonl", [
+			withPlugin("b", true, "0123456789abcdef"),
+			kase("x", 1, true),
+			END,
+		]);
+		const c = compareRuns(a, b);
+		expect(c.improved.map((r) => r.id)).toEqual(["x"]);
+		const text = formatComparison(c);
+		expect(text).toContain("一边带插件一边不带，分数差异主要来自插件");
+		expect(text).not.toContain("插件内容变了");
+	});
+});

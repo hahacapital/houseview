@@ -255,3 +255,60 @@ describe("parseCodexEvents", () => {
 		expect(t.error).toMatch(/usage limit reached/);
 	});
 });
+
+describe("codex with the plugin", () => {
+	const skills = [
+		"/u/me/.agents/skills/share/SKILL.md",
+		'/u/me/.agents/skills/q"x/SKILL.md',
+	];
+	it("drops include_instructions=false, turns off bundled and every user skill", () => {
+		const a = codexArgs({ ...run, pluginDir: "/repo/plugin" }, skills);
+		expect(a).not.toContain("skills.include_instructions=false");
+		const tail = a.slice(a.indexOf("view_image") + 1);
+		expect(tail).toEqual([
+			"-c",
+			'web_search="disabled"',
+			"-c",
+			"skills.bundled.enabled=false",
+			"-c",
+			'skills.config=[{path="/u/me/.agents/skills/share/SKILL.md",enabled=false},{path="/u/me/.agents/skills/q\\"x/SKILL.md",enabled=false}]',
+			"-m",
+			"gpt-6-luna",
+			"--",
+			"CPI 最近怎么样？",
+		]);
+		// without the plugin: unchanged, the user skills are not listed
+		expect(codexArgs(run, skills)).toEqual(codexArgs(run));
+		expect(codexArgs(run)).toContain("skills.include_instructions=false");
+	});
+});
+
+describe("codex item types", () => {
+	const { codex: prices } = loadPrices(PRICES);
+	const withItem = (item: Record<string, unknown>) => {
+		const lines = events.trim().split("\n");
+		lines.splice(5, 0, JSON.stringify({ type: "item.completed", item }));
+		return lines.join("\n");
+	};
+
+	it("unknown item types are env_leak naming the type", () => {
+		const t = parseCodexEvents(
+			withItem({ id: "item_7", type: "collab_tool_call" }),
+			prices,
+			"gpt-6-luna",
+		);
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toContain("collab_tool_call");
+	});
+
+	it("reasoning, todo_list and error items are fine", () => {
+		for (const type of ["reasoning", "todo_list", "error"]) {
+			const t = parseCodexEvents(
+				withItem({ id: "item_7", type, text: "x" }),
+				prices,
+				"gpt-6-luna",
+			);
+			expect(t.status, type).toBe("ok");
+		}
+	});
+});

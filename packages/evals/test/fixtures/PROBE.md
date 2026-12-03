@@ -190,3 +190,10 @@ claude 7 次调用共约 $0.28（run3、run4 各约 $0.13，因为不带 `--stri
 - **claude `--tools` / `--allowedTools`（F3、F4、F5）**：评测里**不要**去掉 `--strict-mcp-config`（F3：去掉后 claude.ai 连接器全进来，约 +$0.13/次）。现有 `--strict-mcp-config --mcp-config <文件>` 保持，工具前缀仍是 `mcp__houseview__`，`--allowedTools mcp__houseview`；要让评测加载技能，加 `--plugin-dir`（只带技能，MCP 仍走 `--mcp-config`）并把 `--tools ""` 改成 `--tools Skill`。要测插件自带 MCP 的话：`--allowedTools mcp__plugin_<插件名>_houseview`，同时承担上面的泄漏。`isolationProblems`、`houseviewProblems`、`parse` 要放行 `source` 为 `@inline` 的插件和 `Skill` 工具调用（现在会判 env_leak 和 shell）。技能是否生效看 stream 里的 `Skill` tool_use 和 `Base directory for this skill`，不要看答案里的 canary。
 - **codex 技能加载方式（F7）**：用 (d)：`-c skills.bundled.enabled=false` 加按目录枚举生成的 `skills.config=[{path=...,enabled=false},...]`，保留 `skills.include_instructions` 默认（true）；探针只验证了 `prompt-input`，Task 7 要做一次真跑确认。不能用 `include_instructions=false`（会连 houseview 的技能一起删掉）。
 - **codex 启动失败怎么检测（F8）**：事件流和 stderr 都没有信号、退出码 0；只能靠期望工具没被调用判断，或者在预检里单独跑一次必须调用 houseview 工具的探测。
+
+### Task 7 怎么落地（2026-12-03，没有调用模型）
+
+- **claude**：按上面的取舍，评测保留 `--strict-mcp-config --mcp-config <文件>`，文件里的 `houseview` 服务是插件的打包文件 `node plugin/server/houseview-mcp.mjs`（带不带插件都一样），工具前缀仍是 `mcp__houseview__`、`--allowedTools mcp__houseview`；带插件时再加 `--plugin-dir plugin` 和 `--tools Skill`。插件自带的 MCP 服务被 strict 挡掉，这是有意的：不带 strict 会把账号的 claude.ai 连接器放进来（F3）。隔离检查只放行 `path` 指向 `plugin/`、`source` 以 `@inline` 结尾的 `houseview` 插件，`Skill` 工具，以及 `houseview:` 开头的技能加载；其他插件、技能都判 `env_leak`。
+- **codex**：用 F7 的 (d)。每次运行先在临时工作目录里跑一次 `codex debug prompt-input`（同一套 `--disable`/`-c`，不带 MCP 覆盖），技能清单必须正好是插件的 5 个、都在工作目录的 `.agents/skills` 下，否则不开跑。用一个复制了 `~/.agents/skills`、`~/.codex/skills` 的临时 HOME 对真 codex 0.173.0 核对过：带 `skills.config` 只剩 backtest、brief、event-impact、houseview、portfolio；不带时多出 `~/.agents/skills` 的 9 个。
+- **没解决**：codex 关了 `shell_tool`（读不了本地文件），模型只看得到技能清单里的 description，看不到 SKILL.md 正文；`prompt-input` 里提到 `$houseview` 也没有注入正文。codex 真跑时技能正文有没有进上下文，要在 Task 10 的真跑里看。
+- **MCP 启动失败（F8）**：逐个用例判断不了，改成每次运行前用 MCP 客户端连一次打包文件、列工具，失败就报 `houseview MCP 没启动` 并不开跑。

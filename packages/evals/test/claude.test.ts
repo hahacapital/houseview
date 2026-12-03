@@ -360,3 +360,171 @@ describe("parseClaudeStream", () => {
 		});
 	});
 });
+
+describe("claude with the plugin", () => {
+	const PLUGIN = "/repo/plugin";
+	const prun: HarnessRun = { ...run, pluginDir: PLUGIN };
+	const pluginInit = (o: Record<string, unknown>) => {
+		(o.plugins as unknown[]).push({
+			name: "houseview",
+			path: PLUGIN,
+			source: "houseview@inline",
+		});
+		(o.tools as unknown[]).push("Skill");
+	};
+	const skillUse = (skill: string) =>
+		[
+			JSON.stringify({
+				type: "assistant",
+				message: {
+					model: "claude-haiku-5-5",
+					content: [
+						{ type: "tool_use", id: "sk1", name: "Skill", input: { skill } },
+					],
+				},
+			}),
+			JSON.stringify({
+				type: "user",
+				message: {
+					content: [
+						{
+							type: "tool_result",
+							tool_use_id: "sk1",
+							content: `Launching skill: ${skill}`,
+						},
+					],
+				},
+			}),
+			JSON.stringify({
+				type: "user",
+				message: {
+					content: [
+						{
+							type: "text",
+							text: "Base directory for this skill: /repo/plugin/skills/x\n\n正文",
+						},
+					],
+				},
+			}),
+		].join("\n");
+	const hook = [
+		{
+			type: "system",
+			subtype: "hook_started",
+			hook_name: "SessionStart:startup",
+			hook_event: "SessionStart",
+		},
+		{
+			type: "system",
+			subtype: "hook_response",
+			hook_name: "SessionStart:startup",
+			hook_event: "SessionStart",
+			output: "规则",
+		},
+	]
+		.map((e) => JSON.stringify(e))
+		.join("\n");
+	/** init with the plugin, a hook before it, a Skill load after it */
+	const withPlugin = (skill = "houseview:portfolio", f = pluginInit) => {
+		const lines = edit("system", f).split("\n");
+		lines.splice(1, 0, skillUse(skill));
+		return `${hook}\n${lines.join("\n")}`;
+	};
+
+	it("adds --plugin-dir and --tools Skill; keeps the strict MCP config", () => {
+		const a = claudeArgs(prun, "/tmp/cfg/mcp.json");
+		expect(a.slice(5, 17)).toEqual([
+			"--setting-sources",
+			"",
+			"--plugin-dir",
+			PLUGIN,
+			"--strict-mcp-config",
+			"--mcp-config",
+			"/tmp/cfg/mcp.json",
+			"--tools",
+			"Skill",
+			"--allowedTools",
+			"mcp__houseview",
+			"--permission-mode",
+		]);
+		expect(claudeArgs(run, "/c.json")).not.toContain("--plugin-dir");
+	});
+
+	it("one houseview plugin, its skill loads and hook: ok, skills recorded", () => {
+		const t = parseClaudeStream(withPlugin(), { pluginDir: PLUGIN });
+		expect(t.error).toBeUndefined();
+		expect(t.status).toBe("ok");
+		expect(t.shellCalls).toBe(0);
+		expect(t.skills).toEqual(["houseview:portfolio"]);
+		expect(t.toolCalls.map((c) => c.name)).toEqual(["series_search"]);
+	});
+
+	it("tools with the plugin prefix are normalized", () => {
+		const text = withPlugin()
+			.replaceAll("mcp__houseview__", "mcp__plugin_houseview_houseview__")
+			.replace(
+				'"name":"houseview","status"',
+				'"name":"plugin:houseview:houseview","status"',
+			);
+		const t = parseClaudeStream(text, { pluginDir: PLUGIN });
+		expect(t.error).toBeUndefined();
+		expect(t.status).toBe("ok");
+		expect(t.toolCalls.map((c) => c.name)).toEqual(["series_search"]);
+	});
+
+	it("a second plugin is env_leak", () => {
+		const t = parseClaudeStream(
+			withPlugin("houseview:portfolio", (o) => {
+				pluginInit(o);
+				(o.plugins as unknown[]).push({
+					name: "other",
+					path: "/home/me/other",
+					source: "other@inline",
+				});
+			}),
+			{ pluginDir: PLUGIN },
+		);
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/other/);
+	});
+
+	it("a houseview plugin from another directory is env_leak", () => {
+		const t = parseClaudeStream(
+			withPlugin("houseview:portfolio", (o) => {
+				(o.plugins as unknown[]).push({
+					name: "houseview",
+					path: "/home/me/.claude/plugins/houseview",
+					source: "houseview@market",
+				});
+				(o.tools as unknown[]).push("Skill");
+			}),
+			{ pluginDir: PLUGIN },
+		);
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/\/home\/me\/.claude\/plugins\/houseview/);
+	});
+
+	it("a skill outside houseview is env_leak naming it", () => {
+		const t = parseClaudeStream(withPlugin("dataviz"), { pluginDir: PLUGIN });
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/dataviz/);
+	});
+
+	it("plugin missing from init is an error, not a leak", () => {
+		const t = parseClaudeStream(
+			edit("system", (o) => {
+				(o.tools as unknown[]).push("Skill");
+			}),
+			{ pluginDir: PLUGIN },
+		);
+		expect(t.status).toBe("error");
+		expect(t.error).toMatch(/houseview plugin/);
+	});
+
+	it("without the plugin, Skill and the houseview plugin are leaks as before", () => {
+		const t = parseClaudeStream(withPlugin());
+		expect(t.status).toBe("env_leak");
+		expect(t.error).toMatch(/Skill/);
+		expect(t.error).toMatch(/houseview/);
+	});
+});

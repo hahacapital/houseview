@@ -154,6 +154,10 @@ const ENV_ALLOW = new Set([
 	"https_proxy",
 	"http_proxy",
 	"no_proxy",
+	// a corporate or proxy CA the vendor API is reached through
+	"NODE_EXTRA_CA_CERTS",
+	"SSL_CERT_FILE",
+	"SSL_CERT_DIR",
 ]);
 const allowed = (k: string) => ENV_ALLOW.has(k) || k.startsWith("LC_");
 

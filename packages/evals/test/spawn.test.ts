@@ -173,3 +173,19 @@ describe("harnessEnv", () => {
 		expect(harnessEnv(base, "/tmp/h").FAKE_MODE).toBeUndefined();
 	});
 });
+
+describe("harnessEnv CA settings", () => {
+	it("harnessEnv keeps CA settings", () => {
+		const env = harnessEnv(
+			{
+				NODE_EXTRA_CA_CERTS: "/etc/ca.pem",
+				SSL_CERT_FILE: "/etc/ssl/cert.pem",
+				SSL_CERT_DIR: "/etc/ssl/certs",
+			},
+			"/tmp/h",
+		);
+		expect(env.NODE_EXTRA_CA_CERTS).toBe("/etc/ca.pem");
+		expect(env.SSL_CERT_FILE).toBe("/etc/ssl/cert.pem");
+		expect(env.SSL_CERT_DIR).toBe("/etc/ssl/certs");
+	});
+});

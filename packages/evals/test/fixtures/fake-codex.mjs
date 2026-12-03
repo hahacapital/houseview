@@ -6,9 +6,13 @@
 //   FAKE_TOOL        tool to call (default portfolio_get)
 //   FAKE_MODE        hang | fail | leak (an extra MCP call on another server)
 //   FAKE_MODE_MATCH  apply FAKE_MODE only when the prompt contains this text
-//   FAKE_MARKER      file that gets one JSON line {kind, args, env, cwd} per invocation
-// `login status` always reports logged in.
-import { appendFileSync } from "node:fs";
+//   FAKE_EXTRA_SKILL a user skill `debug prompt-input` lists besides the workdir's
+//   FAKE_MARKER      file that gets one JSON line {kind, args, env, cwd, agentSkills} per invocation
+// `login status` always reports logged in. `debug prompt-input` prints a
+// skills block like codex's (PROBE.md 计划 5 F7): the skills in
+// <cwd>/.agents/skills unless skills.include_instructions=false.
+import { appendFileSync, existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -18,14 +22,52 @@ if (args[0] === "login" && args[1] === "status") {
 	process.exit(0);
 }
 const isVersion = args[0] === "--version" || args[0] === "version";
+const isPromptInput = args[0] === "debug" && args[1] === "prompt-input";
+const skillsDir = join(process.cwd(), ".agents", "skills");
+const agentSkills = existsSync(skillsDir)
+	? readdirSync(skillsDir).sort()
+	: undefined;
 if (process.env.FAKE_MARKER) {
 	appendFileSync(
 		process.env.FAKE_MARKER,
-		`${JSON.stringify({ kind: isVersion ? "version" : "run", args, env: process.env, cwd: process.cwd() })}\n`,
+		`${JSON.stringify({
+			kind: isVersion ? "version" : isPromptInput ? "prompt-input" : "run",
+			args,
+			env: process.env,
+			cwd: process.cwd(),
+			...(agentSkills ? { agentSkills } : {}),
+		})}\n`,
 	);
 }
 if (isVersion) {
 	console.log("fake 1.0");
+	process.exit(0);
+}
+if (isPromptInput) {
+	const blocks = [];
+	if (!args.includes("skills.include_instructions=false")) {
+		const lines = [
+			"<skills_instructions>",
+			"## Skills",
+			"### Skill roots",
+			`- \`r0\` = \`${skillsDir}\``,
+			"- `r1` = `/home/me/.agents/skills`",
+			"### Available skills",
+		];
+		for (const n of agentSkills ?? [])
+			lines.push(`- ${n}: 说明 (file: r0/${n}/SKILL.md)`);
+		if (process.env.FAKE_EXTRA_SKILL)
+			lines.push(
+				`- ${process.env.FAKE_EXTRA_SKILL}: 说明 (file: r1/${process.env.FAKE_EXTRA_SKILL}/SKILL.md)`,
+			);
+		lines.push("</skills_instructions>");
+		blocks.push({
+			type: "message",
+			role: "developer",
+			content: [{ type: "input_text", text: lines.join("\n") }],
+		});
+	}
+	console.log(JSON.stringify(blocks));
 	process.exit(0);
 }
 

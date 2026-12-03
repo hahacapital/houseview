@@ -1,8 +1,19 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+	cpSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { repoRoot } from "../paths.js";
+import { pluginSkillNames } from "../plugin.js";
 import { harnessEnv, spawnCapture } from "../spawn.js";
 import {
 	binVersion,
@@ -12,11 +23,18 @@ import {
 	jsonLines,
 	num,
 	type Parsed,
+	preflightRun,
 	rec,
 	saveRaw,
 	spawnFailure,
 } from "./common.js";
-import type { Harness, HarnessRun, ToolCall, Transcript } from "./types.js";
+import type {
+	Harness,
+	HarnessRun,
+	PreflightOptions,
+	ToolCall,
+	Transcript,
+} from "./types.js";
 
 export interface PriceTable {
 	[model: string]: {
@@ -72,13 +90,45 @@ const DISABLED_FEATURES = [
 	"shell_tool",
 	"view_image",
 ];
-const ISOLATION_CONFIG = [
-	"skills.include_instructions=false",
-	'web_search="disabled"',
-];
+/**
+ * Skill settings. Without the plugin: no skills at all. With it (PROBE.md
+ * 计划 5 F7, variant d): the plugin's skills sit in the workdir's
+ * `.agents/skills`, `skills.include_instructions` keeps its default (false
+ * would drop those too), the bundled system skills are off, and every user
+ * skill found under userSkillRoots() is turned off by path.
+ */
+function skillConfig(plugin: boolean, userSkills: readonly string[]): string[] {
+	if (!plugin) return ["skills.include_instructions=false"];
+	return [
+		"skills.bundled.enabled=false",
+		`skills.config=[${userSkills.map((p) => `{path=${toml(p)},enabled=false}`).join(",")}]`,
+	];
+}
 
-/** Flag set verified against codex in PROBE.md, in order. */
-export function codexArgs(r: HarnessRun): string[] {
+/** Everything that keeps codex to houseview, shared by exec and the skills preflight. */
+function isolationArgs(
+	plugin: boolean,
+	userSkills: readonly string[],
+): string[] {
+	return [
+		// --ignore-user-config leaves account apps (codex_apps MCP), plugins,
+		// hooks, user skills and web search on (smoke run, 2026-12-02)
+		...DISABLED_FEATURES.flatMap((f) => ["--disable", f]),
+		...(plugin
+			? ['web_search="disabled"', ...skillConfig(true, userSkills)]
+			: [...skillConfig(false, userSkills), 'web_search="disabled"']
+		).flatMap((kv) => ["-c", kv]),
+	];
+}
+
+/**
+ * Flag set verified against codex in PROBE.md, in order. `userSkills` are
+ * the SKILL.md paths to turn off when running with the plugin.
+ */
+export function codexArgs(
+	r: HarnessRun,
+	userSkills: readonly string[] = [],
+): string[] {
 	const a = [
 		"exec",
 		"--json",
@@ -101,14 +151,109 @@ export function codexArgs(r: HarnessRun): string[] {
 		'mcp_servers.houseview.default_tools_approval_mode="approve"',
 		"-c",
 		'approval_policy="never"',
-		// --ignore-user-config leaves account apps (codex_apps MCP), plugins,
-		// hooks, user skills and web search on (smoke run, 2026-12-02)
-		...DISABLED_FEATURES.flatMap((f) => ["--disable", f]),
-		...ISOLATION_CONFIG.flatMap((kv) => ["-c", kv]),
+		...isolationArgs(r.pluginDir !== undefined, userSkills),
 	];
 	if (r.model) a.push("-m", r.model);
 	a.push("--", r.prompt);
 	return a;
+}
+
+/**
+ * Where codex finds user and admin skills (PROBE.md 计划 5 F7). The bundled
+ * ones under `<codex home>/skills/.system` are listed too: turning them off
+ * by path as well as by `skills.bundled.enabled=false` does no harm.
+ */
+export function userSkillRoots(env: NodeJS.ProcessEnv = process.env): string[] {
+	const home = env.HOME ?? "";
+	const codexHome = env.CODEX_HOME || join(home, ".codex");
+	return [
+		join(home, ".agents", "skills"),
+		join(codexHome, "skills"),
+		"/etc/codex/skills",
+	];
+}
+
+/** Every SKILL.md under `roots` (read only; nested and hidden dirs too), sorted. */
+export function enumerateUserSkills(roots: readonly string[]): string[] {
+	const out: string[] = [];
+	const walk = (d: string, depth: number): void => {
+		let names: string[];
+		try {
+			names = readdirSync(d);
+		} catch {
+			return; // missing or unreadable root
+		}
+		for (const n of names) {
+			const p = join(d, n);
+			let st: ReturnType<typeof statSync>;
+			try {
+				st = statSync(p);
+			} catch {
+				continue;
+			}
+			if (st.isDirectory()) {
+				if (depth < 6) walk(p, depth + 1);
+			} else if (n === "SKILL.md") out.push(p);
+		}
+	};
+	for (const r of roots) walk(r, 0);
+	return out.sort();
+}
+
+/**
+ * The skills `codex debug prompt-input` shows the model: the entries of the
+ * `<skills_instructions>` block, each with its skill root expanded. `skills`
+ * is null when the block is missing. Throws on output that is not JSON.
+ */
+export function promptInputSkills(stdout: string): {
+	skills: { name: string; root: string }[] | null;
+} {
+	let v: unknown;
+	try {
+		v = JSON.parse(stdout);
+	} catch {
+		throw new Error("codex debug prompt-input did not print JSON");
+	}
+	let block: string | null = null;
+	const walk = (x: unknown): void => {
+		if (block !== null) return;
+		if (typeof x === "string") {
+			const m = /<skills_instructions>([\s\S]*?)<\/skills_instructions>/.exec(
+				x,
+			);
+			if (m) block = m[1] ?? "";
+		} else if (Array.isArray(x)) x.forEach(walk);
+		else if (x && typeof x === "object") Object.values(x).forEach(walk);
+	};
+	walk(v);
+	if (block === null) return { skills: null };
+	const text: string = block;
+	const roots = new Map<string, string>();
+	for (const m of text.matchAll(/^- `(\w+)` = `([^`]*)`\s*$/gm))
+		roots.set(m[1] as string, m[2] as string);
+	const skills: { name: string; root: string }[] = [];
+	for (const m of text.matchAll(
+		/^- ([^:\n]+?): .*\(file: (\w+)\/[^)]*\)\s*$/gm,
+	)) {
+		const key = m[2] as string;
+		skills.push({ name: m[1] as string, root: roots.get(key) ?? key });
+	}
+	return { skills };
+}
+
+const canon = (p: string) => {
+	try {
+		return realpathSync(p);
+	} catch {
+		return resolve(p);
+	}
+};
+
+/** Puts the plugin's skills where codex finds them: `<workdir>/.agents/skills`. */
+function installSkills(pluginDir: string, workdir: string): void {
+	const dest = join(workdir, ".agents", "skills");
+	mkdirSync(dest, { recursive: true });
+	cpSync(join(pluginDir, "skills"), dest, { recursive: true });
 }
 
 /**
@@ -117,6 +262,17 @@ export function codexArgs(r: HarnessRun): string[] {
  * environment, a web search the live web, both outside the frozen snapshot.
  */
 const SHELL_ITEMS = new Set(["command_execution", "file_change", "web_search"]);
+/**
+ * Item types that are not a tool use. Any type not listed here, nor an
+ * `mcp_tool_call` to houseview, is a leak too (fail closed): codex keeps
+ * adding item types (collab_tool_call, ...) that reach outside the case.
+ */
+const QUIET_ITEMS = new Set([
+	"agent_message",
+	"reasoning",
+	"todo_list",
+	"error",
+]);
 
 function mcpCall(item: Record<string, unknown>): ToolCall {
 	const res = rec(item.result);
@@ -169,7 +325,10 @@ function parse(
 			if (item.type === "mcp_tool_call" && item.server !== "houseview") {
 				leaked.add(`${String(item.server)}.${String(item.tool)}`);
 			}
-			if (SHELL_ITEMS.has(String(item.type))) leaked.add(String(item.type));
+			const type = String(item.type);
+			if (SHELL_ITEMS.has(type)) leaked.add(type);
+			else if (type !== "mcp_tool_call" && !QUIET_ITEMS.has(type))
+				leaked.add(`unknown item type ${type}`);
 			if (
 				ev.type === "item.completed" &&
 				item.type === "agent_message" &&
@@ -195,7 +354,7 @@ function parse(
 		if (item.type === "mcp_tool_call") {
 			if (item.server === "houseview") t.toolCalls.push(mcpCall(item));
 			else t.shellCalls++;
-		} else if (SHELL_ITEMS.has(String(item.type))) {
+		} else if (!QUIET_ITEMS.has(String(item.type))) {
 			t.shellCalls++;
 		}
 	}
@@ -247,11 +406,66 @@ export function defaultPricesFile(): string {
 export function codexHarness(
 	bin = "codex",
 	pricesFile = defaultPricesFile(),
+	o: {
+		/** where user skills are looked up; default userSkillRoots() */
+		skillRoots?: string[];
+	} = {},
 ): Harness {
+	const userSkills = () =>
+		enumerateUserSkills(o.skillRoots ?? userSkillRoots());
+
+	/**
+	 * With the plugin, the skills the model would see must be exactly the
+	 * plugin's (F7 verified the switches only through prompt-input). Runs
+	 * `codex debug prompt-input` (no model call) with the same isolation
+	 * flags in a throwaway workdir holding the plugin's skills. The MCP
+	 * overrides are left out: prompt-input would start the server, which has
+	 * its own preflight (checkHouseviewMcp).
+	 */
+	async function skillsPreflight(pluginDir: string, passEnv?: string[]) {
+		const tmp = mkdtempSync(join(tmpdir(), "hv-codex-skills-"));
+		try {
+			const work = join(tmp, "work");
+			installSkills(pluginDir, work);
+			const cap = await preflightRun(
+				bin,
+				["debug", "prompt-input", ...isolationArgs(true, userSkills())],
+				{ cwd: work, ...(passEnv ? { passEnv } : {}) },
+			);
+			if (cap.code !== 0)
+				throw new Error(
+					`codex debug prompt-input 失败（退出码 ${cap.code}${cap.timedOut ? "，超时" : ""}）`,
+				);
+			const { skills } = promptInputSkills(cap.stdout);
+			const want = pluginSkillNames(pluginDir);
+			const mine = canon(join(work, ".agents", "skills"));
+			const listed = skills ?? [];
+			const extra = listed
+				.filter((k) => canon(k.root) !== mine || !want.includes(k.name))
+				.map((k) => `${k.name}（${k.root}）`);
+			const missing = want.filter((n) => !listed.some((k) => k.name === n));
+			if (extra.length > 0 || missing.length > 0) {
+				throw new Error(
+					[
+						"codex 的技能隔离没生效，评测没有开始",
+						extra.length > 0 ? `多出的技能：${extra.join("，")}` : "",
+						missing.length > 0
+							? `缺少 houseview 的技能：${missing.join("，")}`
+							: "",
+					]
+						.filter(Boolean)
+						.join("；"),
+				);
+			}
+		} finally {
+			rmSync(tmp, { recursive: true, force: true });
+		}
+	}
+
 	return {
 		name: "codex",
 		version: () => binVersion(bin),
-		async preflight(model?: string): Promise<void> {
+		async preflight(model?: string, p: PreflightOptions = {}): Promise<void> {
 			// a model without a price has no cost estimate, so no budget either
 			const prices = loadPrices(pricesFile);
 			const m = model ?? prices.default_model;
@@ -267,6 +481,7 @@ export function codexHarness(
 				(cap) => cap.code === 0,
 				"codex login",
 			);
+			if (p.pluginDir) await skillsPreflight(p.pluginDir, p.passEnv);
 		},
 		async run(r: HarnessRun): Promise<Transcript> {
 			let prices: ReturnType<typeof loadPrices>;
@@ -283,16 +498,24 @@ export function codexHarness(
 			const model = r.model ?? prices.default_model;
 			let cap: Awaited<ReturnType<typeof spawnCapture>>;
 			try {
-				cap = await spawnCapture(bin, codexArgs({ ...r, model }), {
-					cwd: r.workdir,
-					env: harnessEnv(process.env, r.caseHome, r.passEnv),
-					timeoutMs: r.timeoutMs,
-					signal: r.signal,
-				});
+				if (r.pluginDir) installSkills(r.pluginDir, r.workdir);
+				cap = await spawnCapture(
+					bin,
+					codexArgs({ ...r, model }, r.pluginDir ? userSkills() : []),
+					{
+						cwd: r.workdir,
+						env: harnessEnv(process.env, r.caseHome, r.passEnv),
+						timeoutMs: r.timeoutMs,
+						signal: r.signal,
+					},
+				);
 			} catch (e) {
 				return spawnFailure("codex", e);
 			}
 			saveRaw(r.rawOut, cap.stdout);
+			// a houseview MCP server that fails to start leaves no trace in
+			// the events, stderr or exit code (PROBE.md 计划 5 F8), so it
+			// cannot be told apart per case: runEval checks it once per run
 			const { t, hasResult } = parse(cap.stdout, prices.codex, model);
 			// codex has no spend cap of its own
 			if (t.status === "ok" && t.costUsd !== null && t.costUsd > r.budgetUsd) {
