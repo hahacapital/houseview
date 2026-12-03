@@ -1,10 +1,18 @@
-import { readFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	claudeArgs,
 	type HarnessRun,
 	parseClaudeStream,
+	skillReferencesPrompt,
 } from "../src/index.js";
 
 const FIX = join(import.meta.dirname, "fixtures");
@@ -448,6 +456,53 @@ describe("claude with the plugin", () => {
 			"--permission-mode",
 		]);
 		expect(claudeArgs(run, "/c.json")).not.toContain("--plugin-dir");
+	});
+
+	it("appends the skills' reference files to the system prompt", () => {
+		const a = claudeArgs(prun, "/tmp/cfg/mcp.json", "参考");
+		expect(a.slice(-5, -1)).toEqual([
+			"--no-session-persistence",
+			"--append-system-prompt",
+			"参考",
+			"--model",
+		]);
+		// not without the plugin, and not when there is nothing to append
+		expect(claudeArgs(run, "/c.json", "参考")).not.toContain(
+			"--append-system-prompt",
+		);
+		expect(claudeArgs(prun, "/c.json", "")).not.toContain(
+			"--append-system-prompt",
+		);
+	});
+
+	it("skillReferencesPrompt: every non-SKILL.md .md, under skill/file headings", () => {
+		const dir = mkdtempSync(join(tmpdir(), "hv-refs-"));
+		try {
+			const w = (rel: string, text: string) => {
+				mkdirSync(join(dir, "skills", rel, ".."), { recursive: true });
+				writeFileSync(join(dir, "skills", rel), text);
+			};
+			w("b/SKILL.md", "---\nname: b\n---\nbody");
+			w("b/ref.md", "\nB 参考\n");
+			w("b/notes.txt", "not markdown");
+			w("a/SKILL.md", "a");
+			w("a/z.md", "A z");
+			w("a/deep/x.md", "A deep");
+			w("c/SKILL.md", "c");
+			expect(skillReferencesPrompt(dir)).toBe(
+				[
+					"评测环境没有读文件的工具，下面预先给出 Houseview 技能的参考文件。",
+					"### a/deep/x.md\n\nA deep",
+					"### a/z.md\n\nA z",
+					"### b/ref.md\n\nB 参考",
+				].join("\n\n"),
+			);
+			rmSync(join(dir, "skills", "a"), { recursive: true });
+			rmSync(join(dir, "skills", "b"), { recursive: true });
+			expect(skillReferencesPrompt(dir)).toBe("");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("one houseview plugin, its skill loads and hook: ok, skills recorded", () => {

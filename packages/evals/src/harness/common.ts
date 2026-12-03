@@ -108,13 +108,13 @@ export function spawnFailure(harness: HarnessName, e: unknown): Transcript {
 export async function preflightRun(
 	bin: string,
 	args: string[],
-	o: { cwd?: string; passEnv?: string[] } = {},
+	o: { cwd?: string; passEnv?: string[]; timeoutMs?: number } = {},
 ): Promise<Captured> {
 	try {
 		return await spawnCapture(bin, args, {
 			cwd: o.cwd ?? tmpdir(),
 			env: harnessEnv(process.env, tmpdir(), o.passEnv),
-			timeoutMs: 30_000,
+			timeoutMs: o.timeoutMs ?? 30_000,
 		});
 	} catch (e) {
 		throw new Error(`cannot run "${bin}": ${(e as Error).message}`);

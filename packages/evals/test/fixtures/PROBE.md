@@ -203,3 +203,12 @@ claude 7 次调用共约 $0.28（run3、run4 各约 $0.13，因为不带 `--stri
 - 评测里 codex 关了 shell，真用时它是靠 shell 读 SKILL.md 的，这里读不了，所以只看得到技能的 description。办法：带插件时，工作目录 `.agents/skills` 旁边再写一个 `AGENTS.md`：一句说明，后面是每个技能去掉 frontmatter 的正文（`## 技能：<名>`）和它的附属文件（`### rule-reference.md`、`### reading-earnings.md`）。不带插件时不写。运行开始时打一行 `codex 评测没有 shell，技能正文通过工作目录的 AGENTS.md 预先提供`。
 - 用临时 HOME、`codex debug prompt-input` 和评测同一套 `--disable`/`-c` 核对过：工作目录的 `AGENTS.md` 会进提示词（出现在 `<INSTRUCTIONS>` 段），五个技能的标题、两个附属文件都在，末尾没被截。
 - 文档大小上限 `project_doc_max_bytes`：文件约 36 KB（19.5k 字符）。试过 20000 到 28000，在 26000 才出现末尾，可见 0.173.0 的计数方式不是简单的字节数；默认值现在刚好够用，但再加内容就会被截断，所以带插件时用 `-c project_doc_max_bytes=1048576` 放宽（只对评测这次运行，不带插件时不加）。
+
+### 终审修复（2026-12-03，claude 2.1.335，codex-cli 0.173.0；除标明的外没有调用模型）
+
+- **claude 读不到技能的参考文件**：带插件时 `--tools Skill`，模型能加载 SKILL.md，但没有 Read 工具，读不到 SKILL.md 指向的 `rule-reference.md`、`reading-earnings.md`（codex 是通过 AGENTS.md 拿到的）。现在带插件时把 `plugin/skills/*` 下 SKILL.md 以外的每个 `.md` 按 `### <技能>/<文件>` 拼起来，前面一句 `评测环境没有读文件的工具，下面预先给出 Houseview 技能的参考文件。`，用 `--append-system-prompt` 传进去（`claude --help` 确认有这个参数：Add text to the end of the default system prompt）。约 13 KB，作为一个命令行参数没问题。不带插件时不加。只用假 claude 测过参数，没有真跑。
+- **超大工具结果会写进真实的 `~/.claude/projects`**：20261203T230025Z 那次运行里，一个 `backtest_run` 结果约 6.2 万字符，claude 没把它放进上下文，而是存到 `~/.claude/projects/<工作目录的 slug>/<会话 id>/tool-results/….txt`，只给模型一个路径；**带 `--no-session-persistence` 也照写**。评测里模型没有读文件的工具，于是这条用例拿不到数字。结果文件里的这个路径已改成 `~` 开头。根本办法是让回测结果变小（比如净值曲线降采样、明细分页），记入待办；在那之前这类用例会在真实 home 下留文件。
+- **codex 预检 `codex debug prompt-input` 会启动用户配置的 MCP 服务**：它没有 `--ignore-user-config`，读真实的 `~/.codex/config.toml`。用真实 HOME、评测预检的同一套参数（`--disable` ×10、`web_search`、`project_doc_max_bytes`、`skills.bundled.enabled=false`、按路径关掉用户技能），在临时工作目录里跑（不调模型，`~/.codex` 没改）：
+  - 本机配置里只有一个 url 型 MCP 服务（notion）。运行 0.6 秒，退出码 0；期间 codex 连了 `mcp.notion.com:443`（208.103.161.x）和 `chatgpt.com:443`，还起了几个 `bash -lc`（读 `~/.bashrc` 的登录 shell，取环境变量）。输出里没有 notion 的工具。
+  - 再加一个 `-c mcp_servers.hvprobe.command=<脚本>`（脚本启动时写标记文件，然后 sleep）：标记文件写出来了，说明 stdio 型服务**会被启动**；运行 2.0 秒，退出时脚本被杀掉，没有残留进程。
+  - 结论：预检会连上/启动用户自己的 MCP 服务（只是启动和握手，不调模型）。服务慢的话耗时最多到它的启动超时，所以 prompt-input 的超时从通用的 30 秒单独放宽到 120 秒（`PROMPT_INPUT_TIMEOUT_MS`）。要彻底避免得按名字逐个 `-c mcp_servers.<名>.enabled=false`，没做。

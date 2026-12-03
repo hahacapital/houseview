@@ -9,10 +9,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { preflightRun } from "../src/harness/common.js";
 import {
 	claudeHarness,
 	codexHarness,
 	judgePreflight,
+	PROMPT_INPUT_TIMEOUT_MS,
 	pluginDir,
 } from "../src/index.js";
 
@@ -204,6 +206,37 @@ console.log(JSON.stringify([{ type: "message", role: "developer", content: [{ ty
 		await expect(
 			h.preflight(undefined, { pluginDir: pluginDir() }),
 		).rejects.toThrow(/share/);
+	});
+
+	it("prompt-input gets a generous timeout of its own (it starts the user's MCP servers)", async () => {
+		// PROBE.md 计划 5: prompt-input reads the real ~/.codex/config.toml and
+		// starts/connects its MCP servers, so it can take far longer than --version
+		expect(PROMPT_INPUT_TIMEOUT_MS).toBeGreaterThanOrEqual(120_000);
+		const slow = join(dir, "slow.cjs");
+		writeFileSync(
+			slow,
+			`#!/usr/bin/env node
+if (process.argv[2] === "login") { console.log("Logged in"); process.exit(0); }
+setTimeout(() => {}, 5000);
+`,
+		);
+		chmodSync(slow, 0o755);
+		const h = codexHarness(slow, prices(), {
+			skillRoots: [],
+			promptInputTimeoutMs: 300,
+		});
+		await expect(
+			h.preflight(undefined, { pluginDir: pluginDir() }),
+		).rejects.toThrow(/prompt-input 失败.*超时/);
+	});
+
+	it("preflightRun honours timeoutMs", async () => {
+		const cap = await preflightRun(
+			process.execPath,
+			["-e", "setTimeout(() => {}, 5000)"],
+			{ timeoutMs: 200 },
+		);
+		expect(cap.timedOut).toBe(true);
 	});
 
 	it("is skipped without the plugin", async () => {

@@ -483,12 +483,22 @@ export function defaultPricesFile(): string {
 	return join(repoRoot(), "evals", "prices.yaml");
 }
 
+/**
+ * `codex debug prompt-input` has no --ignore-user-config: it reads the real
+ * ~/.codex/config.toml and starts (stdio) or connects to (url) the user's MCP
+ * servers before printing (PROBE.md 计划 5). ~1–2 s here, but a slow server
+ * can take up to its startup timeout, so it gets far more than 30 s.
+ */
+export const PROMPT_INPUT_TIMEOUT_MS = 120_000;
+
 export function codexHarness(
 	bin = "codex",
 	pricesFile = defaultPricesFile(),
 	o: {
 		/** where user skills are looked up; default userSkillRoots() */
 		skillRoots?: string[];
+		/** default PROMPT_INPUT_TIMEOUT_MS */
+		promptInputTimeoutMs?: number;
 	} = {},
 ): Harness {
 	const userSkills = () =>
@@ -510,7 +520,11 @@ export function codexHarness(
 			const cap = await preflightRun(
 				bin,
 				["debug", "prompt-input", ...isolationArgs(true, userSkills())],
-				{ cwd: work, ...(passEnv ? { passEnv } : {}) },
+				{
+					cwd: work,
+					timeoutMs: o.promptInputTimeoutMs ?? PROMPT_INPUT_TIMEOUT_MS,
+					...(passEnv ? { passEnv } : {}),
+				},
 			);
 			if (cap.code !== 0)
 				throw new Error(

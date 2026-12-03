@@ -1,6 +1,14 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { harnessEnv, spawnCapture } from "../spawn.js";
 import {
 	binVersion,
@@ -36,7 +44,12 @@ const prefixOf = (name: string) => PREFIXES.find((p) => name.startsWith(p));
  * claude.ai connectors in), so the tool prefix stays `mcp__houseview__`.
  * `--tools Skill` is the least that lets the model load a skill.
  */
-export function claudeArgs(r: HarnessRun, mcpConfigPath: string): string[] {
+export function claudeArgs(
+	r: HarnessRun,
+	mcpConfigPath: string,
+	/** Plugin mode: text for --append-system-prompt (skillReferencesPrompt). */
+	appendSystemPrompt = "",
+): string[] {
 	const a = [
 		"-p",
 		r.prompt,
@@ -61,8 +74,42 @@ export function claudeArgs(r: HarnessRun, mcpConfigPath: string): string[] {
 		String(r.budgetUsd),
 		"--no-session-persistence",
 	];
+	if (r.pluginDir && appendSystemPrompt)
+		a.push("--append-system-prompt", appendSystemPrompt);
 	if (r.model) a.push("--model", r.model);
 	return a;
+}
+
+const REFERENCES_PREFACE =
+	"评测环境没有读文件的工具，下面预先给出 Houseview 技能的参考文件。";
+
+/**
+ * Plugin mode runs with `--tools Skill` only, so the model can load a SKILL.md
+ * but not read the reference files it points to (codex gets them in AGENTS.md).
+ * They go into the system prompt instead: every .md under `<pluginDir>/skills/*`
+ * other than SKILL.md, under `### <skill>/<file>`. "" when there are none.
+ */
+export function skillReferencesPrompt(pluginDir: string): string {
+	const root = join(pluginDir, "skills");
+	if (!existsSync(root)) return "";
+	const parts: string[] = [];
+	const walk = (d: string): void => {
+		for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) =>
+			a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+		)) {
+			const p = join(d, e.name);
+			if (e.isDirectory()) walk(p);
+			else if (e.isFile() && e.name.endsWith(".md") && e.name !== "SKILL.md")
+				parts.push(
+					`### ${relative(root, p).split(sep).join("/")}\n\n${readFileSync(p, "utf8").trim()}`,
+				);
+		}
+	};
+	for (const e of readdirSync(root, { withFileTypes: true }).sort((a, b) =>
+		a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+	))
+		if (e.isDirectory()) walk(join(root, e.name));
+	return parts.length > 0 ? [REFERENCES_PREFACE, ...parts].join("\n\n") : "";
 }
 
 /** A list field of init; missing or not an array is itself a problem. */
@@ -360,7 +407,8 @@ export function claudeHarness(bin = "claude"): Harness {
 				);
 				let cap: Awaited<ReturnType<typeof spawnCapture>>;
 				try {
-					cap = await spawnCapture(bin, claudeArgs(r, cfg), {
+					const refs = r.pluginDir ? skillReferencesPrompt(r.pluginDir) : "";
+					cap = await spawnCapture(bin, claudeArgs(r, cfg, refs), {
 						cwd: r.workdir,
 						env: harnessEnv(process.env, r.caseHome, r.passEnv),
 						timeoutMs: r.timeoutMs,

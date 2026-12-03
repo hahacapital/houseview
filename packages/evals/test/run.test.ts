@@ -636,6 +636,16 @@ describe("plugin mode", () => {
 		expect(args[args.indexOf("--tools") + 1]).toBe("Skill");
 		// the MCP server is the plugin's bundle, not the dev shim
 		expect(first?.mcp).toEqual(bundleCommand());
+		// no Read tool: the skills' reference files come in the system prompt
+		const sp = args[args.indexOf("--append-system-prompt") + 1] ?? "";
+		expect(sp).toContain("评测环境没有读文件的工具");
+		expect(sp).toContain("### backtest/rule-reference.md");
+		expect(sp).toContain(
+			readFileSync(
+				join(pluginDir(), "skills/backtest/rule-reference.md"),
+				"utf8",
+			).trim(),
+		);
 	}, 60_000);
 
 	it("claude with a second plugin is env_leak", async () => {
@@ -668,6 +678,7 @@ describe("plugin mode", () => {
 		expect(off.results[0]?.status).toBe("ok");
 		const last = runs().at(-1)?.args ?? [];
 		expect(last).not.toContain("--plugin-dir");
+		expect(last).not.toContain("--append-system-prompt");
 		expect(last[last.indexOf("--tools") + 1]).toBe("");
 	}, 60_000);
 
