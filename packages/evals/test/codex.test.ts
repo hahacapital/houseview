@@ -269,6 +269,8 @@ describe("codex with the plugin", () => {
 			"-c",
 			'web_search="disabled"',
 			"-c",
+			"project_doc_max_bytes=1048576",
+			"-c",
 			"skills.bundled.enabled=false",
 			"-c",
 			'skills.config=[{path="/u/me/.agents/skills/share/SKILL.md",enabled=false},{path="/u/me/.agents/skills/q\\"x/SKILL.md",enabled=false}]',

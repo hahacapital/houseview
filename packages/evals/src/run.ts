@@ -340,6 +340,8 @@ export async function runEval(o: EvalOptions): Promise<{
 		...(o.passEnv ? { passEnv: o.passEnv } : {}),
 	});
 	await mcpPreflight(o);
+	if (plugin && o.harness.name === "codex")
+		o.log("codex 评测没有 shell，技能正文通过工作目录的 AGENTS.md 预先提供");
 	if (o.judge) await judgePreflight(o.judgeBin);
 
 	const startedAt = now();

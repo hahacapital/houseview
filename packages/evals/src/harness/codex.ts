@@ -1,5 +1,6 @@
 import {
 	cpSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -7,9 +8,10 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { repoRoot } from "../paths.js";
@@ -105,6 +107,9 @@ function skillConfig(plugin: boolean, userSkills: readonly string[]): string[] {
 	];
 }
 
+/** Plugin mode only: AGENTS.md (the skill bodies) must not be truncated. */
+const PROJECT_DOC_MAX_BYTES = 1048576;
+
 /** Everything that keeps codex to houseview, shared by exec and the skills preflight. */
 function isolationArgs(
 	plugin: boolean,
@@ -115,7 +120,12 @@ function isolationArgs(
 		// hooks, user skills and web search on (smoke run, 2026-12-02)
 		...DISABLED_FEATURES.flatMap((f) => ["--disable", f]),
 		...(plugin
-			? ['web_search="disabled"', ...skillConfig(true, userSkills)]
+			? [
+					'web_search="disabled"',
+					// the skill bodies in AGENTS.md come to ~37 KB, over the 32 KiB default
+					`project_doc_max_bytes=${PROJECT_DOC_MAX_BYTES}`,
+					...skillConfig(true, userSkills),
+				]
 			: [...skillConfig(false, userSkills), 'web_search="disabled"']
 		).flatMap((kv) => ["-c", kv]),
 	];
@@ -266,11 +276,64 @@ const canon = (p: string) => {
 	}
 };
 
-/** Puts the plugin's skills where codex finds them: `<workdir>/.agents/skills`. */
+const AGENTS_PREFACE =
+	"评测环境没有 shell，下面预先给出 Houseview 插件各技能的正文（相当于你已经读过这些 SKILL.md）。";
+
+function skillFiles(dir: string): string[] {
+	const out: string[] = [];
+	const walk = (d: string): void => {
+		for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) =>
+			a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+		)) {
+			const p = join(d, e.name);
+			if (e.isDirectory()) walk(p);
+			else if (e.isFile()) out.push(p);
+		}
+	};
+	walk(dir);
+	return out;
+}
+
+const stripFrontmatter = (t: string) =>
+	t.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
+
+/**
+ * Codex runs here without a shell, so it cannot read SKILL.md the way it does
+ * in real use (PROBE.md 计划 5, Task 10 smoke run). The bodies go into the
+ * workdir's AGENTS.md instead: each skill under `## 技能：<name>`, its extra
+ * reference files under `### <file>`.
+ */
+function agentsMd(skillsDir: string): string {
+	const parts = [AGENTS_PREFACE];
+	const names = readdirSync(skillsDir, { withFileTypes: true })
+		.filter(
+			(e) => e.isDirectory() && existsSync(join(skillsDir, e.name, "SKILL.md")),
+		)
+		.map((e) => e.name)
+		.sort();
+	for (const n of names) {
+		const dir = join(skillsDir, n);
+		parts.push(
+			`## 技能：${n}\n\n${stripFrontmatter(readFileSync(join(dir, "SKILL.md"), "utf8"))}`,
+		);
+		for (const f of skillFiles(dir)) {
+			const rel = relative(dir, f).split(sep).join("/");
+			if (rel === "SKILL.md") continue;
+			parts.push(`### ${rel}\n\n${readFileSync(f, "utf8").trim()}`);
+		}
+	}
+	return `${parts.join("\n\n")}\n`;
+}
+
+/**
+ * Puts the plugin's skills where codex finds them (`<workdir>/.agents/skills`)
+ * and their bodies in `<workdir>/AGENTS.md`.
+ */
 function installSkills(pluginDir: string, workdir: string): void {
 	const dest = join(workdir, ".agents", "skills");
 	mkdirSync(dest, { recursive: true });
 	cpSync(join(pluginDir, "skills"), dest, { recursive: true });
+	writeFileSync(join(workdir, "AGENTS.md"), agentsMd(dest));
 }
 
 /**

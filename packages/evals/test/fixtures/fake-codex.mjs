@@ -11,7 +11,7 @@
 // `login status` always reports logged in. `debug prompt-input` prints a
 // skills block like codex's (PROBE.md 计划 5 F7): the skills in
 // <cwd>/.agents/skills unless skills.include_instructions=false.
-import { appendFileSync, existsSync, readdirSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -36,6 +36,9 @@ if (process.env.FAKE_MARKER) {
 			env: process.env,
 			cwd: process.cwd(),
 			...(agentSkills ? { agentSkills } : {}),
+			...(existsSync("AGENTS.md")
+				? { agentsMd: readFileSync("AGENTS.md", "utf8") }
+				: {}),
 		})}\n`,
 	);
 }

@@ -154,6 +154,7 @@ const runs = () =>
 							env: Record<string, string>;
 							cwd: string;
 							agentSkills?: string[];
+							agentsMd?: string;
 							mcp?: { command: string; args: string[] };
 						},
 				)
@@ -672,13 +673,32 @@ describe("plugin mode", () => {
 
 	it("codex loads only the houseview skills", async () => {
 		setup();
+		const logged: string[] = [];
 		const out = await runEval(
 			opts({
 				harness: codexHarness(FAKE_CODEX),
 				caseIds: ["t-case-a"],
 				judge: false,
+				log: (l) => logged.push(l),
 			}),
 		);
+		expect(logged[0]).toBe(
+			"codex 评测没有 shell，技能正文通过工作目录的 AGENTS.md 预先提供",
+		);
+		// claude and no-plugin runs print no such banner
+		const quiet: string[] = [];
+		await runEval(
+			opts({
+				harness: codexHarness(FAKE_CODEX),
+				caseIds: ["t-case-a"],
+				judge: false,
+				plugin: false,
+				log: (l) => quiet.push(l),
+			}),
+		);
+		expect(quiet.join("\n")).not.toContain("AGENTS.md");
+		expect(runs().at(-1)?.agentsMd).toBeUndefined();
+		expect(runs().at(-2)?.agentsMd).toContain("## 技能：houseview\n");
 		expect(out.results[0]?.status).toBe("ok");
 		expect(out.header.plugin).toBe(true);
 		const [r] = runs();

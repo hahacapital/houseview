@@ -15,6 +15,7 @@ import {
 	codexHarness,
 	type HarnessRun,
 	pluginDir,
+	pluginSkillNames,
 } from "../src/index.js";
 
 const FIX = join(import.meta.dirname, "fixtures");
@@ -193,6 +194,38 @@ describe("codexHarness.run", () => {
 		expect(args).toContain(
 			`skills.config=[{path=${JSON.stringify(join(roots, "share", "SKILL.md"))},enabled=false}]`,
 		);
+	});
+
+	it("with the plugin: AGENTS.md carries every skill body and reference file; raises the doc cap", async () => {
+		process.env.REPLAY_FILE = join(FIX, "codex-events.jsonl");
+		const work = join(dir, "work");
+		mkdirSync(work);
+		await codexHarness(bin, undefined, { skillRoots: [] }).run(
+			runOf({ workdir: work, pluginDir: pluginDir() }),
+		);
+		const md = readFileSync(join(work, "AGENTS.md"), "utf8");
+		expect(
+			md.startsWith(
+				"评测环境没有 shell，下面预先给出 Houseview 插件各技能的正文（相当于你已经读过这些 SKILL.md）。\n",
+			),
+		).toBe(true);
+		for (const n of pluginSkillNames(pluginDir()))
+			expect(md).toContain(`## 技能：${n}\n`);
+		expect(md).toContain("### rule-reference.md\n");
+		expect(md).toContain("### reading-earnings.md\n");
+		// frontmatter is stripped
+		expect(md).not.toMatch(/^name: /m);
+		expect(md).not.toMatch(/^description: /m);
+		expect(received().args).toContain("project_doc_max_bytes=1048576");
+	});
+
+	it("without the plugin: no AGENTS.md, no doc cap", async () => {
+		process.env.REPLAY_FILE = join(FIX, "codex-events.jsonl");
+		const work = join(dir, "work");
+		mkdirSync(work);
+		await codexHarness(bin).run(runOf({ workdir: work }));
+		expect(existsSync(join(work, "AGENTS.md"))).toBe(false);
+		expect(received().args.join(" ")).not.toContain("project_doc_max_bytes");
 	});
 
 	it("estimated cost above budget -> over_budget", async () => {

@@ -197,3 +197,9 @@ claude 7 次调用共约 $0.28（run3、run4 各约 $0.13，因为不带 `--stri
 - **codex**：用 F7 的 (d)。每次运行先在临时工作目录里跑一次 `codex debug prompt-input`（同一套 `--disable`/`-c`，不带 MCP 覆盖），技能清单必须正好是插件的 5 个、都在工作目录的 `.agents/skills` 下，否则不开跑。用一个复制了 `~/.agents/skills`、`~/.codex/skills` 的临时 HOME 对真 codex 0.173.0 核对过：带 `skills.config` 只剩 backtest、brief、event-impact、houseview、portfolio；不带时多出 `~/.agents/skills` 的 9 个。
 - **没解决**：codex 关了 `shell_tool`（读不了本地文件），模型只看得到技能清单里的 description，看不到 SKILL.md 正文；`prompt-input` 里提到 `$houseview` 也没有注入正文。codex 真跑时技能正文有没有进上下文，要在 Task 10 的真跑里看。
 - **MCP 启动失败（F8）**：逐个用例判断不了，改成每次运行前用 MCP 客户端连一次打包文件、列工具，失败就报 `houseview MCP 没启动` 并不开跑。
+
+### Task 10 冒烟之后：codex 的技能正文（2026-12-03，没有调用模型）
+
+- 评测里 codex 关了 shell，真用时它是靠 shell 读 SKILL.md 的，这里读不了，所以只看得到技能的 description。办法：带插件时，工作目录 `.agents/skills` 旁边再写一个 `AGENTS.md`：一句说明，后面是每个技能去掉 frontmatter 的正文（`## 技能：<名>`）和它的附属文件（`### rule-reference.md`、`### reading-earnings.md`）。不带插件时不写。运行开始时打一行 `codex 评测没有 shell，技能正文通过工作目录的 AGENTS.md 预先提供`。
+- 用临时 HOME、`codex debug prompt-input` 和评测同一套 `--disable`/`-c` 核对过：工作目录的 `AGENTS.md` 会进提示词（出现在 `<INSTRUCTIONS>` 段），五个技能的标题、两个附属文件都在，末尾没被截。
+- 文档大小上限 `project_doc_max_bytes`：文件约 36 KB（19.5k 字符）。试过 20000 到 28000，在 26000 才出现末尾，可见 0.173.0 的计数方式不是简单的字节数；默认值现在刚好够用，但再加内容就会被截断，所以带插件时用 `-c project_doc_max_bytes=1048576` 放宽（只对评测这次运行，不带插件时不加）。
