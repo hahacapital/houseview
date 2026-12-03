@@ -1,3 +1,4 @@
+import type { UtcString } from "@houseview/protocol";
 import { isoUtc } from "../time.js";
 import type { OutboxRow } from "./queues.js";
 import type { StateStore } from "./store.js";
@@ -13,6 +14,32 @@ export type OutboxHandler = (
 ) => Promise<void>;
 
 class Stopped extends Error {}
+
+/**
+ * Thrown by a handler to retry at a set time instead of the default backoff.
+ * `consumeTry: false` gives the claim's try back (the row was never really
+ * tried, e.g. the vault is locked), so waiting never exhausts the row.
+ */
+export class OutboxRetryAt extends Error {
+	readonly consumeTry: boolean;
+	constructor(
+		readonly at: UtcString,
+		message: string,
+		o: { consumeTry?: boolean } = {},
+	) {
+		super(message);
+		this.name = "OutboxRetryAt";
+		this.consumeTry = o.consumeTry ?? true;
+	}
+}
+
+/** Thrown by a handler when retrying cannot help: the row fails at once. */
+export class OutboxGiveUp extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "OutboxGiveUp";
+	}
+}
 
 export class OutboxDispatcher {
 	private readonly batch: number;
@@ -59,14 +86,24 @@ export class OutboxDispatcher {
 			} catch (e) {
 				if (e instanceof Stopped) break;
 				const msg = e instanceof Error ? e.message : String(e);
+				if (e instanceof OutboxRetryAt && !e.consumeTry) {
+					this.store.outboxRelease(row.id, msg, e.at);
+					continue;
+				}
+				if (e instanceof OutboxGiveUp) {
+					this.store.outboxFail(row.id, msg, null);
+					continue;
+				}
 				const retryAt =
 					row.tries >= MAX_TRIES
 						? null
-						: isoUtc(
-								this.store
-									.clockNow()
-									.plus({ seconds: this.backoffSec(row.tries) }),
-							);
+						: e instanceof OutboxRetryAt
+							? e.at
+							: isoUtc(
+									this.store
+										.clockNow()
+										.plus({ seconds: this.backoffSec(row.tries) }),
+								);
 				this.store.outboxFail(row.id, msg, retryAt);
 			}
 		}
