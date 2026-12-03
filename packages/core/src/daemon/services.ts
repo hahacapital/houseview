@@ -25,10 +25,9 @@ export interface DaemonModule {
 
 // Each part replaces its alias with an import of its own service type.
 
-export { ConfigService };
-
 /** Unlocked vault and secret provider (plan 6 part C). */
 export type { VaultService };
+export { ConfigService };
 
 /** Push channels, binding, caps and confirm buttons (plan 6 part D). */
 export type PushService = DaemonModule;
