@@ -123,9 +123,9 @@ test("mock sync reports sync and reconcile", async () => {
 		"no_baseline",
 		"no_baseline",
 	]);
-	expect(existsSync(join(home, "ledger", "positions", "2025-12-04.json"))).toBe(
-		true,
-	);
+	expect(
+		existsSync(join(home, "ledger", "positions", "2025-12-04.jsonl")),
+	).toBe(true);
 
 	lines = [];
 	await cli("mock", "sync", "--at", "2025-12-06T12:00:00Z");

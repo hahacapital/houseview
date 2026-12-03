@@ -14,7 +14,7 @@ import {
 	toTransaction,
 } from "../connectors/brokerage/normalize.js";
 import type { Ledger } from "../store/ledger.js";
-import { addDays, stateDate } from "../time.js";
+import { addDays, isoUtc, stateDate } from "../time.js";
 
 export interface SyncReport {
 	stateDate: IsoDate;
@@ -104,7 +104,7 @@ export async function syncBrokerage(
 		}
 		if (disabled.has(acct.authorizationId)) staleAccounts.push(acct.id);
 	}
-	ledger.writeSnapshot(sd, snaps);
+	ledger.writeSnapshot(sd, snaps, isoUtc(now));
 	return {
 		stateDate: sd,
 		accounts: accounts.length,

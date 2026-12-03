@@ -244,6 +244,7 @@ test("an account missing from the baseline snapshot reports no_baseline", async 
 	L.writeSnapshot(
 		"2026-02-02",
 		base.filter((s) => s.accountId !== coinbase),
+		"2026-02-04T00:00:00Z",
 	);
 	const r = reconcile(L, "2026-02-03");
 	expect(r.issues.map((i) => [i.kind, i.accountId])).toEqual([

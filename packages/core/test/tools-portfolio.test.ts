@@ -36,6 +36,21 @@ beforeAll(async () => {
 	};
 }, 120000);
 
+/** Rewrites the snapshots of every version in a positions/<date>.jsonl text. */
+function editSnapshots(
+	jsonl: string,
+	f: (snaps: { accountId: string }[]) => object[],
+): string {
+	return jsonl
+		.split("\n")
+		.filter(Boolean)
+		.map((l) => {
+			const v = JSON.parse(l) as { snapshots: { accountId: string }[] };
+			return `${JSON.stringify({ ...v, snapshots: f(v.snapshots) })}\n`;
+		})
+		.join("");
+}
+
 function collectNums(v: unknown, out: Num[] = []): Num[] {
 	if (Array.isArray(v)) for (const x of v) collectNums(x, out);
 	else if (v !== null && typeof v === "object") {
@@ -115,17 +130,18 @@ describe("portfolio_get", () => {
 		const ibkr = ledger
 			.readAccounts()
 			.accounts.find((a) => a.institution.includes("IBKR"))?.id as string;
-		const p = join(home, "ledger", "positions", "2026-03-11.json");
+		const p = join(home, "ledger", "positions", "2026-03-11.jsonl");
 		const orig = readFileSync(p, "utf8");
 		try {
 			const before = portfolioGet(ctx, { as_of: asOf });
 			expect(before.accounts.find((a) => a.id === ibkr)?.stateDate).toBe(
 				"2026-03-11",
 			);
-			const snaps = JSON.parse(orig) as { accountId: string }[];
 			writeFileSync(
 				p,
-				JSON.stringify(snaps.filter((s) => s.accountId !== ibkr)),
+				editSnapshots(orig, (snaps) =>
+					snaps.filter((s) => s.accountId !== ibkr),
+				),
 			);
 			const v = portfolioGet(ctx, { as_of: asOf });
 			const a = v.accounts.find((x) => x.id === ibkr);
@@ -271,17 +287,18 @@ describe("other tools", () => {
 		const ibkr = ledger
 			.readAccounts()
 			.accounts.find((a) => a.institution.includes("IBKR"))?.id as string;
-		const p = join(home, "ledger", "positions", "2026-03-11.json");
+		const p = join(home, "ledger", "positions", "2026-03-11.jsonl");
 		const orig = readFileSync(p, "utf8");
 		try {
-			const snaps = JSON.parse(orig) as { accountId: string }[];
-			const template = snaps.find((x) => x.accountId === ibkr) as object;
 			writeFileSync(
 				p,
-				JSON.stringify([
-					...snaps.filter((x) => x.accountId !== ibkr),
-					{ ...template, accountId: "orphan-not-in-accounts-json" },
-				]),
+				editSnapshots(orig, (snaps) => {
+					const template = snaps.find((x) => x.accountId === ibkr) as object;
+					return [
+						...snaps.filter((x) => x.accountId !== ibkr),
+						{ ...template, accountId: "orphan-not-in-accounts-json" },
+					];
+				}),
 			);
 			const v = portfolioGet(ctx, { as_of: asOf });
 			expect(v.accounts.map((a) => a.id)).not.toContain(

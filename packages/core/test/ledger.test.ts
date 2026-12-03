@@ -1,4 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import {
+	appendFileSync,
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -8,6 +16,7 @@ import type {
 } from "@houseview/protocol";
 import { Decimal } from "decimal.js";
 import { expect, test } from "vitest";
+import { stringify } from "../src/store/files.js";
 import { Ledger } from "../src/store/ledger.js";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "hv-ledger-"));
@@ -89,16 +98,123 @@ test("new instance sees existing ids", () => {
 	expect(lines(home)).toBe(1);
 });
 
-test("snapshot overwrite same day, missing -> null, dates ascending", () => {
+const T1 = "2026-01-02T23:00:00Z";
+const T2 = "2026-01-03T01:00:00Z";
+const posDir = (home: string) => join(home, "ledger", "positions");
+
+const units = (s: PositionSnapshot[] | null) =>
+	s?.[0]?.positions[0]?.units.toString();
+
+test("snapshot latest version wins, missing -> null, dates ascending", () => {
 	const l = new Ledger(tmp());
 	expect(l.readSnapshot("2026-01-02")).toBeNull();
-	l.writeSnapshot("2026-01-03", [snap("2026-01-03", "1")]);
-	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "1")]);
-	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "2")]);
+	l.writeSnapshot("2026-01-03", [snap("2026-01-03", "1")], T1);
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "1")], T1);
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "2")], T2);
 	const r = l.readSnapshot("2026-01-02");
 	expect(r).toHaveLength(1);
-	expect(r?.[0]?.positions[0]?.units.equals("2")).toBe(true);
+	expect(units(r)).toBe("2");
 	expect(l.snapshotDates()).toEqual(["2026-01-02", "2026-01-03"]);
+});
+
+test("two syncs on one day append two versions; old versions stay readable", () => {
+	const home = tmp();
+	const l = new Ledger(home);
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "1")], T1);
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "2")], T2);
+	expect(units(l.readSnapshot("2026-01-02"))).toBe("2");
+	expect(units(l.readSnapshot("2026-01-02", { version: T1 }))).toBe("1");
+	expect(units(l.readSnapshot("2026-01-02", { version: T2 }))).toBe("2");
+	expect(
+		l.readSnapshot("2026-01-02", { version: "2026-01-02T23:30:00Z" }),
+	).toBeNull();
+	expect(
+		units(l.readSnapshot("2026-01-02", { visibleAt: "2026-01-03T00:00:00Z" })),
+	).toBe("1");
+	expect(units(l.readSnapshot("2026-01-02", { visibleAt: T2 }))).toBe("2");
+	expect(
+		l.readSnapshot("2026-01-02", { visibleAt: "2026-01-02T22:00:00Z" }),
+	).toBeNull();
+	expect(l.snapshotVersions("2026-01-02")).toEqual([T1, T2]);
+	expect(l.snapshotVersions("2026-01-09")).toEqual([]);
+	expect(readdirSync(posDir(home))).toEqual(["2026-01-02.jsonl"]);
+});
+
+test("rewriting the same syncedAt is a no-op (replayed sync)", () => {
+	const home = tmp();
+	const l = new Ledger(home);
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "1")], T1);
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "9")], T1);
+	expect(l.snapshotVersions("2026-01-02")).toEqual([T1]);
+	expect(units(l.readSnapshot("2026-01-02"))).toBe("1");
+});
+
+test("a version older than the newest one is refused", () => {
+	const l = new Ledger(tmp());
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "1")], T2);
+	expect(() =>
+		l.writeSnapshot("2026-01-02", [snap("2026-01-02", "2")], T1),
+	).toThrow(/out of order/);
+	expect(l.snapshotVersions("2026-01-02")).toEqual([T2]);
+});
+
+test("legacy <date>.json is read as one version and migrated on the next write", () => {
+	const home = tmp();
+	mkdirSync(posDir(home), { recursive: true });
+	const old = [
+		snap("2026-01-02", "1"),
+		{
+			...snap("2026-01-02", "3"),
+			accountId: "a2",
+			asOf: "2026-01-02T21:00:00Z",
+		},
+	];
+	writeFileSync(join(posDir(home), "2026-01-02.json"), stringify(old));
+	const l = new Ledger(home);
+	expect(l.snapshotDates()).toEqual(["2026-01-02"]);
+	// syncedAt of a legacy file is the latest account asOf in it
+	expect(l.snapshotVersions("2026-01-02")).toEqual(["2026-01-02T21:00:00Z"]);
+	expect(units(l.readSnapshot("2026-01-02"))).toBe("1");
+	expect(
+		l.readSnapshot("2026-01-02", { version: "2026-01-02T21:00:00Z" }),
+	).toHaveLength(2);
+	expect(
+		l.readSnapshot("2026-01-02", { visibleAt: "2026-01-02T20:30:00Z" }),
+	).toBeNull();
+
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "2")], T1);
+	expect(readdirSync(posDir(home))).toEqual(["2026-01-02.jsonl"]);
+	expect(l.snapshotVersions("2026-01-02")).toEqual([
+		"2026-01-02T21:00:00Z",
+		T1,
+	]);
+	const first = l.readSnapshot("2026-01-02", {
+		version: "2026-01-02T21:00:00Z",
+	});
+	expect(stringify(first)).toBe(stringify(old));
+	expect(units(l.readSnapshot("2026-01-02"))).toBe("2");
+});
+
+test("a legacy empty snapshot file migrates with a start-of-day version", () => {
+	const home = tmp();
+	mkdirSync(posDir(home), { recursive: true });
+	writeFileSync(join(posDir(home), "2026-01-02.json"), "[]");
+	const l = new Ledger(home);
+	expect(l.snapshotVersions("2026-01-02")).toEqual(["2026-01-02T00:00:00Z"]);
+	expect(l.readSnapshot("2026-01-02")).toEqual([]);
+});
+
+test("a torn last line is skipped on read and repaired before the next append", () => {
+	const home = tmp();
+	const l = new Ledger(home);
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "1")], T1);
+	const p = join(posDir(home), "2026-01-02.jsonl");
+	appendFileSync(p, '{"syncedAt":"2026-01-03T00:00:00Z","snapsh');
+	expect(l.snapshotVersions("2026-01-02")).toEqual([T1]);
+	expect(units(l.readSnapshot("2026-01-02"))).toBe("1");
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "2")], T2);
+	expect(l.snapshotVersions("2026-01-02")).toEqual([T1, T2]);
+	expect(units(l.readSnapshot("2026-01-02"))).toBe("2");
 });
 
 test("snapshotDates empty when no dir", () => {
@@ -107,7 +223,7 @@ test("snapshotDates empty when no dir", () => {
 
 test("decimal exact after roundtrip", () => {
 	const l = new Ledger(tmp());
-	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "0.00012345")]);
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "0.00012345")], T1);
 	expect(
 		l.readSnapshot("2026-01-02")?.[0]?.positions[0]?.units.toString(),
 	).toBe("0.00012345");
@@ -199,7 +315,7 @@ test("failed append does not poison the id cache", () => {
 test("tiny exponent-form quantity roundtrips", () => {
 	const l = new Ledger(tmp());
 	l.appendTransactions([txn("a1", "t1", "2026-01-02", "0.00000001")]);
-	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "0.00000001")]);
+	l.writeSnapshot("2026-01-02", [snap("2026-01-02", "0.00000001")], T1);
 	expect(l.transactions()[0]?.units.toFixed()).toBe("0.00000001");
 	expect(l.readSnapshot("2026-01-02")?.[0]?.positions[0]?.units.toFixed()).toBe(
 		"0.00000001",
