@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { TOOL_SPECS } from "@houseview/protocol";
 import { parse } from "yaml";
 
 export const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
@@ -65,4 +66,16 @@ export function explicitTickers(body: string): string[] {
 	for (const re of res)
 		for (const m of body.matchAll(re)) out.add(m[1] as string);
 	return [...out].sort();
+}
+
+const TOOL_NAME =
+	/^(portfolio|transactions|reconcile|series|news|calendar|backtest)_[a-z_]+$/;
+
+/** Backticked tool-like names in a skill body (`x_y` or `x_y(args)`) that are not in TOOL_SPECS. */
+export function unknownTools(body: string): string[] {
+	const known = new Set(TOOL_SPECS.map((t) => t.name));
+	const named = [...body.matchAll(/`([^`\n]+)`/g)]
+		.map((m) => (m[1] as string).replace(/\(.*$/, "").trim())
+		.filter((n) => TOOL_NAME.test(n));
+	return [...new Set(named.filter((n) => !known.has(n)))].sort();
 }

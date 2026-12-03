@@ -7,10 +7,8 @@ import {
 	MOCK_TICKERS,
 	readSkills,
 	SKILLS_DIR,
+	unknownTools,
 } from "./skills-helpers.js";
-
-const TOOL_NAME =
-	/^(portfolio|transactions|reconcile|series|news|calendar|backtest)_[a-z_]+$/;
 
 const core = (): string =>
 	readFileSync(join(SKILLS_DIR, "houseview/SKILL.md"), "utf8");
@@ -28,22 +26,25 @@ describe("skills", () => {
 		}
 	});
 
+	test("tool-name check flags unknown tools", () => {
+		expect(
+			unknownTools(
+				"用 `portfolio_get` 和 `portfolio_changes(from, to)`，别用 `portfolio_nope`",
+			),
+		).toEqual(["portfolio_nope"]);
+	});
+
 	test("skills only name tools that exist", () => {
-		const known = new Set(TOOL_SPECS.map((t) => t.name));
-		for (const s of readSkills()) {
-			const named = [...s.body.matchAll(/`([^`\n]+)`/g)]
-				.map((m) => (m[1] as string).replace(/\(.*$/, "").trim())
-				.filter((n) => TOOL_NAME.test(n));
-			for (const n of named) expect(known.has(n), `${s.dir}: ${n}`).toBe(true);
-		}
+		for (const s of readSkills())
+			expect(unknownTools(s.body), s.dir).toEqual([]);
 	});
 
 	test("ticker extraction sees close/open/series/asset/ref forms", () => {
 		expect(
 			explicitTickers(
-				'close("KO") open(\'JPM\') series("yahoo:ZZZ:close") asset: TSLA `pf:2026-11-30T14%3A30%3A00Z:AAPL:weight` `pos:acc-1:2026-11-30:MSFT:units`',
+				'close("KO") open(\'JPM\') series("yahoo:ZZZ:close") asset: TSLA `pf:2026-11-30T14%3A30%3A00Z:AAPL:weight` `pos:acc-1:2026-11-30:MSFT:units` `chg:2026-11-01:2026-11-30:QQQ:unitsDelta`',
 			),
-		).toEqual(["AAPL", "JPM", "KO", "MSFT", "TSLA", "ZZZ"]);
+		).toEqual(["AAPL", "JPM", "KO", "MSFT", "QQQ", "TSLA", "ZZZ"]);
 	});
 
 	test("skills only use mock tickers", () => {
