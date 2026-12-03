@@ -16,6 +16,7 @@
 		"decimal.js": "^10.6.0",
 		"fast-xml-parser": "5.12.1",
 		"luxon": "^3.7.2",
+		"sodium-native": "5.2.2",
 		"yaml": "^2.9.1",
 		"zod": "^4.6.7"
 	},
@@ -25,5 +26,8 @@
 		"ajv": "^8.20.0",
 		"ajv-formats": "^3.0.1",
 		"msw": "^3.0.8"
+	},
+	"optionalDependencies": {
+		"@napi-rs/keyring": "2.1.2"
 	}
 }

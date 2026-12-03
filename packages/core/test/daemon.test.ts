@@ -13,7 +13,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { zRpcParams } from "@houseview/protocol";
+import { zRpcParams, zVaultRpcParams } from "@houseview/protocol";
 import Database from "better-sqlite3";
 import { DateTime } from "luxon";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -836,7 +836,13 @@ describe("main-only groups and services", () => {
 			METHODS.filter((m) => m.mainOnly)
 				.map((m) => m.name)
 				.sort(),
-		).toEqual(["daemon.status", "daemon.stop", "ref.resolve", "token.issue"]);
+		).toEqual([
+			"daemon.status",
+			"daemon.stop",
+			"ref.resolve",
+			"token.issue",
+			...Object.keys(zVaultRpcParams).sort(),
+		]);
 	});
 
 	test("service modules start after listen, contribute outbox handlers and close before the store", async () => {

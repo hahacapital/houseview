@@ -4,6 +4,7 @@ import { daemonStatus } from "./status.js";
 import { daemonStop } from "./stop.js";
 import { tokenIssue } from "./token.js";
 import { toolsCall, toolsList } from "./tools.js";
+import { VAULT_METHODS } from "./vault.js";
 
 /**
  * Every RPC method the daemon serves. A new method is a new file in this
@@ -17,4 +18,5 @@ export const METHODS: readonly RpcMethod[] = [
 	toolsCall,
 	refResolve,
 	tokenIssue,
+	...VAULT_METHODS,
 ];

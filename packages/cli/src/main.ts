@@ -54,6 +54,7 @@ import { Command, CommanderError, Option } from "commander";
 import { DateTime } from "luxon";
 import { parse as parseYaml } from "yaml";
 import { registerEval } from "./eval.js";
+import { registerVault } from "./vault.js";
 
 type Env = Record<string, string | undefined>;
 type Out = (text: string) => void;
@@ -660,6 +661,7 @@ export async function run(
 		});
 
 	registerEval(program, home, out, env);
+	registerVault(program, home, out, env);
 
 	await program.parseAsync(argv, { from: "user" });
 }

@@ -19,6 +19,7 @@ import { Ledger } from "../store/ledger.js";
 import { SqliteSeriesStore } from "../store/series.js";
 import { type Clock, isoUtc } from "../time.js";
 import type { ToolContext } from "../tools/context.js";
+import { redactJson, redactText } from "../vault/redact.js";
 import { checkSocketPath, socketPathFor } from "./client.js";
 import {
 	AlreadyRunning,
@@ -297,7 +298,9 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 			const caller: Caller = m.mainOnly ? { scopes: "all" } : authenticate(raw);
 			const client = (parsed.data as { client?: unknown }).client;
 			if (typeof client === "string") caller.client = client;
-			return await m.handler(svc, parsed.data, caller);
+			const r = await m.handler(svc, parsed.data, caller);
+			// No reply may carry vault plaintext (a tool echoing a connector URL, ...).
+			return { ...r, result: redactJson(svc, r.result) };
 		};
 
 		const handleLine = async (
@@ -332,7 +335,10 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 				out = { id: id ?? null, result: r.result };
 			} catch (e) {
 				if (e instanceof RpcError)
-					out = { id: id ?? null, error: { code: e.code, message: e.message } };
+					out = {
+						id: id ?? null,
+						error: { code: e.code, message: redactText(svc, e.message) },
+					};
 				else
 					out = {
 						id: id ?? null,
