@@ -124,7 +124,7 @@ describe("cases", () => {
 		put("scenarios/base-one/scenario.yaml", SCENARIO);
 		put(
 			"cases/first-case.yaml",
-			caseYaml("first-case", "expect_tools: [config_apply]\n"),
+			caseYaml("first-case", "expect_tools: [no_such_tool]\n"),
 		);
 		expect(err(load).message).toContain("expect_tools");
 	});

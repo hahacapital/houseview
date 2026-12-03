@@ -62,9 +62,9 @@ async function seriesToken(): Promise<string> {
 }
 
 describe("daemon running", () => {
-	test("no token lists all 10 tools", async () => {
+	test("no token lists all 15 tools", async () => {
 		const c = await connect(runHome);
-		expect((await c.listTools()).tools).toHaveLength(10);
+		expect((await c.listTools()).tools).toHaveLength(15);
 	});
 	test("series token lists 2 tools", async () => {
 		const c = await connect(runHome, await seriesToken());
@@ -99,10 +99,10 @@ describe("daemon running", () => {
 });
 
 describe("daemon down", () => {
-	test("lists static 10 tools", async () => {
+	test("lists static 15 tools", async () => {
 		const c = await connect(downHome);
 		const tools = (await c.listTools()).tools;
-		expect(tools).toHaveLength(10);
+		expect(tools).toHaveLength(15);
 		for (const t of tools) expect(t.inputSchema.type).toBe("object");
 	});
 	test("call returns error with start hint", async () => {
@@ -342,7 +342,7 @@ describe("client name forwarding", () => {
 		const c = new Client({ name: "x".repeat(300), version: "0.0.0" });
 		clients.push(c);
 		await c.connect(b);
-		expect((await c.listTools()).tools).toHaveLength(10);
+		expect((await c.listTools()).tools).toHaveLength(15);
 		const r = await c.callTool({
 			name: "series_search",
 			arguments: { q: "CPI" },

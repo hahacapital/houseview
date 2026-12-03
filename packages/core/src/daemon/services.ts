@@ -1,3 +1,4 @@
+import { ConfigService } from "../config/service.js";
 import type { OutboxHandler } from "../state/dispatch.js";
 import type { RecoverReport } from "../state/recover.js";
 import type { StateStore } from "../state/store.js";
@@ -22,8 +23,7 @@ export interface DaemonModule {
 
 // Each part replaces its alias with an import of its own service type.
 
-/** Conversational configuration (plan 6 part B). */
-export type ConfigService = DaemonModule;
+export { ConfigService };
 
 /** Unlocked vault and secret provider (plan 6 part C). */
 export type VaultService = DaemonModule;
@@ -88,4 +88,6 @@ export type ModuleOptions = { [K in ModuleKey]?: ModuleOption<K> };
  * line; StartOptions.services overrides a key (set it to undefined to turn the
  * module off in a test).
  */
-export const DEFAULT_MODULES: ModuleOptions = {};
+export const DEFAULT_MODULES: ModuleOptions = {
+	config: (svc) => ConfigService.fromServices(svc),
+};

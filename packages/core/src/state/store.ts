@@ -82,6 +82,41 @@ export interface TokenInfo {
 	expiresAt: string;
 }
 
+export type ProposalStatus =
+	| "open"
+	| "awaiting_confirmation"
+	| "applied"
+	| "cancelled"
+	| "expired";
+
+/** A config_propose result waiting for config_apply (plan 6 part B). */
+export interface Proposal {
+	id: string;
+	change: unknown;
+	preview: unknown;
+	/** {resource: sha256} when the proposal was made; apply refuses if any changed. */
+	baseHashes: Record<string, string>;
+	status: ProposalStatus;
+	client: string | null;
+	createdAt: string;
+	expiresAt: string;
+	decidedAt: string | null;
+}
+
+function toProposal(r: Row): Proposal {
+	return {
+		id: r.id as string,
+		change: JSON.parse(r.change as string),
+		preview: JSON.parse(r.preview as string),
+		baseHashes: JSON.parse(r.base_hashes as string),
+		status: r.status as ProposalStatus,
+		client: (r.client as string | null) ?? null,
+		createdAt: r.created_at as string,
+		expiresAt: r.expires_at as string,
+		decidedAt: (r.decided_at as string | null) ?? null,
+	};
+}
+
 const MAX_DEPTH = 2;
 const TOKEN_RE = /^hvt_([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/;
 
@@ -494,5 +529,77 @@ export class StateStore {
 				"UPDATE tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
 			)
 			.run(this.now(), id);
+	}
+
+	// ---- config proposals (plan 6 part B) ----
+
+	proposalPut(p: {
+		id: string;
+		change: unknown;
+		preview: unknown;
+		baseHashes: Record<string, string>;
+		client: string | null;
+		expiresAt: string;
+	}): void {
+		this.db
+			.prepare(
+				"INSERT INTO proposals(id,change,preview,base_hashes,status,client,created_at,expires_at) VALUES (?,?,?,?,'open',?,?,?)",
+			)
+			.run(
+				p.id,
+				JSON.stringify(p.change),
+				JSON.stringify(p.preview),
+				JSON.stringify(p.baseHashes),
+				p.client,
+				this.now(),
+				p.expiresAt,
+			);
+	}
+
+	getProposal(id: string): Proposal | null {
+		const r = this.db.prepare("SELECT * FROM proposals WHERE id=?").get(id) as
+			| Row
+			| undefined;
+		return r ? toProposal(r) : null;
+	}
+
+	/** Newest first. */
+	listProposals(statuses: ProposalStatus[]): Proposal[] {
+		if (statuses.length === 0) return [];
+		return (
+			this.db
+				.prepare(
+					`SELECT * FROM proposals WHERE status IN (${statuses.map(() => "?").join(",")}) ORDER BY created_at DESC, rowid DESC`,
+				)
+				.all(...statuses) as Row[]
+		).map(toProposal);
+	}
+
+	/** Move a proposal from one of `from` to `to`; false when it was not in `from`. */
+	proposalTransition(
+		id: string,
+		from: ProposalStatus[],
+		to: ProposalStatus,
+	): boolean {
+		const decided =
+			to === "open" || to === "awaiting_confirmation" ? null : this.now();
+		return (
+			this.db
+				.prepare(
+					`UPDATE proposals SET status=?, decided_at=? WHERE id=? AND status IN (${from.map(() => "?").join(",")})`,
+				)
+				.run(to, decided, id, ...from).changes === 1
+		);
+	}
+
+	/** cost_usd of the latest `n` finished attempts of jobs of `kind`, newest first. */
+	recentAttemptCosts(kind: string, n: number): string[] {
+		return (
+			this.db
+				.prepare(
+					"SELECT a.cost_usd c FROM attempts a JOIN jobs j ON a.job_id=j.id WHERE j.kind=? AND a.cost_usd IS NOT NULL AND a.status<>'running' ORDER BY a.ended_at DESC, a.rowid DESC LIMIT ?",
+				)
+				.all(kind, n) as { c: string }[]
+		).map((r) => r.c);
 	}
 }
