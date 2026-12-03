@@ -60,6 +60,8 @@ export interface Job {
 	maxAttempts: number;
 	createdAt: string;
 	updatedAt: string;
+	/** The job that enqueued this one (a chain step), if any. */
+	parentId: string | null;
 }
 export interface Attempt {
 	id: string;
@@ -132,6 +134,7 @@ function toJob(r: Row): Job {
 		maxAttempts: r.max_attempts as number,
 		createdAt: r.created_at as string,
 		updatedAt: r.updated_at as string,
+		parentId: (r.parent_id as string | null) ?? null,
 	};
 }
 function toAttempt(r: Row): Attempt {
@@ -225,8 +228,8 @@ export class StateStore {
 	inboxPut(source: string, eventKey: string, payload: unknown): boolean {
 		return q.inboxPut(this.db, this.now(), source, eventKey, payload);
 	}
-	inboxClaim(limit: number): InboxRow[] {
-		return q.inboxClaim(this.db, limit);
+	inboxClaim(limit: number, sources?: string[]): InboxRow[] {
+		return q.inboxClaim(this.db, limit, sources);
 	}
 	inboxDone(id: number, error?: string): void {
 		q.inboxDone(this.db, this.now(), id, error);
@@ -274,6 +277,7 @@ export class StateStore {
 		key: string;
 		payload: unknown;
 		maxAttempts?: number;
+		parentId?: string;
 	}): Job {
 		return this.db.transaction(() => {
 			const existing = this.db
@@ -284,7 +288,7 @@ export class StateStore {
 			const id = randomUUID();
 			this.db
 				.prepare(
-					"INSERT INTO jobs(id,kind,key,payload,status,max_attempts,created_at,updated_at) VALUES (?,?,?,?,'queued',?,?,?)",
+					"INSERT INTO jobs(id,kind,key,payload,status,max_attempts,created_at,updated_at,parent_id) VALUES (?,?,?,?,'queued',?,?,?,?)",
 				)
 				.run(
 					id,
@@ -294,6 +298,7 @@ export class StateStore {
 					j.maxAttempts ?? 3,
 					now,
 					now,
+					j.parentId ?? null,
 				);
 			return this.getJob(id) as Job;
 		})();
@@ -622,5 +627,93 @@ export class StateStore {
 				)
 				.all(kind, n) as { c: string }[]
 		).map((r) => r.c);
+	}
+
+	// ---- scheduler and in-process jobs (plan 6 part E) ----
+
+	kvGet(key: string): string | null {
+		const r = this.db.prepare("SELECT value FROM kv WHERE key=?").get(key) as
+			| { value: string }
+			| undefined;
+		return r?.value ?? null;
+	}
+
+	kvSet(key: string, value: string): void {
+		this.db
+			.prepare(
+				"INSERT INTO kv(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+			)
+			.run(key, value, this.now());
+	}
+
+	kvDelete(key: string): void {
+		this.db.prepare("DELETE FROM kv WHERE key=?").run(key);
+	}
+
+	/**
+	 * queued → running with an attempt that has no token and no process: the
+	 * daemon runs the job itself (sync, rules, ...). recover() settles such an
+	 * attempt as stale after a crash, so the job is retried.
+	 */
+	beginJobRun(jobId: string): Attempt {
+		return this.db.transaction(() => {
+			const j = this.getJob(jobId);
+			if (j?.status !== "queued")
+				throw new JobStateError(
+					`job ${jobId} is ${j?.status ?? "missing"}, not queued`,
+				);
+			const id = randomUUID();
+			const n =
+				((
+					this.db
+						.prepare("SELECT MAX(n) m FROM attempts WHERE job_id=?")
+						.get(jobId) as { m: number | null }
+				).m ?? 0) + 1;
+			const now = this.now();
+			this.db
+				.prepare(
+					"INSERT INTO attempts(id,job_id,n,status,started_at) VALUES (?,?,?,'running',?)",
+				)
+				.run(id, jobId, n, now);
+			this.db
+				.prepare("UPDATE jobs SET status='running', updated_at=? WHERE id=?")
+				.run(now, jobId);
+			return this.getAttempt(id) as Attempt;
+		})();
+	}
+
+	/**
+	 * End an attempt begun with beginJobRun. "retry" fails the attempt and
+	 * queues the job again while attempts remain; "failed" fails the job now.
+	 * Returns the job's resulting status.
+	 */
+	endJobRun(
+		attemptId: string,
+		r: { outcome: "succeeded" | "failed" | "retry"; error?: string },
+	): JobStatus {
+		return this.db.transaction(() => {
+			const a = this.getAttempt(attemptId);
+			if (a === null) throw new JobStateError(`no attempt ${attemptId}`);
+			if (a.status !== "running") return (this.getJob(a.jobId) as Job).status;
+			const next = this.settleAttempt(
+				attemptId,
+				r.outcome === "succeeded" ? "succeeded" : "failed",
+				r.error === undefined ? {} : { error: r.error },
+			);
+			if (r.outcome !== "failed" || next !== "queued") return next;
+			this.db
+				.prepare("UPDATE jobs SET status='failed', updated_at=? WHERE id=?")
+				.run(this.now(), a.jobId);
+			return "failed";
+		})();
+	}
+
+	/** Attempts of a job, oldest first. */
+	listAttempts(jobId: string): Attempt[] {
+		return (
+			this.db
+				.prepare("SELECT * FROM attempts WHERE job_id=? ORDER BY n")
+				.all(jobId) as Row[]
+		).map(toAttempt);
 	}
 }

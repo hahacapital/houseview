@@ -47,5 +47,10 @@ export const zRpcParams = {
 		ttl_sec: z.number().int().min(TOKEN_TTL_MIN_SEC).max(TOKEN_TTL_MAX_SEC),
 		parent_token: z.string().optional(),
 	}),
+	/** Run a daemon job and wait for it (plan 6 E1; the CLI's write commands). */
+	"jobs.run": z.object({
+		kind: z.string().min(1).max(64),
+		args: z.record(z.string(), z.unknown()).optional(),
+	}),
 	...zVaultRpcParams,
 } as const;

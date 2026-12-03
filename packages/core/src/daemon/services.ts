@@ -1,4 +1,5 @@
 import { ConfigService } from "../config/service.js";
+import { Scheduler } from "../scheduler/scheduler.js";
 import type { OutboxHandler } from "../state/dispatch.js";
 import type { RecoverReport } from "../state/recover.js";
 import type { StateStore } from "../state/store.js";
@@ -32,8 +33,8 @@ export { ConfigService };
 /** Push channels, binding, caps and confirm buttons (plan 6 part D). */
 export type PushService = DaemonModule;
 
-/** Timers that write due tasks into the inbox (plan 6 part E). */
-export type Scheduler = DaemonModule;
+/** Timers, inbox processing and in-process jobs (plan 6 part E). */
+export { Scheduler };
 
 /** Unattended harness runs (plan 6 part F). */
 export type Runner = DaemonModule;
@@ -101,4 +102,5 @@ export const DEFAULT_MODULES: ModuleOptions = {
 					clock: svc.runtime.clock,
 				})
 			: undefined,
+	scheduler: (svc) => Scheduler.fromServices(svc),
 };

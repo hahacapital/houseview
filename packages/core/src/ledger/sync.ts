@@ -2,6 +2,7 @@ import type {
 	IsoDate,
 	PositionSnapshot,
 	Transaction,
+	UtcString,
 } from "@houseview/protocol";
 import { Decimal } from "decimal.js";
 import type { DateTime } from "luxon";
@@ -54,7 +55,15 @@ export async function syncBrokerage(
 	client: SnapTradeClient,
 	ledger: Ledger,
 	now: DateTime,
-	opts: { pageSize?: number } = {},
+	opts: {
+		pageSize?: number;
+		/**
+		 * The snapshot version's syncedAt, asked for right before it is written
+		 * (default: `now`). The daemon stamps the write instant so a read made
+		 * while the sync ran never sees the version appear in its past.
+		 */
+		stamp?: (stateDate: IsoDate) => UtcString;
+	} = {},
 ): Promise<SyncReport> {
 	const limit = opts.pageSize ?? PAGE_SIZE;
 	const sd = stateDate(now);
@@ -104,7 +113,7 @@ export async function syncBrokerage(
 		}
 		if (disabled.has(acct.authorizationId)) staleAccounts.push(acct.id);
 	}
-	ledger.writeSnapshot(sd, snaps, isoUtc(now));
+	ledger.writeSnapshot(sd, snaps, opts.stamp?.(sd) ?? isoUtc(now));
 	return {
 		stateDate: sd,
 		accounts: accounts.length,

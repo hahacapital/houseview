@@ -12,37 +12,32 @@ import {
 	AlreadyRunning,
 	addDays,
 	DaemonNotRunning,
-	defaultConnectors,
-	defaultEventConnectors,
+	type defaultConnectors,
+	type defaultEventConnectors,
 	EnvSecretProvider,
 	EventStore,
 	ensureLayout,
 	etDate,
 	exportSnapshot,
-	generate,
 	houseviewHome,
 	isoUtc,
+	JOBS_RUN_TIMEOUT_MS,
 	Ledger,
-	loadScript,
-	MockSnapTradeClient,
-	PartialFetchError,
-	type PriceSource,
+	mockScenarioPath,
+	NoMockScenario,
 	parseUtc,
 	RpcError,
 	rpc,
-	runConnector,
-	runDailyReconcile,
-	runEventConnector,
 	type ScenarioName,
-	type ScenarioScript,
 	SchemaTooNew,
-	SeriesPriceSource,
 	SqliteSeriesStore,
+	type SyncDeps,
+	type SyncResult,
 	scenarioPath,
-	scriptSymbols,
 	startDaemon,
-	stateDate,
-	syncBrokerage,
+	syncEvents,
+	syncMock,
+	syncSeries,
 	toolCallTimeoutMs,
 } from "@houseview/core";
 import {
@@ -76,39 +71,6 @@ function utc(s: string): ReturnType<typeof parseUtc> {
 	return parseUtc(s);
 }
 
-/**
- * The generator decides each day from the prices visible now, so running it
- * before that day's closes are stored would write a history that changes
- * once they arrive. Refuses unless a close is stored for the latest weekday
- * <= stateDate(now) (some equity) and for the previous UTC day (some crypto).
- */
-function requireLatestCloses(
-	script: ScenarioScript,
-	prices: PriceSource,
-	now: DateTime,
-): void {
-	const { equities, crypto } = scriptSymbols(script);
-	const missing: string[] = [];
-	if (equities.length > 0) {
-		let d = stateDate(now);
-		while (DateTime.fromISO(d, { zone: "utc" }).weekday > 5) d = addDays(d, -1);
-		if (!equities.some((s) => prices.rawClose(s, d) !== null)) {
-			missing.push(`an equity close for ${d}`);
-		}
-	}
-	if (crypto.length > 0) {
-		const d = addDays(now.toUTC().toFormat("yyyy-MM-dd"), -1);
-		if (!crypto.some((s) => prices.rawClose(s, d) !== null)) {
-			missing.push(`a crypto close for ${d} (UTC)`);
-		}
-	}
-	if (missing.length > 0) {
-		throw new Error(
-			`the series store has no ${missing.join(" and no ")} yet; run \`houseview series fetch --since <date>\` first, then mock sync`,
-		);
-	}
-}
-
 /** Builds and runs the CLI. Output goes through `out`; failures throw. */
 export async function run(
 	argv: string[],
@@ -130,6 +92,67 @@ export async function run(
 		writeErr: (s) => process.stderr.write(s),
 	});
 
+	/**
+	 * While the daemon runs it is the only writer (plan 6 〔我定〕17): the write
+	 * commands run as daemon jobs. Returns the job's result, or null when no
+	 * daemon runs (the command then writes directly).
+	 */
+	async function viaDaemon(
+		kind: string,
+		args: Record<string, unknown>,
+	): Promise<{ output?: unknown } | null> {
+		try {
+			await rpc(home, "daemon.status");
+		} catch (e) {
+			if (e instanceof DaemonNotRunning) return null;
+			throw e;
+		}
+		const r = (await rpc(
+			home,
+			"jobs.run",
+			{ kind, args },
+			{ timeoutMs: JOBS_RUN_TIMEOUT_MS + 5_000 },
+		)) as { status: string; detail?: string; output?: unknown };
+		if (r.status !== "succeeded")
+			throw new Error(r.detail ?? `${kind} failed (${r.status})`);
+		return r;
+	}
+
+	/** Stores opened for one direct (daemon-less) write, closed afterwards. */
+	async function withSyncDeps<T>(fn: (d: SyncDeps) => Promise<T>): Promise<T> {
+		ensureLayout(home);
+		const series = new SqliteSeriesStore(seriesDb(home));
+		const events = new EventStore(seriesDb(home));
+		try {
+			return await fn({
+				home,
+				series,
+				events,
+				ledger: new Ledger(home),
+				secrets: new EnvSecretProvider(),
+				clock: () => DateTime.utc(),
+				warn: (m) => process.stderr.write(`warning: ${m}\n`),
+				...(deps.connectors ? { connectors: deps.connectors } : {}),
+				...(deps.eventConnectors
+					? { eventConnectors: deps.eventConnectors }
+					: {}),
+			});
+		} finally {
+			series.close();
+			events.close();
+		}
+	}
+
+	function reportResults(label: string, results: SyncResult[]): void {
+		out(json(results));
+		const failed = results.filter((r) => r.error !== undefined);
+		if (failed.length > 0) {
+			throw new Error(
+				`${label} failed for: ${failed.map((r) => `${r.connector} (${r.error})`).join("; ")}`,
+			);
+		}
+	}
+
 	program
 		.command("init")
 		.description("create the HOUSEVIEW_HOME directory layout")
@@ -141,19 +164,24 @@ export async function run(
 	const series = program.command("series").description("market and macro data");
 	series
 		.command("fetch")
-		.description("fetch the default sources into the series store")
-		.requiredOption("--since <date>", "first observation date (YYYY-MM-DD)")
+		.description(
+			"fetch the default sources into the series store (through the daemon when it runs)",
+		)
+		.option(
+			"--since <date>",
+			"first observation date (YYYY-MM-DD); default: each series' last stored date",
+		)
 		.option("--until <date>", "last observation date (YYYY-MM-DD)")
 		.option("--symbols <list>", "extra stock/ETF symbols, comma separated")
 		.option("--fred <list>", "extra FRED series ids, comma separated")
 		.action(
 			async (o: {
-				since: string;
+				since?: string;
 				until?: string;
 				symbols?: string;
 				fred?: string;
 			}) => {
-				const since = isoDate(o.since);
+				const since = o.since === undefined ? undefined : isoDate(o.since);
 				const until = o.until === undefined ? undefined : isoDate(o.until);
 				const list = (v: string | undefined, re: RegExp, flag: string) => {
 					if (v === undefined) return undefined;
@@ -165,44 +193,17 @@ export async function run(
 				};
 				const symbols = list(o.symbols, /^[A-Z][A-Z0-9.]{0,9}$/, "--symbols");
 				const fred = list(o.fred, /^[A-Z0-9_]{1,40}$/, "--fred");
-				ensureLayout(home);
-				const now = () => DateTime.utc();
-				const connectors = (deps.connectors ?? defaultConnectors)(
-					loadScript(defaultScenario(home)),
-					new EnvSecretProvider(),
-					now,
-					{ ...(symbols ? { symbols } : {}), ...(fred ? { fred } : {}) },
-				);
-				const store = new SqliteSeriesStore(seriesDb(home));
-				const results: { connector: string; added?: number; error?: string }[] =
-					[];
-				try {
-					for (const c of connectors) {
-						try {
-							results.push({
-								connector: c.id,
-								added: await runConnector(c, store, since, until, now()),
-							});
-						} catch (e) {
-							results.push({
-								connector: c.id,
-								...(e instanceof PartialFetchError && e.added !== undefined
-									? { added: e.added }
-									: {}),
-								error: e instanceof Error ? e.message : String(e),
-							});
-						}
-					}
-				} finally {
-					store.close();
-				}
-				out(json(results));
-				const failed = results.filter((r) => r.error !== undefined);
-				if (failed.length > 0) {
-					throw new Error(
-						`series fetch failed for: ${failed.map((r) => `${r.connector} (${r.error})`).join("; ")}`,
-					);
-				}
+				const args = {
+					...(since ? { since } : {}),
+					...(until ? { until } : {}),
+					...(symbols ? { symbols } : {}),
+					...(fred ? { fred } : {}),
+				};
+				const routed = await viaDaemon("sync.series", args);
+				const results = routed
+					? (routed.output as { results: SyncResult[] }).results
+					: await withSyncDeps((d) => syncSeries(d, args));
+				reportResults("series fetch", results);
 			},
 		);
 	series
@@ -229,47 +230,19 @@ export async function run(
 			},
 		);
 
-	/** Runs every default event connector over [since, until]; mirrors `series fetch`. */
+	/** Runs every default event connector of `kind` over [since, until]; mirrors `series fetch`. */
 	async function fetchEvents(
 		label: string,
 		kind: "news" | "calendar",
 		since: string,
 		until: string | undefined,
 	): Promise<void> {
-		ensureLayout(home);
-		const now = () => DateTime.utc();
-		const connectors = (deps.eventConnectors ?? defaultEventConnectors)(
-			scriptSymbols(loadScript(defaultScenario(home))),
-			new EnvSecretProvider(),
-			now,
-		).filter((c) => c.kind === kind);
-		const store = new EventStore(seriesDb(home));
-		const results: { connector: string; added?: number; error?: string }[] = [];
-		try {
-			for (const c of connectors) {
-				try {
-					const r = await runEventConnector(c, store, since, until, now());
-					results.push({ connector: c.id, added: r[kind] });
-				} catch (e) {
-					results.push({
-						connector: c.id,
-						...(e instanceof PartialFetchError && e.added !== undefined
-							? { added: e.added }
-							: {}),
-						error: e instanceof Error ? e.message : String(e),
-					});
-				}
-			}
-		} finally {
-			store.close();
-		}
-		out(json(results));
-		const failed = results.filter((r) => r.error !== undefined);
-		if (failed.length > 0) {
-			throw new Error(
-				`${label} failed for: ${failed.map((r) => `${r.connector} (${r.error})`).join("; ")}`,
-			);
-		}
+		const args = { kind, since, ...(until ? { until } : {}) };
+		const routed = await viaDaemon("sync.events", args);
+		const results = routed
+			? (routed.output as { results: SyncResult[] }).results
+			: await withSyncDeps((d) => syncEvents(d, args));
+		reportResults(label, results);
 	}
 
 	program
@@ -334,28 +307,18 @@ export async function run(
 		.description("generate, sync into the ledger, then reconcile")
 		.option("--at <iso>", "simulated now (UTC), default now")
 		.action(async (o: { at?: string }) => {
-			const file = mockScenario(home);
-			if (!existsSync(file)) {
-				throw new Error(`no scenario at ${file}; run: houseview mock init`);
-			}
+			const file = mockScenarioPath(home);
+			if (!existsSync(file)) throw new NoMockScenario(file);
 			const now = o.at === undefined ? DateTime.utc() : utc(o.at);
-			const script = loadScript(file);
-			const store = new SqliteSeriesStore(seriesDb(home));
-			try {
-				const prices = new SeriesPriceSource(store, isoUtc(now), script);
-				requireLatestCloses(script, prices, now);
-				const state = generate(script, prices, stateDate(now));
-				const ledger = new Ledger(home);
-				const sync = await syncBrokerage(
-					new MockSnapTradeClient(state, prices, () => now),
-					ledger,
-					now,
-				);
-				const reconcile = runDailyReconcile(ledger, now, prices);
-				out(json({ sync, reconcile }));
-			} finally {
-				store.close();
-			}
+			const routed = await viaDaemon(
+				"sync.mock",
+				o.at === undefined ? {} : { at: isoUtc(now) },
+			);
+			out(
+				json(
+					routed ? routed.output : await withSyncDeps((d) => syncMock(d, now)),
+				),
+			);
 		});
 
 	const snapshot = program.command("snapshot").description("frozen snapshots");

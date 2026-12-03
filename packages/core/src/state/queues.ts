@@ -76,11 +76,22 @@ export function inboxPut(
 	);
 }
 
-export function inboxClaim(db: Database.Database, limit: number): InboxRow[] {
+/** Claim pending rows (optionally only from the given sources), marking them processing. */
+export function inboxClaim(
+	db: Database.Database,
+	limit: number,
+	sources?: string[],
+): InboxRow[] {
+	if (sources && sources.length === 0) return [];
 	return db.transaction(() => {
+		const filter = sources
+			? `AND source IN (${sources.map(() => "?").join(",")})`
+			: "";
 		const rows = db
-			.prepare("SELECT * FROM inbox WHERE status='pending' ORDER BY id LIMIT ?")
-			.all(limit) as Row[];
+			.prepare(
+				`SELECT * FROM inbox WHERE status='pending' ${filter} ORDER BY id LIMIT ?`,
+			)
+			.all(...(sources ?? []), limit) as Row[];
 		const upd = db.prepare("UPDATE inbox SET status='processing' WHERE id=?");
 		for (const r of rows) {
 			upd.run(r.id);

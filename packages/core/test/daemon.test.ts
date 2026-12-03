@@ -21,7 +21,11 @@ import { rpc as clientRpc, toolCallTimeoutMs } from "../src/daemon/client.js";
 import { AlreadyRunning, acquireLock } from "../src/daemon/lock.js";
 import { METHODS } from "../src/daemon/methods/index.js";
 import { type Daemon, startDaemon } from "../src/daemon/server.js";
-import type { ConfigService, DaemonServices } from "../src/daemon/services.js";
+import type {
+	ConfigService,
+	DaemonServices,
+	Scheduler,
+} from "../src/daemon/services.js";
 import { StateStore } from "../src/state/store.js";
 import { buildLedgerHome } from "./support/ledger-home.js";
 
@@ -839,6 +843,7 @@ describe("main-only groups and services", () => {
 		).toEqual([
 			"daemon.status",
 			"daemon.stop",
+			"jobs.run",
 			"ref.resolve",
 			"token.issue",
 			...Object.keys(zVaultRpcParams).sort(),
@@ -875,7 +880,7 @@ describe("main-only groups and services", () => {
 				scheduler: {
 					start: () => void log.push("scheduler"),
 					close: () => new Promise(() => {}), // hangs: must not block shutdown
-				},
+				} as unknown as Scheduler,
 			},
 			moduleCloseTimeoutMs: 100,
 		});
