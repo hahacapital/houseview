@@ -1,4 +1,5 @@
 import { ConfigService } from "../config/service.js";
+import { PushService } from "../push/service.js";
 import type { OutboxHandler } from "../state/dispatch.js";
 import type { RecoverReport } from "../state/recover.js";
 import type { StateStore } from "../state/store.js";
@@ -28,10 +29,8 @@ export interface DaemonModule {
 
 /** Unlocked vault and secret provider (plan 6 part C). */
 export type { VaultService };
-export { ConfigService };
-
 /** Push channels, binding, caps and confirm buttons (plan 6 part D). */
-export type PushService = DaemonModule;
+export { ConfigService, PushService };
 
 /** Timers that write due tasks into the inbox (plan 6 part E). */
 export type Scheduler = DaemonModule;
@@ -97,6 +96,7 @@ export const DEFAULT_MODULES: ModuleOptions = {
 			new VaultService({ home: svc.runtime.home, clock: svc.runtime.clock }),
 			svc.config,
 		),
+	push: (svc) => PushService.fromServices(svc),
 	web: (svc) =>
 		svc.vault
 			? new WebServer({

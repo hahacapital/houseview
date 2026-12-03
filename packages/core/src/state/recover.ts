@@ -8,6 +8,9 @@ export interface RecoverReport {
 	resetInbox: number;
 }
 
+/** Outbox kinds whose interrupted rows are resent marked as possible duplicates. */
+export const UNCERTAIN_ON_RESTART = ["push"];
+
 /** Restart recovery: run once at daemon start, in a single transaction. */
 export function recover(
 	store: StateStore,
@@ -28,7 +31,8 @@ export function recover(
 			if (next === "queued") rep.requeuedJobs.push(a.jobId);
 			else if (next === "failed") rep.failedJobs.push(a.jobId);
 		}
-		rep.resetOutbox = store.outboxResetSending();
+		// A push cut off mid-send may have gone out: resend it marked (〔我定〕7).
+		rep.resetOutbox = store.outboxResetSending(UNCERTAIN_ON_RESTART);
 		rep.resetInbox = store.inboxResetProcessing();
 		return rep;
 	});

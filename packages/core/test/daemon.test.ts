@@ -21,8 +21,12 @@ import { rpc as clientRpc, toolCallTimeoutMs } from "../src/daemon/client.js";
 import { AlreadyRunning, acquireLock } from "../src/daemon/lock.js";
 import { METHODS } from "../src/daemon/methods/index.js";
 import { type Daemon, startDaemon } from "../src/daemon/server.js";
-import type { ConfigService, DaemonServices } from "../src/daemon/services.js";
-import { StateStore } from "../src/state/store.js";
+import type {
+	ConfigService,
+	DaemonServices,
+	PushService,
+} from "../src/daemon/services.js";
+import { type OutboxRow, StateStore } from "../src/state/store.js";
 import { buildLedgerHome } from "./support/ledger-home.js";
 
 const HOLD_LOCK = fileURLToPath(
@@ -124,7 +128,7 @@ describe("daemon", () => {
 	test("tools.list is scope filtered", async () => {
 		const d = await start();
 		const all = await rpc(d, "tools.list", {});
-		expect(all.result.tools).toHaveLength(19);
+		expect(all.result.tools).toHaveLength(20);
 		expect(all.result.tools[0].inputSchema).toBeTypeOf("object");
 		const store = openStore();
 		const tok = store.issueToken({ scopes: ["series"], ttlSec: 600 });
@@ -868,9 +872,10 @@ describe("main-only groups and services", () => {
 							log.push("close");
 						},
 						outboxHandlers: {
-							push: async (row) => void log.push(JSON.stringify(row.payload)),
+							push: async (row: OutboxRow) =>
+								void log.push(JSON.stringify(row.payload)),
 						},
-					};
+					} as unknown as PushService;
 				},
 				scheduler: {
 					start: () => void log.push("scheduler"),

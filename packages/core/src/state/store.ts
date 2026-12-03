@@ -225,8 +225,8 @@ export class StateStore {
 	inboxPut(source: string, eventKey: string, payload: unknown): boolean {
 		return q.inboxPut(this.db, this.now(), source, eventKey, payload);
 	}
-	inboxClaim(limit: number): InboxRow[] {
-		return q.inboxClaim(this.db, limit);
+	inboxClaim(limit: number, sources?: string[]): InboxRow[] {
+		return q.inboxClaim(this.db, limit, sources);
 	}
 	inboxDone(id: number, error?: string): void {
 		q.inboxDone(this.db, this.now(), id, error);
@@ -235,7 +235,7 @@ export class StateStore {
 		kind: string,
 		idemKey: string,
 		payload: unknown,
-		link?: { jobId?: string; attemptId?: string },
+		link?: { jobId?: string; attemptId?: string; nextAt?: UtcString },
 	): boolean {
 		return q.outboxPut(this.db, this.now(), kind, idemKey, payload, link);
 	}
@@ -254,8 +254,44 @@ export class StateStore {
 	getOutbox(id: number): OutboxRow | null {
 		return q.getOutbox(this.db, id);
 	}
-	outboxResetSending(): number {
-		return q.outboxResetSending(this.db);
+	outboxResetSending(uncertainKinds?: string[]): number {
+		return q.outboxResetSending(this.db, uncertainKinds);
+	}
+
+	// ---- outbox and kv additions (plan 6 D2) ----
+
+	outboxRelease(id: number, error: string, nextAt: UtcString): void {
+		q.outboxRelease(this.db, id, error, nextAt);
+	}
+	outboxMarkUncertain(id: number): void {
+		q.outboxMarkUncertain(this.db, id);
+	}
+	/** Replace a row's payload (e.g. record the remote message id after sending). */
+	outboxAnnotate(id: number, payload: unknown): void {
+		q.outboxSetPayload(this.db, id, payload);
+	}
+	outboxByIdem(idemKey: string): OutboxRow | null {
+		return q.outboxByIdem(this.db, idemKey);
+	}
+	outboxList(kind?: string): OutboxRow[] {
+		return q.outboxList(this.db, kind);
+	}
+	kvGet(key: string): string | null {
+		return q.kvGet(this.db, key);
+	}
+	kvSet(key: string, value: string): void {
+		q.kvSet(this.db, this.now(), key, value);
+	}
+	kvDelete(key: string): void {
+		q.kvDelete(this.db, key);
+	}
+	/** Adds `by` to an integer value (missing = 0) and returns the new value. */
+	kvIncr(key: string, by = 1): number {
+		return this.transaction(() => {
+			const n = Number(q.kvGet(this.db, key) ?? "0") + by;
+			q.kvSet(this.db, this.now(), key, String(n));
+			return n;
+		});
 	}
 	inboxResetProcessing(): number {
 		return q.inboxResetProcessing(this.db);
