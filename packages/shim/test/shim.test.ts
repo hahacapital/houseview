@@ -207,6 +207,15 @@ describe("robustness", () => {
 			rmSync(h, { recursive: true, force: true });
 		}
 	});
+	test("too-long socket path is named in the tool error, not connect EINVAL", async () => {
+		const long = join(downHome, "a".repeat(100));
+		const c = await connect(long);
+		const r = await c.callTool({ name: "series_search", arguments: {} });
+		expect(r.isError).toBe(true);
+		expect(text(r)).toContain(join(long, "run", "houseviewd.sock"));
+		expect(text(r)).toContain("HOUSEVIEW_HOME");
+		expect(text(r)).not.toContain("EINVAL");
+	});
 	test("empty HOUSEVIEW_TOKEN exits 1 (fail closed, never main agent)", () => {
 		const r = spawnSync(process.execPath, ["--import", "tsx", MAIN], {
 			env: {

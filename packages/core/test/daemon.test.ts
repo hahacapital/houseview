@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -14,12 +15,15 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DateTime } from "luxon";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { toolCallTimeoutMs } from "../src/daemon/client.js";
+import { rpc as clientRpc, toolCallTimeoutMs } from "../src/daemon/client.js";
 import { AlreadyRunning, acquireLock } from "../src/daemon/lock.js";
 import { type Daemon, startDaemon } from "../src/daemon/server.js";
 import { StateStore } from "../src/state/store.js";
 import { buildLedgerHome } from "./support/ledger-home.js";
 
+const HOLD_LOCK = fileURLToPath(
+	new URL("./support/hold-lock.ts", import.meta.url),
+);
 const FAKE_ENGINE = fileURLToPath(
 	new URL("./support/fake-engine.mjs", import.meta.url),
 );
@@ -411,6 +415,20 @@ describe("daemon", () => {
 		expect(err.message).toMatch(/socket path too long/);
 		expect(err.message).toContain(join(long, "run", "houseviewd.sock"));
 		expect(err.message).not.toContain(".hvd.");
+		const limit = process.platform === "darwin" ? 103 : 107;
+		expect(err.message).toContain(`> ${limit} bytes`);
+		expect(err.message).toContain("HOUSEVIEW_HOME");
+	});
+
+	test("client names the too-long socket path instead of connect EINVAL", async () => {
+		const long = join(home, "a".repeat(100));
+		const err = (await clientRpc(long, "daemon.status").catch(
+			(e) => e,
+		)) as Error;
+		expect(err.name).toBe("SocketPathTooLong");
+		expect(err.message).toMatch(/socket path too long/);
+		expect(err.message).toContain(join(long, "run", "houseviewd.sock"));
+		expect(err.message).toContain("HOUSEVIEW_HOME");
 	});
 
 	test("final socket path exactly at the limit starts (temp name is shorter)", async () => {
@@ -467,26 +485,35 @@ describe("daemon", () => {
 });
 
 describe("lock takeover race", () => {
-	test("lock stolen before stale-socket unlink: loser aborts, winner socket untouched", async () => {
-		const winner = await start();
-		await expect(
-			startDaemon({
-				home,
-				clock,
-				isAlive: () => false,
-				hooks: {
-					afterLock: () =>
-						writeFileSync(
-							join(home, "run", "houseviewd.lock"),
-							String(process.ppid),
-						),
-				},
-			}),
-		).rejects.toMatchObject({ name: "AlreadyRunning", pid: process.ppid });
-		expect(existsSync(winner.socketPath)).toBe(true);
-		expect((await rpc(winner, "daemon.status", {})).result.pid).toBe(
-			process.pid,
-		);
+	test("pid file rewritten before stale-socket unlink: loser aborts, foreign socket untouched", async () => {
+		// The OS lock already refuses a real second daemon; this guards the pid re-check.
+		mkdirSync(join(home, "run"), { recursive: true });
+		const sock = join(home, "run", "houseviewd.sock");
+		const fake = net.createServer((c) => c.end("winner"));
+		await new Promise<void>((r) => fake.listen(sock, () => r()));
+		try {
+			await expect(
+				startDaemon({
+					home,
+					clock,
+					hooks: {
+						afterLock: () =>
+							writeFileSync(
+								join(home, "run", "houseviewd.lock"),
+								String(process.ppid),
+							),
+					},
+				}),
+			).rejects.toMatchObject({ name: "AlreadyRunning", pid: process.ppid });
+			const reply = await new Promise<string>((resolve, reject) => {
+				const c = net.connect(sock);
+				c.on("data", (d) => resolve(d.toString()));
+				c.on("error", reject);
+			});
+			expect(reply).toBe("winner");
+		} finally {
+			fake.close();
+		}
 	});
 
 	test("lock stolen after listen: loser closes without touching the winner's socket or lock", async () => {
@@ -590,6 +617,46 @@ describe("framing", () => {
 });
 
 describe("lock", () => {
+	test("a lock file naming a live unrelated pid (reused after reboot) does not block start", async () => {
+		mkdirSync(join(home, "run"), { recursive: true });
+		const lockPath = join(home, "run", "houseviewd.lock");
+		writeFileSync(lockPath, String(process.ppid)); // alive, but not a daemon
+		const d = await start();
+		expect((await rpc(d, "daemon.status", {})).result.pid).toBe(process.pid);
+		expect(readFileSync(lockPath, "utf8")).toBe(String(process.pid));
+	});
+
+	test("held by a live process it refuses; once that process is killed it is free", async () => {
+		mkdirSync(join(home, "run"), { recursive: true });
+		const child = spawn(
+			process.execPath,
+			["--import", "tsx", HOLD_LOCK, home],
+			{
+				stdio: ["ignore", "pipe", "inherit"],
+			},
+		);
+		try {
+			await new Promise<void>((resolve, reject) => {
+				child.stdout?.on("data", (d) => {
+					if (String(d).includes("locked")) resolve();
+				});
+				child.on("exit", (c) => reject(new Error(`holder exited ${c}`)));
+			});
+			expect(() => acquireLock(home)).toThrow(
+				expect.objectContaining({ name: "AlreadyRunning", pid: child.pid }),
+			);
+		} finally {
+			const exited = new Promise((r) => child.once("exit", r));
+			child.kill("SIGKILL");
+			await exited;
+		}
+		// The holder's pid file is left behind, as after a crash or reboot.
+		expect(existsSync(join(home, "run", "houseviewd.lock"))).toBe(true);
+		const l = acquireLock(home);
+		expect(l.pid).toBe(process.pid);
+		l.release();
+	}, 20_000);
+
 	test("acquire, refuse, release only own file", () => {
 		mkdirSync(join(home, "run"), { recursive: true });
 		const l = acquireLock(home);

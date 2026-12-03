@@ -28,6 +28,7 @@ import { type Clock, isoUtc } from "../time.js";
 import type { ToolContext } from "../tools/context.js";
 import { resolveRef } from "../tools/refs.js";
 import { callTool, listTools, ToolError } from "../tools/registry.js";
+import { checkSocketPath, socketPathFor } from "./client.js";
 import {
 	AlreadyRunning,
 	acquireLock,
@@ -92,19 +93,6 @@ type Reply =
 	| { id: unknown; result: unknown }
 	| { id: unknown; error: { code: number; message: string } };
 
-function socketPathFor(home: string): string {
-	return join(home, "run", "houseviewd.sock");
-}
-
-/** Throws if `p` exceeds the platform limit; the message names `shown`. */
-function checkSocketPath(p: string, shown: string = p): void {
-	const limit = process.platform === "darwin" ? 103 : 107;
-	if (Buffer.byteLength(p) > limit)
-		throw new Error(
-			`socket path too long (${Buffer.byteLength(shown)} > ${limit} bytes): ${shown}`,
-		);
-}
-
 function coreVersion(): string {
 	const raw = readFileSync(
 		new URL("../../package.json", import.meta.url),
@@ -136,7 +124,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 	checkSocketPath(tmpPath, socketPath);
 	ensureLayout(home);
 	for (const dir of ["run", "state", "logs"]) chmodSync(join(home, dir), 0o700);
-	const lock: Lock = acquireLock(home, isAlive);
+	const lock: Lock = acquireLock(home);
 	let boundIno: number | undefined; // inode of the socket this daemon bound
 	let renamed = false; // tmpPath has been renamed onto socketPath
 	const checkOwner = (): void => {

@@ -36,6 +36,32 @@ export class DaemonNotRunning extends Error {
 	}
 }
 
+/** Largest unix socket path the OS accepts, in bytes (sun_path minus its NUL). */
+export const SOCKET_PATH_MAX = process.platform === "darwin" ? 103 : 107;
+
+/** The daemon socket path for `home` would not fit in a unix socket address. */
+export class SocketPathTooLong extends Error {
+	constructor(
+		readonly path: string,
+		readonly limit: number,
+	) {
+		super(
+			`socket path too long (${Buffer.byteLength(path)} > ${limit} bytes): ${path}; set HOUSEVIEW_HOME to a shorter directory`,
+		);
+		this.name = "SocketPathTooLong";
+	}
+}
+
+export function socketPathFor(home: string): string {
+	return join(home, "run", "houseviewd.sock");
+}
+
+/** Throws SocketPathTooLong if `p` exceeds the platform limit; the message names `shown`. */
+export function checkSocketPath(p: string, shown: string = p): void {
+	if (Buffer.byteLength(p) > SOCKET_PATH_MAX)
+		throw new SocketPathTooLong(shown, SOCKET_PATH_MAX);
+}
+
 export class RpcError extends Error {
 	constructor(
 		readonly code: number,
@@ -54,8 +80,14 @@ export function rpc(
 	o: { timeoutMs?: number } = {},
 ): Promise<unknown> {
 	const timeoutMs = o.timeoutMs ?? RPC_TIMEOUT_MS;
+	const path = socketPathFor(home);
+	try {
+		checkSocketPath(path);
+	} catch (e) {
+		return Promise.reject(e);
+	}
 	return new Promise((resolve, reject) => {
-		const sock = net.createConnection(join(home, "run", "houseviewd.sock"));
+		const sock = net.createConnection(path);
 		let buf = "";
 		let done = false;
 		const finish = (fn: () => void): void => {
