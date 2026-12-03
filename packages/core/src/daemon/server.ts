@@ -17,8 +17,7 @@ import {
 import { DateTime } from "luxon";
 import { DataEngine } from "../dataengine/supervisor.js";
 import { ensureLayout } from "../paths.js";
-import { OutboxDispatcher } from "../state/dispatch.js";
-import type { OutboxRow } from "../state/queues.js";
+import { OutboxDispatcher, type OutboxHandler } from "../state/dispatch.js";
 import { type RecoverReport, recover } from "../state/recover.js";
 import { InvalidParentToken, ScopeError, StateStore } from "../state/store.js";
 import { EventStore } from "../store/events.js";
@@ -36,7 +35,7 @@ import {
 	type Lock,
 } from "./lock.js";
 
-export type OutboxHandler = (row: OutboxRow) => Promise<void>;
+export type { OutboxHandler };
 
 export interface Daemon {
 	socketPath: string;
@@ -145,6 +144,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 	let dataengine: DataEngine | undefined;
 	let server: net.Server | undefined;
 	let timer: NodeJS.Timeout | undefined;
+	let dispatcher: OutboxDispatcher | undefined;
 	let ticking: Promise<void> | undefined;
 	const sockets = new Set<net.Socket>();
 
@@ -159,6 +159,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 			try {
 				if (timer) clearInterval(timer);
 				timer = undefined;
+				dispatcher?.stop(); // a hung handler must not hold up shutdown
 				await ticking;
 				for (const s of sockets) s.destroy();
 				if (server?.listening)
@@ -469,10 +470,11 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 		renamed = true;
 
 		if (Object.keys(handlers).length > 0) {
-			const dispatcher = new OutboxDispatcher(store, handlers);
+			const d = new OutboxDispatcher(store, handlers);
+			dispatcher = d;
 			timer = setInterval(() => {
 				if (ticking) return;
-				ticking = dispatcher
+				ticking = d
 					.tick()
 					.then(() => undefined)
 					.catch(() => undefined)

@@ -484,6 +484,43 @@ describe("daemon", () => {
 	});
 });
 
+describe("outbox dispatcher shutdown", () => {
+	test("close() does not wait for a hung handler; its row is resent after restart", async () => {
+		mkdirSync(join(home, "state"), { recursive: true });
+		const s = openStore();
+		s.outboxPut("ping", "k1", { a: 1 });
+		s.close();
+		let started!: () => void;
+		const inHandler = new Promise<void>((r) => {
+			started = r;
+		});
+		const d = await startDaemon({
+			home,
+			clock,
+			handlers: {
+				ping: () => {
+					started();
+					return new Promise(() => {}); // never settles
+				},
+			},
+		});
+		await inHandler;
+		const t0 = Date.now();
+		await d.close();
+		expect(Date.now() - t0).toBeLessThan(1000);
+		const seen: unknown[] = [];
+		const again = await startDaemon({
+			home,
+			clock,
+			handlers: { ping: async (row) => void seen.push(row.payload) },
+		});
+		daemons.push(again);
+		expect(again.recovered.resetOutbox).toBe(1);
+		await new Promise((r) => setTimeout(r, 1300));
+		expect(seen).toEqual([{ a: 1 }]);
+	});
+});
+
 describe("lock takeover race", () => {
 	test("pid file rewritten before stale-socket unlink: loser aborts, foreign socket untouched", async () => {
 		// The OS lock already refuses a real second daemon; this guards the pid re-check.

@@ -125,6 +125,92 @@ describe("OutboxDispatcher", () => {
 		expect(n).toBe(8);
 	});
 
+	test("a DB error while marking done leads to a resend, not a lost row", async () => {
+		const { store, advance } = mk();
+		store.outboxPut("notify", "k1", {});
+		const realDone = store.outboxDone.bind(store);
+		let failDone = true;
+		store.outboxDone = (id) => {
+			if (failDone) {
+				failDone = false;
+				throw new Error("SQLITE_BUSY");
+			}
+			realDone(id);
+		};
+		let calls = 0;
+		const d = new OutboxDispatcher(store, {
+			notify: async () => void calls++,
+		});
+		expect(await d.tick()).toBe(1);
+		expect(store.getOutbox(1)).toMatchObject({
+			status: "pending",
+			lastError: "SQLITE_BUSY",
+		});
+		advance(60);
+		expect(await d.tick()).toBe(1);
+		expect(calls).toBe(2);
+		expect(store.getOutbox(1)?.status).toBe("done");
+	});
+
+	test("a hung handler times out, is aborted, and its row is retried", async () => {
+		const { store } = mk();
+		store.outboxPut("notify", "k1", {});
+		store.outboxPut("notify", "k2", {});
+		let signal: AbortSignal | undefined;
+		const seen: string[] = [];
+		const d = new OutboxDispatcher(
+			store,
+			{
+				notify: (row, s) => {
+					seen.push(row.idemKey);
+					if (row.idemKey === "k2") return Promise.resolve();
+					signal = s;
+					return new Promise(() => {}); // never settles
+				},
+			},
+			{ rowTimeoutMs: 50 },
+		);
+		expect(await d.tick()).toBe(2);
+		expect(seen).toEqual(["k1", "k2"]);
+		expect(signal?.aborted).toBe(true);
+		expect(store.getOutbox(1)).toMatchObject({
+			status: "pending",
+			tries: 1,
+			lastError: "outbox handler timed out after 50 ms",
+		});
+		expect(store.getOutbox(2)?.status).toBe("done");
+	});
+
+	test("stop() ends a hung tick at once; unfinished rows stay sending for recovery", async () => {
+		const { store } = mk();
+		store.outboxPut("notify", "k1", {});
+		store.outboxPut("notify", "k2", {});
+		let started!: () => void;
+		const inHandler = new Promise<void>((r) => {
+			started = r;
+		});
+		let signal: AbortSignal | undefined;
+		let calls = 0;
+		const d = new OutboxDispatcher(store, {
+			notify: (_row, s) => {
+				calls++;
+				signal = s;
+				started();
+				return new Promise(() => {});
+			},
+		});
+		const tick = d.tick();
+		await inHandler;
+		d.stop();
+		expect(await tick).toBe(2);
+		expect(calls).toBe(1);
+		expect(signal?.aborted).toBe(true);
+		expect(store.getOutbox(1)?.status).toBe("sending");
+		expect(store.getOutbox(2)?.status).toBe("sending");
+		expect(await d.tick()).toBe(0); // stopped: claims nothing
+		expect(store.outboxResetSending()).toBe(2);
+	});
+
 	test("kind without handler stays pending and keeps tries at 0", async () => {
 		const { store } = mk();
 		store.outboxPut("mystery", "k1", {});
