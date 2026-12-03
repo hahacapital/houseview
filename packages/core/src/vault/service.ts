@@ -1,10 +1,14 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { VaultStatus } from "@houseview/protocol";
+import { DateTime } from "luxon";
 import type { DaemonModule } from "../daemon/services.js";
+import { EnvSecretProvider, type SecretProvider } from "../secrets.js";
 import type { Clock } from "../time.js";
 import { type VaultKdf, wipe } from "./crypto.js";
 import { type Keychain, systemKeychain } from "./keychain.js";
+import { VaultSecretProvider } from "./provider.js";
+import { Redactor } from "./redact.js";
 import {
 	VaultBadPassphrase,
 	VaultLocked,
@@ -23,6 +27,10 @@ export interface VaultServiceOptions {
 	kdf?: VaultKdf;
 	/** Default: the OS keychain, or none when unavailable. */
 	keychain?: Keychain | null | (() => Promise<Keychain | null>);
+	/** Fallback for names the vault does not hold (default: environment variables). */
+	env?: SecretProvider | null;
+	/** Least time between last_used_at rewrites of the file (default 60 s). */
+	usageFlushMs?: number;
 }
 
 /**
@@ -37,9 +45,53 @@ export class VaultService implements DaemonModule {
 	private waiters: (() => void)[] = [];
 	private readonly listeners = new Set<() => void>();
 	private unsubscribe: (() => void) | undefined;
+	private pendingUse = new Map<string, string>();
+	private lastFlush = 0;
+	private flushTimer: NodeJS.Timeout | undefined;
+	/** Replaces vault plaintext in anything written or sent out. */
+	readonly redactor: Redactor;
+	/** What connectors call: `secrets.get(name, connectorId)`. */
+	readonly secrets: VaultSecretProvider;
 
 	constructor(private readonly o: VaultServiceOptions) {
 		this.path = vaultPath(o.home);
+		this.redactor = new Redactor(this);
+		this.secrets = new VaultSecretProvider(
+			this,
+			o.env === undefined ? new EnvSecretProvider() : o.env,
+			o.home,
+		);
+	}
+
+	now(): DateTime {
+		return this.o.clock ? this.o.clock() : DateTime.utc();
+	}
+
+	/** Records a use; last_used_at reaches the file at most once per usageFlushMs. */
+	noteUsed(name: string, at: string): void {
+		this.pendingUse.set(name, at);
+		if (this.flushTimer) return;
+		const wait = Math.max(
+			0,
+			this.lastFlush + (this.o.usageFlushMs ?? 60_000) - Date.now(),
+		);
+		this.flushTimer = setTimeout(() => this.flushUsage(), wait);
+		this.flushTimer.unref();
+	}
+
+	/** Writes pending last_used_at now (also done on lock). Best effort. */
+	flushUsage(): void {
+		if (this.flushTimer) clearTimeout(this.flushTimer);
+		this.flushTimer = undefined;
+		if (this.pendingUse.size === 0 || this.current === null) return;
+		const used = this.pendingUse;
+		this.pendingUse = new Map();
+		this.lastFlush = Date.now();
+		try {
+			this.current.touch(used);
+		} catch {
+			/* a timestamp is not worth failing a connector over */
+		}
 	}
 
 	get home(): string {
@@ -180,6 +232,7 @@ export class VaultService implements DaemonModule {
 			const kc = await this.keychain();
 			if (kc) this.safely(() => kc.clear());
 		}
+		this.flushUsage();
 		const s = this.current;
 		this.current = null;
 		this.unsubscribe?.();

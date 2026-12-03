@@ -65,7 +65,7 @@ export function defaultConnectors(
 		);
 	}
 	try {
-		secrets.get("fred", "registry");
+		secrets.get("fred", "fred"); // same caller as FredAlfred, so a vault grant applies
 		out.push(
 			new FredAlfred(
 				[
@@ -98,7 +98,7 @@ export function defaultEventConnectors(
 		out.push(new NasdaqEarnings(symbols.equities));
 	}
 	try {
-		secrets.get("sec_user_agent", "registry");
+		secrets.get("sec_user_agent", "sec-edgar");
 		out.push(new SecEdgarNews(symbols.equities, secrets));
 	} catch (e) {
 		if (!(e instanceof MissingSecret)) throw e;
