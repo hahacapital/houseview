@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { TOOL_SPECS } from "@houseview/protocol";
+import { TOOL_SPECS, zBacktestRule } from "@houseview/protocol";
 import { describe, expect, test } from "vitest";
+import { parse } from "yaml";
 import {
 	explicitTickers,
 	MOCK_TICKERS,
@@ -13,11 +14,18 @@ import {
 const core = (): string =>
 	readFileSync(join(SKILLS_DIR, "houseview/SKILL.md"), "utf8");
 
+const ruleReference = (): string =>
+	readFileSync(join(SKILLS_DIR, "backtest/rule-reference.md"), "utf8");
+
+/** The contents of every ```yaml fenced block. */
+const yamlBlocks = (md: string): string[] =>
+	[...md.matchAll(/^```yaml\r?\n([\s\S]*?)^```$/gm)].map((m) => m[1] as string);
+
 describe("skills", () => {
 	test("every skill has valid frontmatter", () => {
 		const skills = readSkills();
 		expect(skills.map((s) => s.dir)).toEqual(
-			expect.arrayContaining(["houseview", "portfolio"]),
+			expect.arrayContaining(["houseview", "portfolio", "backtest"]),
 		);
 		for (const s of skills) {
 			expect(s.name, s.dir).toBe(s.dir);
@@ -92,5 +100,37 @@ describe("skills", () => {
 		expect(spec?.description).toContain(
 			"返回两个日期之间每个标的的持仓数量变化和市值变化。",
 		);
+	});
+
+	test("backtest examples are valid rules", () => {
+		const blocks = yamlBlocks(ruleReference());
+		expect(blocks.length).toBeGreaterThanOrEqual(3);
+		for (const b of blocks)
+			expect(() => zBacktestRule.parse(parse(b)), b).not.toThrow();
+	});
+
+	test("backtest rule reference names real tools and mock tickers only", () => {
+		const text = ruleReference();
+		expect(unknownTools(text)).toEqual([]);
+		const allowed = new Set<string>(MOCK_TICKERS);
+		for (const t of explicitTickers(text)) expect(allowed.has(t), t).toBe(true);
+		for (const id of ["yahoo:KO:close_raw", "fred:FRGEXPUSM649NCIS"])
+			expect(text, id).toContain(id);
+	});
+
+	test("backtest skill covers the flow", () => {
+		const body = readSkills().find((s) => s.dir === "backtest")?.body ?? "";
+		for (const p of [
+			"backtest_run",
+			"backtest_sweep",
+			"series_search",
+			"结论不可靠",
+			"确认",
+			"rule-reference.md",
+			"split.train_end",
+			"先预览规则",
+			"确认后才生效",
+		])
+			expect(body, p).toContain(p);
 	});
 });
