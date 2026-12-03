@@ -117,7 +117,7 @@ packages/
     dataengine/  启动和看护 DataEngine 子进程、JSON-RPC 客户端
     web/         本机页面：密钥输入、Vault 查看
   shim/          stdio MCP 薄壳（官方 TypeScript MCP SDK）；工具列表从 daemon 取
-  cli/           houseview daemon|unlock|install|eval|...
+  cli/           houseview init|daemon（run/start/stop/status/install/uninstall）|tool|backtest|series|news|calendar|mock|snapshot|token|eval
 dataengine/      Python（uv）：backtest · signals · events · stats；包名 houseview_dataengine
   sql/as_of.sql        "当时能看到什么"的唯一定义，TS 和 Python 共用
   tests/conformance/   两边都要通过的输入和期望输出
