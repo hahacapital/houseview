@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, test } from "vitest";
 
@@ -81,4 +82,33 @@ test("daemon lifecycle, tool call and token scoping", {
 	const stop2 = hv("daemon", "stop");
 	expect(stop2.code, stop2.err).toBe(0);
 	expect(() => process.kill(Number(restart.out.trim()), 0)).toThrow();
+});
+
+test("daemon run refuses a state.sqlite from a newer houseview", {
+	timeout: 30_000,
+}, () => {
+	const newer = mkdtempSync(join(tmpdir(), "hv-c-"));
+	try {
+		mkdirSync(join(newer, "state"), { recursive: true });
+		const db = new DatabaseSync(join(newer, "state", "state.sqlite"));
+		db.exec("CREATE TABLE meta(schema_version INTEGER NOT NULL)");
+		db.exec("INSERT INTO meta VALUES (99)");
+		db.close();
+		const r = spawnSync(
+			process.execPath,
+			[...process.execArgv, "--import", "tsx", main, "daemon", "run"],
+			{
+				env: { ...process.env, HOUSEVIEW_HOME: newer },
+				encoding: "utf8",
+				timeout: 25_000,
+			},
+		);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain(
+			"数据目录来自更新版本的 Houseview（schema 99），请升级",
+		);
+		expect(r.stderr).not.toContain("    at ");
+	} finally {
+		rmSync(newer, { recursive: true, force: true });
+	}
 });

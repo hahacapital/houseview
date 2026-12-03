@@ -35,6 +35,7 @@ import {
 	runEventConnector,
 	type ScenarioName,
 	type ScenarioScript,
+	SchemaTooNew,
 	SeriesPriceSource,
 	SqliteSeriesStore,
 	scenarioPath,
@@ -398,6 +399,10 @@ export async function run(
 			} catch (e) {
 				if (e instanceof AlreadyRunning) {
 					process.stderr.write(`already running (pid ${e.pid})\n`);
+					process.exit(1);
+				}
+				if (e instanceof SchemaTooNew) {
+					process.stderr.write(`${e.message}\n`);
 					process.exit(1);
 				}
 				throw e;

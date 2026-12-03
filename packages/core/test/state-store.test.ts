@@ -7,9 +7,6 @@ import { describe, expect, test } from "vitest";
 import {
 	InvalidParentToken,
 	JobStateError,
-	migrateSchema,
-	SCHEMA_VERSION,
-	SchemaVersionError,
 	ScopeError,
 	StateStore,
 } from "../src/state/store.js";
@@ -380,86 +377,5 @@ describe("StateStore", () => {
 		}
 		expect(err).toBeInstanceOf(InvalidParentToken);
 		expect(err).toBeInstanceOf(ScopeError);
-	});
-});
-
-describe("schema_version", () => {
-	const clock = () => DateTime.utc();
-	const version = (path: string): number[] => {
-		const db = new Database(path, { readonly: true });
-		const rows = db.prepare("SELECT schema_version v FROM meta").all() as {
-			v: number;
-		}[];
-		db.close();
-		return rows.map((r) => r.v);
-	};
-
-	test("a new database records the current version; reopening keeps it", () => {
-		const { store, path } = mk();
-		store.close();
-		new StateStore(path, clock).close();
-		expect(version(path)).toEqual([SCHEMA_VERSION]);
-	});
-
-	test("a newer database fails clearly and is left untouched", () => {
-		const { store, path } = mk();
-		store.close();
-		const db = new Database(path);
-		db.prepare("UPDATE meta SET schema_version=?").run(SCHEMA_VERSION + 1);
-		db.close();
-		const err = (() => {
-			try {
-				new StateStore(path, clock);
-			} catch (e) {
-				return e as Error;
-			}
-		})();
-		expect(err).toBeInstanceOf(SchemaVersionError);
-		expect(err?.message).toContain(path);
-		expect(err?.message).toContain(`schema_version ${SCHEMA_VERSION + 1}`);
-		expect(err?.message).toContain(`supports ${SCHEMA_VERSION}`);
-		expect(version(path)).toEqual([SCHEMA_VERSION + 1]);
-	});
-
-	test("an older database runs each migration in order, atomically", () => {
-		const db = new Database(":memory:");
-		db.exec("CREATE TABLE meta(schema_version INTEGER NOT NULL)");
-		db.exec("INSERT INTO meta VALUES (1)");
-		const ran: number[] = [];
-		migrateSchema(db, "x", 3, {
-			1: (d) => {
-				ran.push(1);
-				d.exec("CREATE TABLE t(a)");
-			},
-			2: () => void ran.push(2),
-		});
-		expect(ran).toEqual([1, 2]);
-		expect(db.prepare("SELECT schema_version v FROM meta").get()).toEqual({
-			v: 3,
-		});
-		expect(() =>
-			migrateSchema(db, "x", 5, {
-				3: (d) => d.exec("CREATE TABLE u(a)"),
-				4: () => {
-					throw new Error("boom");
-				},
-			}),
-		).toThrow("boom");
-		expect(db.prepare("SELECT schema_version v FROM meta").get()).toEqual({
-			v: 3,
-		});
-		expect(
-			db.prepare("SELECT 1 FROM sqlite_master WHERE name='u'").get(),
-		).toBeUndefined();
-	});
-
-	test("a missing migration step fails clearly", () => {
-		const db = new Database(":memory:");
-		db.exec("CREATE TABLE meta(schema_version INTEGER NOT NULL)");
-		db.exec("INSERT INTO meta VALUES (1)");
-		expect(() => migrateSchema(db, "x", 2, {})).toThrow(SchemaVersionError);
-		expect(() => migrateSchema(db, "x", 2, {})).toThrow(
-			/no migration from schema_version 1/,
-		);
 	});
 });

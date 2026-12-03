@@ -15,6 +15,7 @@ import {
 import Database from "better-sqlite3";
 import type { DateTime } from "luxon";
 import { type Clock, isoUtc } from "../time.js";
+import { migrate } from "./migrate.js";
 import type { InboxRow, OutboxRow } from "./queues.js";
 import * as q from "./queues.js";
 
@@ -80,79 +81,8 @@ export interface TokenInfo {
 	expiresAt: string;
 }
 
-/** Version of SCHEMA below; bump it together with a MIGRATIONS entry. */
-export const SCHEMA_VERSION = 1;
-/**
- * MIGRATIONS[n] upgrades a version-n database to n+1. All steps of one upgrade and
- * the version bump run in a single transaction.
- */
-export const MIGRATIONS: Record<number, (db: Database.Database) => void> = {};
-
-/** state.sqlite has a schema version this build cannot use. */
-export class SchemaVersionError extends Error {
-	constructor(message: string) {
-		super(message);
-		this.name = "SchemaVersionError";
-	}
-}
-
-/** Bring a database at some recorded version up to `target`, or fail without changing it. */
-export function migrateSchema(
-	db: Database.Database,
-	path: string,
-	target: number = SCHEMA_VERSION,
-	migrations: Record<number, (db: Database.Database) => void> = MIGRATIONS,
-): void {
-	const { v } = db.prepare("SELECT schema_version v FROM meta").get() as {
-		v: number;
-	};
-	if (v > target)
-		throw new SchemaVersionError(
-			`${path} has schema_version ${v}, but this houseview supports ${target}; upgrade houseview`,
-		);
-	if (v === target) return;
-	const steps: ((db: Database.Database) => void)[] = [];
-	for (let n = v; n < target; n++) {
-		const step = Object.hasOwn(migrations, n) ? migrations[n] : undefined;
-		if (!step)
-			throw new SchemaVersionError(
-				`${path}: no migration from schema_version ${n} to ${n + 1}`,
-			);
-		steps.push(step);
-	}
-	db.transaction(() => {
-		for (const step of steps) step(db);
-		db.prepare("UPDATE meta SET schema_version=?").run(target);
-	})();
-}
-
 const MAX_DEPTH = 2;
 const TOKEN_RE = /^hvt_([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/;
-
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS meta(schema_version INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS jobs(
-  id TEXT PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','failed','cancelled')),
-  max_attempts INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS attempts(
-  id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), n INTEGER NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('running','succeeded','failed','stale')),
-  pid INTEGER, token_id TEXT, session_id TEXT, started_at TEXT NOT NULL, ended_at TEXT,
-  cost_usd TEXT, error TEXT, UNIQUE(job_id,n));
-CREATE TABLE IF NOT EXISTS tokens(
-  id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, scopes TEXT NOT NULL, depth INTEGER NOT NULL,
-  parent_id TEXT, attempt_id TEXT, expires_at TEXT NOT NULL, revoked_at TEXT, created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS inbox(
-  id INTEGER PRIMARY KEY, source TEXT NOT NULL, event_key TEXT NOT NULL, payload TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('pending','processing','done','failed')),
-  received_at TEXT NOT NULL, processed_at TEXT, error TEXT, UNIQUE(source,event_key));
-CREATE TABLE IF NOT EXISTS outbox(
-  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, idem_key TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
-  job_id TEXT, attempt_id TEXT,
-  status TEXT NOT NULL CHECK(status IN ('pending','sending','done','failed')),
-  tries INTEGER NOT NULL DEFAULT 0, next_at TEXT, last_error TEXT, created_at TEXT NOT NULL, done_at TEXT);
-`;
 
 type Row = Record<string, unknown>;
 
@@ -193,21 +123,11 @@ export class StateStore {
 		mkdirSync(dirname(path), { recursive: true });
 		this.clock = clock;
 		this.db = new Database(path);
-		this.db.pragma("journal_mode = WAL");
-		this.db.pragma("foreign_keys = ON");
 		try {
-			this.db.exec(
-				"CREATE TABLE IF NOT EXISTS meta(schema_version INTEGER NOT NULL)",
-			);
-			if (this.db.prepare("SELECT 1 FROM meta").get())
-				migrateSchema(this.db, path);
-			else
-				this.db.transaction(() => {
-					this.db.exec(SCHEMA);
-					this.db
-						.prepare("INSERT INTO meta(schema_version) VALUES (?)")
-						.run(SCHEMA_VERSION);
-				})();
+			// Version check first, so a too-new database is not touched at all.
+			migrate(this.db, path);
+			this.db.pragma("journal_mode = WAL");
+			this.db.pragma("foreign_keys = ON");
 		} catch (e) {
 			this.db.close();
 			throw e;
