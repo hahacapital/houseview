@@ -11,6 +11,7 @@
 			"**",
 			"!docs",
 			"!plans",
+			"!plugin/server",
 			"!pnpm-lock.yaml",
 			"!evals/scenarios/*/manifest.json",
 			"!**/test/fixtures/snaptrade-api-*.yaml"
