@@ -220,6 +220,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 		// No subprocess until the first backtest call.
 		dataengine = new DataEngine({
 			dbPath: seriesPath,
+			home,
 			command: o.dataengineCommand,
 			...o.dataengineTimeouts,
 		});
