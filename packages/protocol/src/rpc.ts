@@ -27,12 +27,16 @@ export function forbiddenMessage(toolName: string): string {
 export const TOKEN_TTL_MIN_SEC = 1;
 export const TOKEN_TTL_MAX_SEC = 86_400;
 
+/** MCP clientInfo.name as the shim saw it (e.g. "claude-code", "codex-mcp-client"). */
+const zClient = z.string().max(100).optional();
+
 export const zRpcParams = {
 	"daemon.status": z.object({}),
 	"daemon.stop": z.object({}),
-	"tools.list": z.object({ token: z.string().optional() }),
+	"tools.list": z.object({ token: z.string().optional(), client: zClient }),
 	"tools.call": z.object({
 		token: z.string().optional(),
+		client: zClient,
 		name: z.string(),
 		arguments: z.record(z.string(), z.unknown()),
 	}),

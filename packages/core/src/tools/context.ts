@@ -1,4 +1,5 @@
-import type { UtcString } from "@houseview/protocol";
+import type { Scope, UtcString } from "@houseview/protocol";
+import type { DaemonServices } from "../daemon/services.js";
 import type { DataEngine } from "../dataengine/supervisor.js";
 import type { EventStore } from "../store/events.js";
 import type { Ledger } from "../store/ledger.js";
@@ -14,7 +15,31 @@ export interface ToolContext {
 	dataengine: DataEngine;
 	/** HOUSEVIEW_HOME: backtest run records live under <home>/runs/backtests. */
 	home: string;
+	/**
+	 * The daemon's service container (config, vault, push, ...), set by
+	 * startDaemon. Absent when tools run outside the daemon (CLI, tests).
+	 */
+	services?: DaemonServices;
 }
+
+/** Who is calling a tool. */
+export interface ToolCaller {
+	/** "all" is the token-less main agent. */
+	scopes: Scope[] | "all";
+	/** MCP clientInfo.name forwarded by the shim, e.g. "codex-mcp-client". */
+	client?: string;
+}
+
+/** A tool implementation; `a` has already been parsed by the tool's zod input. */
+export type ToolHandler = (
+	ctx: ToolContext,
+	// biome-ignore lint/suspicious/noExplicitAny: args are validated by the spec's zod schema
+	a: any,
+	caller: ToolCaller,
+) => unknown;
+
+/** One group's handlers by tool name; registry.ts merges the groups. */
+export type HandlerTable = Record<string, ToolHandler>;
 
 /**
  * The instant a tool answers for: the requested as_of, but never later than

@@ -1,4 +1,5 @@
 import {
+	findToolSpec,
 	forbiddenMessage,
 	RPC_ERR,
 	type Scope,
@@ -10,16 +11,21 @@ import {
 	DataEngineError,
 	DataEngineUnavailable,
 } from "../dataengine/supervisor.js";
-import { backtestRun, backtestSweep } from "./backtest.js";
-import { ToolArgError, type ToolContext, ToolFailed } from "./context.js";
-import { calendarQuery, newsQuery, seriesQuery, seriesSearch } from "./data.js";
+import { BACKTEST_HANDLERS } from "./backtest.js";
+import { CONFIG_HANDLERS } from "./config.js";
+import { CONNECTORS_HANDLERS } from "./connectors.js";
 import {
-	portfolioChanges,
-	portfolioGet,
-	reconcileStatus,
-	transactionsQuery,
-} from "./portfolio.js";
+	type HandlerTable,
+	ToolArgError,
+	type ToolCaller,
+	type ToolContext,
+	ToolFailed,
+} from "./context.js";
+import { READ_HANDLERS } from "./read.js";
+import { RECORDS_HANDLERS } from "./records.js";
 import { RefNotFound } from "./refs.js";
+import { RUNS_HANDLERS } from "./runs.js";
+import { VAULT_HANDLERS } from "./vault.js";
 
 export type ToolErrorCode =
 	| "unknown_tool"
@@ -46,8 +52,11 @@ export class ToolError extends Error {
 	}
 }
 
+/** Tools offered to a caller: placeholders never, main-only tools only to the main agent. */
 export function listTools(scopes: Scope[] | "all"): ToolSpec[] {
-	return TOOL_SPECS.filter((t) => scopes === "all" || scopes.includes(t.scope));
+	return TOOL_SPECS.filter(
+		(t) => scopes === "all" || (scopes.includes(t.scope) && !t.mainOnly),
+	);
 }
 
 function issuesMessage(e: ZodError): string {
@@ -57,19 +66,18 @@ function issuesMessage(e: ZodError): string {
 		.join("; ");
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: args are validated by the spec's zod schema
-type Handler = (ctx: ToolContext, a: any) => unknown;
-const HANDLERS: Record<string, Handler> = {
-	portfolio_get: portfolioGet,
-	portfolio_changes: portfolioChanges,
-	transactions_query: transactionsQuery,
-	reconcile_status: reconcileStatus,
-	series_search: seriesSearch,
-	series_query: seriesQuery,
-	news_query: newsQuery,
-	calendar_query: calendarQuery,
-	backtest_run: backtestRun,
-	backtest_sweep: backtestSweep,
+/**
+ * Every group's handlers, one line per group (mirrors protocol/src/tools/index.ts).
+ * Exported so tests can check every registered spec has one.
+ */
+export const HANDLERS: HandlerTable = {
+	...READ_HANDLERS,
+	...BACKTEST_HANDLERS,
+	...CONFIG_HANDLERS,
+	...VAULT_HANDLERS,
+	...CONNECTORS_HANDLERS,
+	...RUNS_HANDLERS,
+	...RECORDS_HANDLERS,
 };
 
 const MAX_ENGINE_MESSAGE = 500;
@@ -79,18 +87,22 @@ export async function callTool(
 	name: string,
 	rawArgs: unknown,
 	scopes: Scope[] | "all",
+	caller: { client?: string } = {},
 ): Promise<unknown> {
-	const spec = TOOL_SPECS.find((t) => t.name === name);
-	const handler = HANDLERS[name];
+	const spec = findToolSpec(name);
+	const handler = Object.hasOwn(HANDLERS, name) ? HANDLERS[name] : undefined;
 	if (spec === undefined || handler === undefined)
 		throw new ToolError("unknown_tool", `未知工具 ${name.slice(0, 100)}`);
-	if (scopes !== "all" && !scopes.includes(spec.scope))
+	// mainOnly is checked on its own as well: a token whose stored scopes were
+	// tampered to include a main-only group still gets nothing.
+	if (scopes !== "all" && (spec.mainOnly || !scopes.includes(spec.scope)))
 		throw new ToolError("forbidden", forbiddenMessage(name));
+	const who: ToolCaller = { scopes, client: caller.client };
 	const parsed = spec.input.safeParse(rawArgs ?? {});
 	if (!parsed.success)
 		throw new ToolError("invalid_args", issuesMessage(parsed.error));
 	try {
-		return await handler(ctx, parsed.data);
+		return await handler(ctx, parsed.data, who);
 	} catch (e) {
 		if (e instanceof ToolError) throw e;
 		if (e instanceof ToolArgError)

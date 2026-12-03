@@ -13,11 +13,15 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { zRpcParams } from "@houseview/protocol";
+import Database from "better-sqlite3";
 import { DateTime } from "luxon";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { rpc as clientRpc, toolCallTimeoutMs } from "../src/daemon/client.js";
 import { AlreadyRunning, acquireLock } from "../src/daemon/lock.js";
+import { METHODS } from "../src/daemon/methods/index.js";
 import { type Daemon, startDaemon } from "../src/daemon/server.js";
+import type { DaemonServices } from "../src/daemon/services.js";
 import { StateStore } from "../src/state/store.js";
 import { buildLedgerHome } from "./support/ledger-home.js";
 
@@ -776,5 +780,123 @@ describe("client rpc timeouts", () => {
 			const bad = await rpc(d, "ref.resolve", { ref: "garbage" });
 			expect(bad.error?.code).toBe(-32602);
 		});
+	});
+});
+
+describe("main-only groups and services", () => {
+	test("token.issue refuses main-only groups with -32602", async () => {
+		const d = await start();
+		for (const scopes of [["config"], ["portfolio", "vault"]]) {
+			const r = await rpc(d, "token.issue", { scopes, ttl_sec: 60 });
+			expect(r.error?.code, JSON.stringify(scopes)).toBe(-32602);
+			expect(r.error?.message).toMatch(/只给主 agent/);
+		}
+		const ok = await rpc(d, "token.issue", {
+			scopes: ["records"],
+			ttl_sec: 60,
+		});
+		expect(ok.result.token).toMatch(/^hvt_/);
+	});
+
+	test("a token tampered to carry config still cannot call config tools", async () => {
+		const d = await start();
+		const store = openStore();
+		const tok = store.issueToken({ scopes: ["news"], ttlSec: 600 });
+		const id = store.verifyToken(tok)?.id as string;
+		store.close();
+		const db = new Database(join(home, "state", "state.sqlite"));
+		db.prepare("UPDATE tokens SET scopes=? WHERE id=?").run(
+			JSON.stringify(["news", "config"]),
+			id,
+		);
+		db.close();
+		const r = await rpc(d, "tools.call", {
+			token: tok,
+			name: "config_show",
+			arguments: {},
+		});
+		expect(r.error?.code).toBe(-32002);
+		const l = await rpc(d, "tools.list", { token: tok });
+		expect(l.result.tools.map((t: { name: string }) => t.name)).toEqual([
+			"news_query",
+		]);
+		// The main agent reaches the placeholder.
+		const main = await rpc(d, "tools.call", {
+			name: "config_show",
+			arguments: {},
+		});
+		expect(main.result).toEqual({ result: {} });
+	});
+
+	test("the method table covers every RPC method and derives the main-only set", () => {
+		expect(METHODS.map((m) => m.name).sort()).toEqual(
+			Object.keys(zRpcParams).sort(),
+		);
+		expect(
+			METHODS.filter((m) => m.mainOnly)
+				.map((m) => m.name)
+				.sort(),
+		).toEqual(["daemon.status", "daemon.stop", "ref.resolve", "token.issue"]);
+	});
+
+	test("service modules start after listen, contribute outbox handlers and close before the store", async () => {
+		mkdirSync(join(home, "state"), { recursive: true });
+		const s = openStore();
+		s.outboxPut("push", "k1", { a: 1 });
+		s.close();
+		const log: string[] = [];
+		let svc: DaemonServices | undefined;
+		const d = await startDaemon({
+			home,
+			clock,
+			services: {
+				push: (base) => {
+					svc = base;
+					return {
+						start: () => {
+							log.push(`start:${existsSync(base.runtime.socketPath)}`);
+						},
+						close: () => {
+							// The store is still open while modules close.
+							base.state.listJobs();
+							log.push("close");
+						},
+						outboxHandlers: {
+							push: async (row) => void log.push(JSON.stringify(row.payload)),
+						},
+					};
+				},
+				scheduler: {
+					start: () => void log.push("scheduler"),
+					close: () => new Promise(() => {}), // hangs: must not block shutdown
+				},
+			},
+			moduleCloseTimeoutMs: 100,
+		});
+		daemons.push(d);
+		expect(log).toEqual(["start:true", "scheduler"]);
+		expect(svc?.ctx.services).toBe(svc);
+		await new Promise((r) => setTimeout(r, 1300));
+		expect(log).toContain('{"a":1}');
+		await d.close();
+		expect(log.at(-1)).toBe("close");
+	});
+
+	test("a module that fails to start fails startup and releases the lock", async () => {
+		await expect(
+			startDaemon({
+				home,
+				clock,
+				services: {
+					config: {
+						start: () => {
+							throw new Error("bad config");
+						},
+					},
+				},
+			}),
+		).rejects.toThrow("bad config");
+		const d = await start();
+		expect((await rpc(d, "daemon.status", {})).result.pid).toBe(process.pid);
 	});
 });

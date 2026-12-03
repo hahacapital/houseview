@@ -8,6 +8,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Scope, UtcString } from "@houseview/protocol";
 import {
+	isMainOnlyScope,
 	isSubset,
 	TOKEN_TTL_MAX_SEC,
 	TOKEN_TTL_MIN_SEC,
@@ -399,6 +400,9 @@ export class StateStore {
 			throw new RangeError(
 				`ttlSec must be an integer from ${TOKEN_TTL_MIN_SEC} to ${TOKEN_TTL_MAX_SEC}`,
 			);
+		const mainOnly = o.scopes.find(isMainOnlyScope);
+		if (mainOnly !== undefined)
+			throw new ScopeError(`${mainOnly} 只给主 agent`);
 		let depth = 1;
 		let parentId: string | null = null;
 		let parentExpires: string | null = null;

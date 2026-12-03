@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Scope } from "@houseview/protocol";
 import Database from "better-sqlite3";
 import { DateTime } from "luxon";
 import { describe, expect, test } from "vitest";
@@ -72,6 +73,22 @@ describe("StateStore", () => {
 		expect(row.next_at).toBe("2025-01-01T00:00:00Z");
 		expect(row.attempt_id).toBe(attempt.id);
 		expect(row.job_id).toBe(j.id);
+	});
+
+	test("main-only groups never go into a token", () => {
+		const { store, path } = mk();
+		const j = store.enqueueJob(job);
+		expect(() =>
+			store.startAttempt(j.id, { scopes: ["news", "runs"], ttlSec: 60 }),
+		).toThrow(new ScopeError("runs 只给主 agent"));
+		expect(store.getJob(j.id)?.status).toBe("queued");
+		for (const t of ["attempts", "tokens"]) expect(count(path, t)).toBe(0);
+		for (const scopes of [["config"], ["portfolio", "vault"], ["connectors"]])
+			expect(() =>
+				store.issueToken({ scopes: scopes as Scope[], ttlSec: 60 }),
+			).toThrow(ScopeError);
+		const ok = store.issueToken({ scopes: ["records"], ttlSec: 60 });
+		expect(store.verifyToken(ok)?.scopes).toEqual(["records"]);
 	});
 
 	test("startAttempt is atomic on failure", () => {

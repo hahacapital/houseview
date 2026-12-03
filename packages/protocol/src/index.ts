@@ -8,4 +8,4 @@ export * from "./rpc.js";
 export * from "./scopes.js";
 export * from "./series.js";
 export * from "./snapshot.js";
-export * from "./tools.js";
+export * from "./tools/index.js";

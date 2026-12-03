@@ -1,0 +1,91 @@
+import type { OutboxHandler } from "../state/dispatch.js";
+import type { RecoverReport } from "../state/recover.js";
+import type { StateStore } from "../state/store.js";
+import type { Clock } from "../time.js";
+import type { ToolContext } from "../tools/context.js";
+
+/**
+ * What every optional daemon module (config, vault, push, ...) may provide.
+ * startDaemon wires a module only when its field on DaemonServices is set.
+ */
+export interface DaemonModule {
+	/** Called once the socket is live, in MODULE_KEYS order. A throw fails startup. */
+	start?(): void | Promise<void>;
+	/**
+	 * Called on shutdown in reverse order, before the databases close. Bounded
+	 * by StartOptions.moduleCloseTimeoutMs so a hung module cannot hold the lock.
+	 */
+	close?(): void | Promise<void>;
+	/** Outbox kinds this module sends (merged with StartOptions.handlers). */
+	outboxHandlers?: Record<string, OutboxHandler>;
+}
+
+// Each part replaces its alias with an import of its own service type.
+
+/** Conversational configuration (plan 6 part B). */
+export type ConfigService = DaemonModule;
+
+/** Unlocked vault and secret provider (plan 6 part C). */
+export type VaultService = DaemonModule;
+
+/** Push channels, binding, caps and confirm buttons (plan 6 part D). */
+export type PushService = DaemonModule;
+
+/** Timers that write due tasks into the inbox (plan 6 part E). */
+export type Scheduler = DaemonModule;
+
+/** Unattended harness runs (plan 6 part F). */
+export type Runner = DaemonModule;
+
+/** The 127.0.0.1 page server for vault input and viewing (plan 6 part C4). */
+export type WebServer = DaemonModule;
+
+/** Facts about this daemon process, for daemon.status and modules. */
+export interface DaemonRuntime {
+	home: string;
+	socketPath: string;
+	pid: number;
+	version: string;
+	startedAt: string;
+	recovered: RecoverReport;
+	clock: Clock;
+	/** Idempotent shutdown, as Daemon.close. */
+	close(): Promise<void>;
+}
+
+export interface DaemonServices {
+	state: StateStore;
+	ctx: ToolContext;
+	runtime: DaemonRuntime;
+	config?: ConfigService;
+	vault?: VaultService;
+	web?: WebServer;
+	push?: PushService;
+	runner?: Runner;
+	scheduler?: Scheduler;
+}
+
+/** Optional modules in start order (closed in reverse): producers of work last. */
+export const MODULE_KEYS = [
+	"config",
+	"vault",
+	"web",
+	"push",
+	"runner",
+	"scheduler",
+] as const;
+export type ModuleKey = (typeof MODULE_KEYS)[number];
+
+/** A module instance, or a factory given the container (state, ctx, runtime, earlier modules). */
+export type ModuleOption<K extends ModuleKey> =
+	| DaemonServices[K]
+	| ((svc: DaemonServices) => DaemonServices[K]);
+
+export type ModuleOptions = { [K in ModuleKey]?: ModuleOption<K> };
+
+/**
+ * The modules a production daemon runs, as factories. Each part adds its own
+ * line; StartOptions.services overrides a key (set it to undefined to turn the
+ * module off in a test).
+ */
+export const DEFAULT_MODULES: ModuleOptions = {};

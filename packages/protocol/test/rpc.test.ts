@@ -33,4 +33,15 @@ describe("rpc", () => {
 				.success,
 		).toBe(false);
 	});
+	it("tools.list and tools.call carry the MCP client name", () => {
+		for (const m of ["tools.list", "tools.call"] as const) {
+			const base = m === "tools.call" ? { name: "x", arguments: {} } : {};
+			expect(
+				zRpcParams[m].parse({ ...base, client: "codex-mcp-client" }).client,
+			).toBe("codex-mcp-client");
+			expect(
+				zRpcParams[m].safeParse({ ...base, client: "x".repeat(101) }).success,
+			).toBe(false);
+		}
+	});
 });

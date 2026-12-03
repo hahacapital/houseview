@@ -292,3 +292,61 @@ process.stdout.write(String(Object.keys(M._cache).some((k) => k.includes("better
 		expect(r.stderr).toContain("HOUSEVIEW_HOME");
 	});
 });
+
+describe("client name forwarding", () => {
+	test("tools.list and tools.call carry the MCP clientInfo.name", async () => {
+		const h = mkdtempSync(join(tmpdir(), "hv-s-"));
+		mkdirSync(join(h, "run"));
+		const seen: { method: string; params: Record<string, unknown> }[] = [];
+		// A fake daemon that records each request and answers it.
+		const srv = net.createServer((s) => {
+			let buf = "";
+			s.on("data", (d) => {
+				buf += d.toString();
+				for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+					const req = JSON.parse(buf.slice(0, i));
+					buf = buf.slice(i + 1);
+					seen.push({ method: req.method, params: req.params });
+					const result =
+						req.method === "tools.list" ? { tools: [] } : { result: {} };
+					s.write(`${JSON.stringify({ id: req.id, result })}\n`);
+				}
+			});
+		});
+		await new Promise<void>((r) =>
+			srv.listen(join(h, "run", "houseviewd.sock"), r),
+		);
+		try {
+			const server = createShim({ home: h, token: "hvt_x.y" });
+			const [a, b] = InMemoryTransport.createLinkedPair();
+			await server.connect(a);
+			const c = new Client({ name: "codex-mcp-client", version: "0.0.0" });
+			clients.push(c);
+			await c.connect(b);
+			await c.listTools();
+			await c.callTool({ name: "news_query", arguments: {} });
+			expect(seen.map((x) => [x.method, x.params.client])).toEqual([
+				["tools.list", "codex-mcp-client"],
+				["tools.call", "codex-mcp-client"],
+			]);
+			expect(seen[1]?.params.token).toBe("hvt_x.y");
+		} finally {
+			await new Promise((r) => srv.close(r));
+			rmSync(h, { recursive: true, force: true });
+		}
+	});
+	test("an overlong client name is cut to what the daemon accepts", async () => {
+		const server = createShim({ home: runHome });
+		const [a, b] = InMemoryTransport.createLinkedPair();
+		await server.connect(a);
+		const c = new Client({ name: "x".repeat(300), version: "0.0.0" });
+		clients.push(c);
+		await c.connect(b);
+		expect((await c.listTools()).tools).toHaveLength(10);
+		const r = await c.callTool({
+			name: "series_search",
+			arguments: { q: "CPI" },
+		});
+		expect(r.isError, text(r)).toBeFalsy();
+	});
+});

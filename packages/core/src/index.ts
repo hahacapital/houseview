@@ -14,7 +14,15 @@ export * from "./connectors/news/yahoo-rss.js";
 export * from "./connectors/registry.js";
 export * from "./daemon/client.js";
 export * from "./daemon/lock.js";
+export { METHODS } from "./daemon/methods/index.js";
+export type {
+	Caller,
+	MethodReply,
+	RpcMethod,
+} from "./daemon/methods/method.js";
+export { defineMethod } from "./daemon/methods/method.js";
 export * from "./daemon/server.js";
+export * from "./daemon/services.js";
 export * from "./dataengine/supervisor.js";
 export * from "./ledger/reconcile.js";
 export * from "./ledger/sync.js";
