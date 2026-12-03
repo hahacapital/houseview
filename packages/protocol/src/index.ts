@@ -6,6 +6,7 @@ export * from "./events.js";
 export * from "./reconcile.js";
 export * from "./refs.js";
 export * from "./rpc.js";
+export * from "./runs.js";
 export * from "./scopes.js";
 export * from "./series.js";
 export * from "./snapshot.js";
