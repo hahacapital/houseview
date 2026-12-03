@@ -5,9 +5,11 @@ import os from "node:os";
 import { zConnectorId, zVaultKind, zVaultName } from "@houseview/protocol";
 import { DateTime } from "luxon";
 import { z } from "zod";
+import type { ConfigService } from "../config/service.js";
 import type { DaemonModule } from "../daemon/services.js";
 import { type Clock, isoUtc } from "../time.js";
 import { wipe } from "../vault/crypto.js";
+import { changeVault } from "../vault/grants.js";
 import type { VaultService } from "../vault/service.js";
 import {
 	VaultBadPassphrase,
@@ -69,6 +71,8 @@ export interface WebServerOptions {
 	clock?: Clock;
 	linkTtlMs?: number;
 	idleMs?: number;
+	/** Records grants ticked on the input page in changes.jsonl (C5). */
+	config?: ConfigService;
 }
 
 export interface CreatedLink {
@@ -330,15 +334,19 @@ export class WebServer implements DaemonModule {
 			);
 		const store = this.o.vault.store();
 		const old = store.has(p.name) ? store.meta(p.name) : undefined;
-		const grant = b.data.grant === true && p.for_connector !== undefined;
+		// `old` set means this replaces a secret; newGrant means it also grants
+		// the entry to a connector (decision 5).
+		const newGrant =
+			b.data.grant === true &&
+			p.for_connector !== undefined &&
+			!(old?.connectors ?? []).includes(p.for_connector);
 		const connectors = [...(old?.connectors ?? [])];
-		if (grant && p.for_connector && !connectors.includes(p.for_connector))
-			connectors.push(p.for_connector);
+		if (newGrant && p.for_connector) connectors.push(p.for_connector);
 		const url = b.data.url || p.url || old?.url;
 		const username = b.data.username || old?.username;
 		const secret = Buffer.from(b.data.secret, "utf8");
-		try {
-			store.put(
+		const save = (s: VaultStore) =>
+			s.put(
 				p.name,
 				{
 					kind: p.kind,
@@ -350,6 +358,20 @@ export class WebServer implements DaemonModule {
 				},
 				secret,
 			);
+		try {
+			// A grant is a config change: it goes into changes.jsonl like a hand edit.
+			if (newGrant && this.o.config)
+				changeVault(
+					this.o.config,
+					this.o.vault,
+					p.name,
+					{
+						source: "manual_edit",
+						note: `在本机输入页上授权给 ${p.for_connector}`,
+					},
+					save,
+				);
+			else save(store);
 		} finally {
 			wipe(secret);
 		}
@@ -361,7 +383,7 @@ export class WebServer implements DaemonModule {
 			caller: "page",
 			action: "put",
 		});
-		if (grant)
+		if (newGrant)
 			appendUsage(this.o.home, {
 				at,
 				name: p.name,
