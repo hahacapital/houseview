@@ -5,6 +5,8 @@ import {
 	DataEngine,
 	DataEngineError,
 	DataEngineUnavailable,
+	DEADLINE_MARGIN_MS,
+	ENGINE_TOOL_MARGIN_MS,
 	sanitizedEnv,
 } from "../src/index.js";
 import {
@@ -45,7 +47,7 @@ const alive = (pid: number): boolean => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("DataEngine supervisor", () => {
-	it("matches out-of-order responses to requests", async () => {
+	it("matches responses to requests", async () => {
 		const e = mk();
 		const r = await Promise.all([
 			e.call("slow", { ms: 150, n: 1 }),
@@ -244,6 +246,58 @@ describe("DataEngine supervisor", () => {
 		]);
 		expect(a).toEqual({ ms: 600 });
 		expect(b).toEqual({ ms: 0 });
+	});
+
+	it("fails a queued call at its overall deadline without sending it", async () => {
+		const e = mk({
+			timeouts: { slowseq: 2000, quick: 100 },
+			deadlineMarginMs: 100,
+			command: [process.execPath, fake, "sequential"],
+		});
+		const pid = await e.call("pid", {});
+		const t0 = Date.now();
+		const a = e.call("slowseq", { ms: 600 });
+		const b = e.call("quick", { ms: 0 }).catch((x) => x);
+		const err = (await b) as DataEngineUnavailable;
+		expect(err).toBeInstanceOf(DataEngineUnavailable);
+		expect(err.reason).toBe("排队超时");
+		expect(Date.now() - t0).toBeLessThan(500); // did not wait for the running call
+		expect(await a).toEqual({ ms: 600 });
+		expect(await e.call("pid", {})).toBe(pid); // never sent, so no stray reply
+	});
+
+	it("rejects an in-flight call at its deadline but keeps the engine running it", async () => {
+		const e = mk({
+			timeouts: { slowseq: 2000, quick: 800 },
+			deadlineMarginMs: 0,
+			command: [process.execPath, fake, "sequential"],
+		});
+		const pid = await e.call("pid", {});
+		const a = e.call("slowseq", { ms: 500 });
+		// Starts at ~500 ms, finishes at ~1100 ms; its deadline is 800 ms after the call.
+		const b = e.call("quick", { ms: 600 }).catch((x) => x);
+		expect(await a).toEqual({ ms: 500 });
+		const err = (await b) as DataEngineUnavailable;
+		expect(err).toBeInstanceOf(DataEngineUnavailable);
+		expect(err.reason).toBe("超时");
+		// Its late reply is dropped quietly and the process is kept.
+		expect(await e.call("echo", { n: 1 })).toEqual({ n: 1 });
+		expect(await e.call("pid", {})).toBe(pid);
+	});
+
+	it("sends one request at a time, the next after the previous reply", async () => {
+		const e = mk(); // this fake would answer concurrently if sent everything at once
+		const order: number[] = [];
+		await Promise.all([
+			e.call("slow", { ms: 150, n: 1 }).then(() => order.push(1)),
+			e.call("slow", { ms: 50, n: 2 }).then(() => order.push(2)),
+		]);
+		expect(order).toEqual([1, 2]);
+	});
+
+	it("keeps the overall deadline margin below the client's wait margin", () => {
+		expect(DEADLINE_MARGIN_MS).toBeGreaterThan(0);
+		expect(DEADLINE_MARGIN_MS).toBeLessThan(ENGINE_TOOL_MARGIN_MS);
 	});
 
 	it("still times out a head request that is itself too slow", async () => {
