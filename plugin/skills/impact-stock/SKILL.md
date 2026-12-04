@@ -20,5 +20,5 @@ disable-model-invocation: true
 ## 输出
 
 - `status: "ok"`；`data.summary` 一两句话总结；`data.symbols` 每个标的一项 `{symbol, summary}`。
-- `claims` 列出每个数字：收盘价的 `ref` 原样复制，涨跌幅写 `formula`（例如 `($1 - $2) / $2`）和 `inputs`。
+- `claims` 列出 summary 和每个标的 summary 里的每个数字：收盘价的 `ref` 原样复制，涨跌幅写 `formula`（例如 `($1 - $2) / $2`）和 `inputs`；预期 EPS 用 `calendar_query` 给的 ref。程序会逐个核对 data 里每段文字（总的 summary 和每个标的的 summary）中的数字：没列在 claims 里的数字算"没有出处"，会被要求重写，仍没有就在推送末尾记成未核实。所以写进去的每个数字都要在 claims 里列出来，列不出出处的数字就不要写。日期、年份、时刻不算。
 - 不知道事件涉及哪个标的、工具里也看不出来时，`status: "needs_input"`，在 `questions` 里问。

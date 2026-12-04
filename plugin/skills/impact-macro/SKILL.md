@@ -19,5 +19,5 @@ disable-model-invocation: true
 ## 输出
 
 - `status: "ok"`；`data.summary` 用两三句话说宏观背景；`data.factors` 每项是 `{name, direction, note}`，`direction` 只能是 `positive`、`negative`、`neutral`、`unclear`。
-- `claims` 列出 summary 和 note 里写到的每个数字，`ref` 从 `series_query` 结果原样复制。
+- `claims` 列出 summary 和 note 里写到的每个数字，`ref` 从 `series_query` 结果原样复制。程序会逐个核对 data 里每段文字（summary、每个因素的 name 和 note）中的数字：没列在 claims 里的数字算"没有出处"，会被要求重写，仍没有就在推送末尾记成未核实。所以写进去的每个数字都要在 claims 里列出来，列不出出处的数字就不要写。日期、年份、时刻不算。
 - 事件或时间点说不清、又没法从工具里判断时，`status: "needs_input"`，在 `questions` 里问清楚。
