@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { TOOL_SPECS, zBacktestRule } from "@houseview/protocol";
+import { TOOL_SPECS, zBacktestRule, zConfigChange } from "@houseview/protocol";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import {
+	configTargets,
 	explicitTickers,
 	MOCK_TICKERS,
 	readSkills,
@@ -37,6 +38,8 @@ describe("skills", () => {
 				"backtest",
 				"brief",
 				"event-impact",
+				"config",
+				"connect",
 			]),
 		);
 		for (const s of skills) {
@@ -52,6 +55,19 @@ describe("skills", () => {
 				"用 `portfolio_get` 和 `portfolio_changes(from, to)`，别用 `portfolio_nope`",
 			),
 		).toEqual(["portfolio_nope"]);
+		// plan 6 groups are checked too; config_propose targets are not tools but allowed
+		expect(
+			unknownTools(
+				"`config_propose`、`vault_list`、`connector_test`、`push_test`、`spend_summary`、`runs_list`、`vault_grant`、`connector_install`；不是 `config_set`、`vault_read`、`runs_rerun`",
+			),
+		).toEqual(["config_set", "runs_rerun", "vault_read"]);
+		expect(configTargets()).toEqual(
+			expect.arrayContaining([
+				"vault_grant",
+				"vault_revoke",
+				"connector_install",
+			]),
+		);
 	});
 
 	test("skills only name tools that exist", () => {
@@ -177,6 +193,127 @@ describe("skills", () => {
 			"reading-earnings.md",
 			"sec_edgar",
 			"不提供买卖建议",
+		])
+			expect(body, p).toContain(p);
+	});
+
+	test("core skill routes configuration and connection requests", () => {
+		const text = core();
+		for (const p of [
+			"`config` 技能",
+			"`connect` 技能",
+			"config_propose",
+			"config_apply",
+			"config_undo",
+			"只推送、不下单",
+			"只统计 Houseview 自己在后台启动的运行",
+		])
+			expect(text, p).toContain(p);
+		// the plan-5 placeholder is gone now that the tools exist
+		expect(text).not.toContain("还没上线的功能");
+		expect(text).not.toContain("这一版还不能通过对话设置");
+	});
+
+	test("no skill still says configuration is not available yet", () => {
+		for (const s of readSkills()) {
+			expect(s.body, s.dir).not.toContain("还没上线的功能");
+			expect(s.body, s.dir).not.toContain("规则提醒还没上线");
+			expect(s.body, s.dir).not.toContain("还不能通过对话设置");
+		}
+	});
+
+	test("config skill: propose, relay the preview, wait for the user, then apply", () => {
+		const body = skillBody("config");
+		for (const p of [
+			"config_propose",
+			"preview.summary",
+			"原样",
+			"next_runs",
+			"估算",
+			"uses_quota",
+			"⚠ 放宽",
+			"等用户明确确认",
+			"不要替用户确认",
+			"config_apply",
+			"awaiting_confirmation",
+			"Telegram",
+			"config_show",
+			"pending_proposals",
+			"config_history",
+			"config_undo",
+			"spend_summary",
+			"只统计 Houseview 自己在后台启动的运行",
+			"runs_list",
+			"push_test",
+			"backtest_run",
+			"rule-reference.md",
+			"不会下单",
+			"event_alerts",
+			"会用你的额度",
+		])
+			expect(body, p).toContain(p);
+	});
+
+	test("config skill's change examples are valid config_propose changes", () => {
+		const body = skillBody("config");
+		// the inline `{target: ...}` examples, read as YAML flow maps
+		const examples = [...body.matchAll(/`(\{target: [^`]+\})`/g)].map(
+			(m) => m[1] as string,
+		);
+		expect(examples.length).toBeGreaterThanOrEqual(6);
+		for (const e of examples) {
+			const v = parse(e.replace(/\.\.\./g, "")) as Record<string, unknown>;
+			// partial on purpose (placeholders), so only the target and op must fit
+			const targets = configTargets();
+			expect(targets, e).toContain(v.target);
+		}
+		const full = {
+			target: "rules",
+			op: "upsert",
+			item: {
+				id: "ko-ma120",
+				asset: "KO",
+				signal: 'close("KO") < sma(close("KO"), 120)',
+				notify: "flip",
+			},
+		};
+		expect(() => zConfigChange.parse(full)).not.toThrow();
+		expect(body).toContain('`close("KO") < sma(close("KO"), 120)`');
+		expect(body).toContain('`pct_change(close("BTC"), 1) < -0.08`');
+	});
+
+	test("connect skill: secrets never in chat, Telegram binding, connectors", () => {
+		const body = skillBody("connect");
+		for (const p of [
+			"不复述",
+			"发给了模型厂商",
+			"作废",
+			"vault_input_link",
+			'vault_input_link(name: "telegram_bot", kind: "connector_key", for_connector: "telegram")',
+			"for_connector",
+			"默认不勾",
+			"vault_grant",
+			"vault_list",
+			"有没有用户名",
+			"vault_view_link",
+			"ssh_hint",
+			"vault_delete",
+			"reminder",
+			"BotFather",
+			"/start",
+			"pending_proposals",
+			"push_test",
+			"只读权限",
+			"不要开交易和提现权限",
+			"模拟",
+			"connector_propose",
+			"connector_test",
+			"connector_install",
+			"Python 标准库",
+			"HTTPS（443 端口）",
+			"agent:<连接器 id>",
+			"houseview unlock",
+			"houseview vault init",
 		])
 			expect(body, p).toContain(p);
 	});

@@ -36,10 +36,12 @@ describe("plugin paths", () => {
 		});
 	});
 
-	it("the repo plugin has the five houseview skills", () => {
+	it("the repo plugin has the seven houseview skills", () => {
 		expect(pluginSkillNames()).toEqual([
 			"backtest",
 			"brief",
+			"config",
+			"connect",
 			"event-impact",
 			"houseview",
 			"portfolio",

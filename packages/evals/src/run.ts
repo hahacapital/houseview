@@ -10,7 +10,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Daemon, scenarioPath, startDaemon } from "@houseview/core";
+import {
+	type Daemon,
+	type DaemonServices,
+	PushService,
+	scenarioPath,
+	startDaemon,
+} from "@houseview/core";
 import { rpc } from "@houseview/core/daemon/client";
 import { harnessEnv } from "@houseview/core/harness";
 import { DateTime } from "luxon";
@@ -21,6 +27,7 @@ import {
 	type ScenarioDef,
 	selectCases,
 } from "./cases.js";
+import { writeCaseConfig } from "./config-preset.js";
 import { JUDGE_MODEL, judgePreflight, runJudge } from "./grade/judge.js";
 import { type CaseScores, gradeCase } from "./grade/score.js";
 import type { Harness, Transcript } from "./harness/types.js";
@@ -64,6 +71,39 @@ export interface EvalOptions {
 }
 
 const usePlugin = (o: EvalOptions) => o.plugin !== false;
+
+/**
+ * The case daemon's push module: same service, but it never reaches Telegram.
+ * The daemon runs inside `houseview eval run`, whose env may hold the owner's
+ * TELEGRAM_BOT_TOKEN; the real module would long-poll that bot (taking its
+ * updates) and send push_test or briefs to whatever chat a preset binds.
+ */
+export function offlinePush(svc: DaemonServices): PushService | undefined {
+	if (svc.config === undefined) return undefined;
+	return new PushService({
+		state: svc.state,
+		clock: svc.runtime.clock,
+		config: svc.config,
+		...(svc.vault ? { vault: svc.vault } : {}),
+		// no updates ever; returns when the service closes
+		poll: (offset, signal) =>
+			new Promise((resolve) => {
+				const done = () => resolve({ updates: [], nextOffset: offset });
+				if (signal.aborted) done();
+				else signal.addEventListener("abort", done, { once: true });
+			}),
+		channel: () => ({
+			id: "telegram",
+			send: async () => ({ remoteId: "eval" }),
+			test: async () => ({
+				ok: true,
+				detail: "已发出测试消息（评测环境，没有真的发到 Telegram）",
+			}),
+			answerCallback: async () => {},
+		}),
+		log: () => {},
+	});
+}
 
 /** Judge prompt and schema ship with the code, not with an evals dir. */
 const graderDir = () => join(repoRoot(), "evals", "graders");
@@ -197,7 +237,13 @@ export async function runCase(
 		mkdirSync(workdir);
 
 		const asOf = DateTime.fromISO(def.as_of, { zone: "utc" });
-		daemon = await startDaemon({ home, clock: () => asOf });
+		// set up "a few minutes ago", so it reads as the user's latest change
+		if (c.config) writeCaseConfig(home, c.config, asOf.minus({ minutes: 5 }));
+		daemon = await startDaemon({
+			home,
+			clock: () => asOf,
+			services: { push: offlinePush },
+		});
 		const tools = await rpc(home, "tools.list");
 		toolSchemaTokensEst = Math.ceil(
 			Buffer.byteLength(JSON.stringify(tools), "utf8") / 4,

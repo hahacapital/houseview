@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TOOL_SPECS } from "@houseview/protocol";
+import { TOOL_SPECS, zConfigChange, zVaultKind } from "@houseview/protocol";
 import { parse } from "yaml";
 
 export const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
@@ -69,11 +69,26 @@ export function explicitTickers(body: string): string[] {
 }
 
 const TOOL_NAME =
-	/^(portfolio|transactions|reconcile|series|news|calendar|backtest)_[a-z_]+$/;
+	/^(portfolio|transactions|reconcile|series|news|calendar|backtest|config|vault|connector|push|spend|runs|research|conclusion)_[a-z_]+$/;
 
-/** Backticked tool-like names in a skill body (`x_y` or `x_y(args)`) that are not in TOOL_SPECS. */
+/** config_propose targets that look like tool names (`vault_grant`, `connector_install`, ...). */
+export function configTargets(): string[] {
+	return zConfigChange.options.flatMap((o) => {
+		const t = o.shape.target as { options?: string[]; value?: string };
+		return t.options ?? (t.value === undefined ? [] : [t.value]);
+	});
+}
+
+/**
+ * Backticked tool-like names in a skill body (`x_y` or `x_y(args)`) that are
+ * not in TOOL_SPECS, a config_propose target or a vault kind (`connector_key`).
+ */
 export function unknownTools(body: string): string[] {
-	const known = new Set(TOOL_SPECS.map((t) => t.name));
+	const known = new Set([
+		...TOOL_SPECS.map((t) => t.name),
+		...configTargets(),
+		...zVaultKind.options,
+	]);
 	const named = [...body.matchAll(/`([^`\n]+)`/g)]
 		.map((m) => (m[1] as string).replace(/\(.*$/, "").trim())
 		.filter((n) => TOOL_NAME.test(n));

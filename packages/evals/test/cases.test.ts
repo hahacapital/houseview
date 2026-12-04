@@ -2,11 +2,14 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { ConfigStore } from "@houseview/core";
+import { DateTime } from "luxon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	type Case,
@@ -20,6 +23,7 @@ import {
 	STEP1_STORIES,
 	selectCases,
 	shimCommand,
+	writeCaseConfig,
 } from "../src/index.js";
 
 let dir: string;
@@ -223,5 +227,115 @@ describe("selectCases", () => {
 		expect(() => selectCases(setup(), { ids: ["aaa", "zzz", "yyy"] })).toThrow(
 			/zzz.*yyy/,
 		);
+	});
+});
+
+const PRESET = `config:
+  schedules:
+    timezone: Asia/Shanghai
+    items:
+      - id: daily-brief
+        kind: brief
+        cron: "0 8 * * *"
+  rules:
+    items:
+      - id: btc-drop-8
+        asset: BTC
+        signal: 'pct_change(close("BTC"), 1) < -0.08'
+  push:
+    channels:
+      telegram:
+        vault_entry: telegram_bot
+        chat_id: "123456789"
+`;
+
+describe("case config presets", () => {
+	it("loads a preset, validated and with defaults filled in", () => {
+		put("scenarios/base-one/scenario.yaml", SCENARIO);
+		put("cases/first-case.yaml", caseYaml("first-case", PRESET));
+		const [c] = load();
+		expect(c?.config?.schedules?.items[0]?.catchup_minutes).toBe(120);
+		expect(c?.config?.rules?.items[0]?.notify).toBe("flip");
+		expect(c?.config?.push?.channels.telegram?.chat_id).toBe("123456789");
+		expect(c?.config?.limits).toBeUndefined();
+	});
+
+	it("no preset means no config", () => {
+		put("scenarios/base-one/scenario.yaml", SCENARIO);
+		put("cases/first-case.yaml", caseYaml("first-case"));
+		expect(load()[0]?.config).toBeUndefined();
+	});
+
+	it("rejects an invalid preset", () => {
+		put("scenarios/base-one/scenario.yaml", SCENARIO);
+		put(
+			"cases/first-case.yaml",
+			caseYaml("first-case", PRESET.replace('"0 8 * * *"', '"0 8 * *"')),
+		);
+		const e = err(load);
+		expect(e.message.startsWith("cases/first-case.yaml: ")).toBe(true);
+		expect(e.message).toContain("config.schedules.items.0.cron");
+	});
+
+	it("only schedules, rules, push and limits can be preset", () => {
+		put("scenarios/base-one/scenario.yaml", SCENARIO);
+		put(
+			"cases/first-case.yaml",
+			caseYaml("first-case", "config:\n  sources:\n    fred: [UNRATE]\n"),
+		);
+		expect(err(load).message).toContain("sources");
+	});
+});
+
+describe("writeCaseConfig", () => {
+	it("writes the preset as applied changes the daemon will not see as hand edits", () => {
+		put("scenarios/base-one/scenario.yaml", SCENARIO);
+		put(
+			"cases/first-case.yaml",
+			caseYaml("first-case", `${PRESET}  limits:\n    monthly_usd: 20\n`),
+		);
+		const c = load()[0] as Case;
+		const home = join(dir, "home");
+		mkdirSync(home);
+		const at = DateTime.fromISO("2024-06-02T23:55:00Z", { zone: "utc" });
+		writeCaseConfig(home, c.config ?? {}, at);
+
+		for (const f of ["schedules", "rules", "push", "limits"])
+			expect(existsSync(join(home, "config", `${f}.yaml`)), f).toBe(true);
+		expect(existsSync(join(home, "config", "sources.yaml"))).toBe(false);
+		const changes = () =>
+			readFileSync(join(home, "config", "changes.jsonl"), "utf8")
+				.trimEnd()
+				.split("\n")
+				.map((l) => JSON.parse(l) as Record<string, unknown>);
+		const before = changes();
+		// one applied change per file, in a fixed order, the last one undoable first
+		expect(before.map((r) => r.file)).toEqual([
+			"schedules",
+			"rules",
+			"push",
+			"limits",
+		]);
+		for (const r of before) {
+			expect(r.source).toBe("proposal");
+			expect(r.at).toBe("2024-06-02T23:55:00Z");
+		}
+
+		// what the daemon does at start: nothing new to record, nothing invalid
+		const store = new ConfigStore(home, () => at);
+		const { config, errors } = store.load();
+		expect(errors).toEqual([]);
+		expect(changes()).toHaveLength(before.length);
+		expect(config.schedules.timezone).toBe("Asia/Shanghai");
+		expect(config.rules.items.map((r) => r.id)).toEqual(["btc-drop-8"]);
+		expect(config.limits.monthly_usd).toBe(20);
+		expect(config.limits.per_run_usd).toBe(1);
+	});
+
+	it("an empty preset writes nothing", () => {
+		const home = join(dir, "home");
+		mkdirSync(home);
+		writeCaseConfig(home, {}, DateTime.utc());
+		expect(existsSync(join(home, "config"))).toBe(false);
 	});
 });
