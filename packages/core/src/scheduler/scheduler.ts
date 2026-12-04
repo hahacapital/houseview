@@ -709,13 +709,21 @@ export class Scheduler implements DaemonModule {
 
 	// ---- lifecycle ----
 
-	/** One full pass: timers, inbox, jobs. */
+	/**
+	 * One full pass: timers, inbox, jobs, then the workflows' expiry check
+	 * (a question unanswered for WORKFLOW_INPUT_EXPIRY_HOURS stops its run).
+	 */
 	step(now?: DateTime): Promise<void> {
 		this.stepping ??= (async () => {
 			try {
 				this.tick(now);
 				await this.processInbox();
 				await this.runDue(now);
+			} catch (e) {
+				this.log({ error: e instanceof Error ? e.message : String(e) });
+			}
+			try {
+				this.svc.workflows?.expireWaiting();
 			} catch (e) {
 				this.log({ error: e instanceof Error ? e.message : String(e) });
 			} finally {

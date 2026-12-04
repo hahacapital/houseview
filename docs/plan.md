@@ -362,7 +362,7 @@ $HOUSEVIEW_HOME/
 5. **无人值守运行遇到需要批准的操作就判定失败**，不挂起等人。
 6. **厂商自带的子 agent 不受凭证限制**，只用于不需要隔离权限的子任务。
 7. **固定流程的协调者是 daemon 里的代码，不是 LLM**；子 agent 之间不能互相发消息。信息只沿流程单向流动，每一段都过 schema 校验。点对点通信会让读新闻的 agent 能给看持仓的 agent 传话，隔离就失效了。
-8. **缺信息就提问，不要猜**。每步输出的 schema 里有 `needs_input` 状态，写明缺什么。daemon 先用工具数据回答，答不了再交给主 agent，主 agent 也答不了就问用户。拿到回答后续接同一个原生会话（`claude -p --resume <session_id>`、`codex exec resume <session_id>`），不从头重跑。
+8. **缺信息就提问，不要猜**。每步输出的 schema 里有 `needs_input` 状态，写明缺什么。daemon 先用工具数据回答，答不了再交给主 agent，主 agent 也答不了就问用户。拿到回答后续接同一个原生会话（`claude -p --resume <session_id>`、`codex exec resume <session_id>`），不从头重跑。提问后 24 小时没有回答，流程过期停止（按失败处理，释放预留的花费），推送一次告诉用户，之后再回答会报错，要重新启动流程。
 
 "反方"角色不做了。T3 和 Paseo 都没有、要自己做的：按子 agent 限定工具和数据、花费上限、嵌套深度上限、答案出处核对。
 

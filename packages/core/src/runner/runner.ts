@@ -18,7 +18,10 @@ import { COST_JOB_KIND } from "../config/cost.js";
 import { crashPoint } from "../daemon/crash.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
 import { RunReview, type Verdict } from "../jobs/brief.js";
-import { WORKFLOW_STEP_KIND } from "../orchestrator/workflow.js";
+import {
+	expiredBeforeRestart,
+	WORKFLOW_STEP_KIND,
+} from "../orchestrator/workflow.js";
 import type { EventHit } from "../scheduler/events.js";
 import { type AlertMessage, pushSink } from "../scheduler/push.js";
 import type { UnattendedRunner } from "../scheduler/scheduler.js";
@@ -1125,16 +1128,24 @@ export class Runner implements DaemonModule, UnattendedRunner {
 	 * RECOVERED_FAILED marker for each job it failed), once: an interrupted
 	 * provenance rewrite still sends the first output, marked unverified
 	 * (RunReview.deliverEarlier); any other interrupted brief, event wake or
-	 * workflow gets the usual failure push (〔我定〕23, no re-run). The marker
-	 * goes after the push is queued; a crash in between queues the same push
-	 * again, which the outbox key drops.
+	 * workflow gets the usual failure push (〔我定〕23, no re-run), except a
+	 * workflow whose wait for an answer had already run out: the coordinator
+	 * pushes that it expired. The marker goes after the push is queued; a
+	 * crash in between queues the same push again, which the outbox key drops.
 	 */
 	start(): void {
 		const st = this.svc.state;
 		for (const { key } of st.kvList(RECOVERED_FAILED)) {
 			const jobId = key.slice(RECOVERED_FAILED.length);
 			const job = st.getJob(jobId);
-			if (job !== null && job.status === "failed" && job.kind in KIND_LABEL)
+			if (
+				job !== null &&
+				job.status === "failed" &&
+				job.kind in KIND_LABEL &&
+				!(
+					job.kind === COST_JOB_KIND.workflow && expiredBeforeRestart(st, jobId)
+				)
+			)
 				this.notifyFailure(jobId, RESTART_ERROR);
 			st.kvDelete(key);
 		}
