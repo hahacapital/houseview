@@ -575,11 +575,18 @@ export class Runner implements DaemonModule, UnattendedRunner {
 			}),
 			{ mode: 0o600 },
 		);
-		const schemaJson = JSON.stringify(
-			z.toJSONSchema(RUN_OUTPUT_SCHEMAS[spec.output_schema], { io: "output" }),
-		);
+		const outputSchema = RUN_OUTPUT_SCHEMAS[spec.output_schema];
 		const schemaPath = join(work, "output-schema.json");
-		writeFileSync(schemaPath, schemaJson, { mode: 0o600 });
+		writeFileSync(
+			schemaPath,
+			JSON.stringify(z.toJSONSchema(outputSchema, { io: "output" })),
+			{ mode: 0o600 },
+		);
+		// claude validates --json-schema with a draft-07 validator and rejects a schema that
+		// declares draft 2020-12 ("no schema with key or ref"), so it gets a draft-07 copy.
+		const schemaJson = JSON.stringify(
+			z.toJSONSchema(outputSchema, { io: "output", target: "draft-07" }),
+		);
 		const skills = loadSkills(this.pluginDir(), spec.skills);
 		const codexModel =
 			spec.harness === "codex"

@@ -169,12 +169,15 @@ const sleep = Number(
 );
 if (sleep > 0) await new Promise((r) => setTimeout(r, sleep));
 const allowed = (flag("--allowedTools") ?? "").split(",").filter(Boolean);
+// Real claude with --json-schema lists its built-in StructuredOutput tool and returns the
+// output through it (selfcheck --live, 2026-12-04).
+const structured = flag("--json-schema") !== undefined;
 emit({
 	type: "system",
 	subtype: "init",
 	cwd: process.cwd(),
 	session_id: session,
-	tools: allowed,
+	tools: structured ? ["StructuredOutput", ...allowed] : allowed,
 	mcp_servers: [{ name: "houseview", status: "connected", source: "dynamic" }],
 	model,
 	permissionMode: "dontAsk",
@@ -219,6 +222,38 @@ function finish() {
 		session_id: session,
 		message: { model, role: "assistant", content: [{ type: "text", text }] },
 	});
+	if (structured) {
+		emit({
+			type: "assistant",
+			session_id: session,
+			message: {
+				model,
+				role: "assistant",
+				content: [
+					{
+						type: "tool_use",
+						id: "toolu_so",
+						name: "StructuredOutput",
+						input: output,
+					},
+				],
+			},
+		});
+		emit({
+			type: "user",
+			session_id: session,
+			message: {
+				role: "user",
+				content: [
+					{
+						type: "tool_result",
+						tool_use_id: "toolu_so",
+						content: "Structured output provided successfully",
+					},
+				],
+			},
+		});
+	}
 	emit({
 		type: "result",
 		subtype: "success",

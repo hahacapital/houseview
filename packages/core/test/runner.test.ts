@@ -9,6 +9,7 @@ import {
 	zBriefOutput,
 	zRunMeta,
 } from "@houseview/protocol";
+import { Ajv } from "ajv";
 import { describe, expect, test } from "vitest";
 import { DEFAULT_MODULES } from "../src/daemon/services.js";
 import { Runner, type RunnerOptions } from "../src/runner/runner.js";
@@ -195,7 +196,11 @@ describe("Runner (plan 6 F2)", () => {
 		expect(args).toContain("--strict-mcp-config");
 		expect(val("--permission-mode")).toBe("dontAsk");
 		expect(val("--max-budget-usd")).toBe("0.5");
-		expect(JSON.parse(val("--json-schema")).type).toBe("object");
+		const schema = JSON.parse(val("--json-schema"));
+		expect(schema.type).toBe("object");
+		// claude's validator is a default (draft-07) Ajv: a 2020-12 schema fails to compile.
+		expect(schema.$schema).toBe("http://json-schema.org/draft-07/schema#");
+		expect(() => new Ajv({ strict: false }).compile(schema)).not.toThrow();
 		expect(val("--append-system-prompt")).toContain("## 技能：brief");
 		expect(m.env.ANTHROPIC_API_KEY).toBeUndefined();
 		expect(m.env.OPENAI_API_KEY).toBeUndefined();

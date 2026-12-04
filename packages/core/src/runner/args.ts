@@ -35,7 +35,7 @@ export interface ArgsContext {
 	mcpConfigPath: string;
 	/** <workdir>/output-schema.json */
 	schemaPath: string;
-	/** The schema file's content (claude takes it inline) */
+	/** The output schema as draft-07 JSON, which claude takes inline (codex reads schemaPath) */
 	schemaJson: string;
 	/** The skill bodies (〔我定〕9) */
 	skillText: string;

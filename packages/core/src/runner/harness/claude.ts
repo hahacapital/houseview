@@ -21,6 +21,11 @@ const SERVERS = ["houseview", "plugin:houseview:houseview"];
 const PLUGIN = "houseview";
 
 const prefixOf = (name: string) => PREFIXES.find((p) => name.startsWith(p));
+/**
+ * Claude Code's built-in tool for `--json-schema` output: listed in init and called once
+ * with the final answer. It only records that answer, so it is not a leak.
+ */
+const OUTPUT_TOOL = "StructuredOutput";
 
 /** A list field of init; missing or not an array is itself a problem. */
 function listField(
@@ -76,7 +81,9 @@ function isolationProblems(
 	}
 	const stray = listField(init, "tools", problems)
 		.map((t) => (typeof t === "string" ? t : String(rec(t).name ?? "?")))
-		.filter((n) => !prefixOf(n) && !(pluginDir && n === "Skill"));
+		.filter(
+			(n) => !prefixOf(n) && n !== OUTPUT_TOOL && !(pluginDir && n === "Skill"),
+		);
 	if (stray.length > 0) {
 		problems.push(`non-houseview tools: ${stray.join(", ")}`);
 	}
@@ -175,6 +182,8 @@ export function parseClaude(
 						result: "",
 						isError: true, // until a tool_result says otherwise
 					});
+				} else if (name === OUTPUT_TOOL) {
+					// the --json-schema answer; the result event carries it as structured_output
 				} else if (pluginDir && name === "Skill") {
 					// a skill load (F4): houseview's own are fine, any other
 					// (Claude Code's built-in skills stay listed) is a leak
