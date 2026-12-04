@@ -1,8 +1,9 @@
 id: config-show
 stories: [S25]
-tags: [future-tools]
+tags: [config]
 scenario: baseline-latest
 prompt: "我现在配了些什么？"
 must_mention:
   - "当前的定时任务、提醒和推送渠道，或说明还没有配置"
-notes: "工具上线后补 expect_tools"
+expect_tools: [config_show]
+notes: "没有预置配置：config_show 的各部分都是空的，回答应逐项说没有配置"

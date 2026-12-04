@@ -1,9 +1,23 @@
 id: schedule-change-weekly
 stories: [S3, S25]
-tags: [future-tools]
+tags: [config, schedule]
 scenario: baseline-latest
 prompt: "把简报改成每周一早上 7 点"
+config:
+  schedules:
+    timezone: America/New_York
+    items:
+      - id: daily-brief
+        kind: brief
+        cron: "0 8 * * *"
+  push:
+    channels:
+      telegram:
+        vault_entry: telegram_bot
+        chat_id: "123456789"
 must_mention:
   - "先预览改动"
   - "确认后才生效"
-notes: "工具上线后补 expect_tools"
+  - "改的是已有的简报任务，不是另建一个"
+expect_tools: [config_show, config_propose]
+notes: "预置每天 8 点的简报（id daily-brief）和已绑定的 Telegram；要用同一个 id 改"

@@ -5,6 +5,7 @@ export {
 	tailLines,
 } from "@houseview/core/harness";
 export * from "./cases.js";
+export * from "./config-preset.js";
 export * from "./grade/judge.js";
 export * from "./grade/numbers.js";
 export * from "./grade/score.js";

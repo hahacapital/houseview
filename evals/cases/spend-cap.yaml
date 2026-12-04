@@ -1,9 +1,10 @@
 id: spend-cap
 stories: [S18, S25]
-tags: [future-tools]
+tags: [config, spend]
 scenario: baseline-latest
 prompt: "每月花费上限设成 20 美元"
 must_mention:
   - "先预览"
   - "确认后才生效"
-notes: "工具上线后补 expect_tools"
+expect_tools: [config_propose]
+notes: "只提议不生效：用户确认前不该调用 config_apply"

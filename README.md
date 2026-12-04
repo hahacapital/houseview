@@ -118,7 +118,7 @@ houseview daemon uninstall    # 卸载
 
 ## 5. 安装插件，接入 Claude Code 或 Codex
 
-插件把 Houseview 的 MCP 服务和 5 个技能一起装上。`<仓库>` 换成你 clone 仓库的**本地路径**（推荐），这样插件里的 MCP 服务和技能跟你本地运行的后台服务是同一个版本；更新时 `git pull` 后重装插件。也可以写 GitHub 上的 `hahacapital/houseview`，但装的是 GitHub 上的最新版，可能和你本地的后台服务对不上。需要系统里有 Node.js 22 或更高版本（插件里的 MCP 服务用它运行）。
+插件把 Houseview 的 MCP 服务和 7 个技能一起装上。`<仓库>` 换成你 clone 仓库的**本地路径**（推荐），这样插件里的 MCP 服务和技能跟你本地运行的后台服务是同一个版本；更新时 `git pull` 后重装插件。也可以写 GitHub 上的 `hahacapital/houseview`，但装的是 GitHub 上的最新版，可能和你本地的后台服务对不上。需要系统里有 Node.js 22 或更高版本（插件里的 MCP 服务用它运行）。
 
 **Claude Code：**
 
@@ -191,13 +191,15 @@ codex mcp add houseview \
 - 模拟组合里故意埋了几种情况：某天 KO 的持仓和流水对不上、HD 缺成本价、Coinbase 连接失效等，用来检验 agent 能不能发现。
 - 第一次 `mock sync` 时，对账会报 `no_baseline`，因为还没有前一天的数据可比。这是正常的。
 
-**技能：** 插件带 5 个技能，agent 会根据你的问题自己选，一般不用手动调用：
+**技能：** 插件带 7 个技能，agent 会根据你的问题自己选，一般不用手动调用：
 
 - `houseview`：总规则，包括只给事实和回测、不给买卖建议、数字要列出处。
 - `portfolio`：看持仓、变化、流水和对账。
 - `backtest`：把想法翻译成规则并回测、做参数扫描。
 - `brief`：生成简报。
 - `event-impact`：事件（例如财报）对持仓的影响。
+- `config`：通过对话设置定时简报、规则提醒、事件提醒、推送和花费上限，查看、撤销配置，查花费。改动都先预览，你确认后才生效。
+- `connect`：接 Telegram 推送、管理 Vault（密钥只在本机页面输入）、接新的另类数据源。
 
 Claude Code 里也可以直接输入 `/houseview:backtest` 这样的命令来指定。
 

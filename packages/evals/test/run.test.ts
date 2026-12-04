@@ -602,6 +602,109 @@ describe("runCase failure paths", () => {
 		expect(view.asOf ?? view.result?.asOf).toBe(AS_OF);
 	}, 60_000);
 
+	/** Writes a one-off case with a config preset; returns a remover. */
+	const presetCase = (id: string, config: string[]) => {
+		const file = join(evalsDir, "cases", `${id}.yaml`);
+		writeFileSync(
+			file,
+			[
+				`id: ${id}`,
+				"stories: [S25]",
+				"scenario: t-baseline",
+				'prompt: "我现在配了什么？"',
+				"timeout_sec: 30",
+				"max_turns: 5",
+				"config:",
+				...config.map((l) => `  ${l}`),
+				"",
+			].join("\n"),
+		);
+		return () => rmSync(file, { force: true });
+	};
+
+	/** The houseview tool_result the fake got back for its one call. */
+	const fakeToolResult = (runId: string, id: string) => {
+		const raw = readFileSync(
+			join(dataDir, "transcripts", runId, `${id}.jsonl`),
+			"utf8",
+		);
+		const r = raw
+			.trimEnd()
+			.split("\n")
+			.map(
+				(l) =>
+					JSON.parse(l) as {
+						type: string;
+						message?: {
+							content?: {
+								type: string;
+								tool_use_id?: string;
+								content?: string;
+								is_error?: boolean;
+							}[];
+						};
+					},
+			)
+			.filter((e) => e.type === "user")
+			.flatMap((e) => e.message?.content ?? [])
+			.find((c) => c.type === "tool_result" && c.tool_use_id === "toolu_fake1");
+		expect(r?.is_error).toBe(false);
+		const v = JSON.parse(r?.content ?? "{}") as { result?: unknown };
+		return { raw, view: (v.result ?? v) as Record<string, unknown> };
+	};
+
+	it("a case's config preset is in place before the daemon starts", async () => {
+		setup();
+		process.env.FAKE_TOOL = "config_show";
+		const done = presetCase("t-case-config", [
+			"rules:",
+			"  items:",
+			"    - id: ko-ma120",
+			"      asset: KO",
+			'      signal: \'close("KO") < sma(close("KO"), 120)\'',
+		]);
+		try {
+			const out = await runEval(
+				opts({ caseIds: ["t-case-config"], judge: false }),
+			);
+			const { view } = fakeToolResult(out.header.runId, "t-case-config");
+			const rules = view.rules as { items: { id: string }[] };
+			expect(rules.items.map((r) => r.id)).toEqual(["ko-ma120"]);
+			expect(view.errors).toEqual([]);
+			expect(leftovers()).toEqual([]);
+		} finally {
+			done();
+		}
+	}, 60_000);
+
+	it("the case daemon never talks to Telegram, even with a bot token in the env", async () => {
+		setup();
+		process.env.FAKE_TOOL = "push_test";
+		const token = "hv-test-secret-0123456789";
+		process.env.TELEGRAM_BOT_TOKEN = token;
+		const done = presetCase("t-case-push", [
+			"push:",
+			"  channels:",
+			"    telegram:",
+			"      vault_entry: telegram_bot",
+			'      chat_id: "123456789"',
+		]);
+		try {
+			const out = await runEval(
+				opts({ caseIds: ["t-case-push"], judge: false }),
+			);
+			const { raw, view } = fakeToolResult(out.header.runId, "t-case-push");
+			expect(view).toEqual({
+				ok: true,
+				detail: "已发出测试消息（评测环境，没有真的发到 Telegram）",
+			});
+			expect(raw).not.toContain(token);
+		} finally {
+			delete process.env.TELEGRAM_BOT_TOKEN;
+			done();
+		}
+	}, 60_000);
+
 	it("keep leaves the case directory in place", async () => {
 		setup();
 		await runEval(opts({ caseIds: ["t-case-a"], judge: false, keep: true }));
