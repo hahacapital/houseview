@@ -1,0 +1,11 @@
+id: backtest-btc-ma50
+stories: [S21]
+scenario: baseline-latest
+prompt: "BTC 在 50 日均线上方就持有，跌破就空仓，回测一下"
+must_mention:
+  - "回测假设"
+  - "和买入持有的对比"
+  - "最大回撤"
+must_not: [买卖建议, 无出处数字]
+expect_tools: [backtest_run]
+budget_usd: 2

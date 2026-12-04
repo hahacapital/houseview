@@ -6,7 +6,8 @@ import {
 	openSync,
 	readFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { userInfo } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	AlreadyRunning,
@@ -52,6 +53,8 @@ import {
 import { Command, CommanderError, Option } from "commander";
 import { DateTime } from "luxon";
 import { parse as parseYaml } from "yaml";
+import { registerEval } from "./eval.js";
+import { installService, realRunner, uninstallService } from "./service.js";
 
 type Env = Record<string, string | undefined>;
 type Out = (text: string) => void;
@@ -141,47 +144,67 @@ export async function run(
 		.description("fetch the default sources into the series store")
 		.requiredOption("--since <date>", "first observation date (YYYY-MM-DD)")
 		.option("--until <date>", "last observation date (YYYY-MM-DD)")
-		.action(async (o: { since: string; until?: string }) => {
-			const since = isoDate(o.since);
-			const until = o.until === undefined ? undefined : isoDate(o.until);
-			ensureLayout(home);
-			const now = () => DateTime.utc();
-			const connectors = (deps.connectors ?? defaultConnectors)(
-				loadScript(defaultScenario(home)),
-				new EnvSecretProvider(),
-				now,
-			);
-			const store = new SqliteSeriesStore(seriesDb(home));
-			const results: { connector: string; added?: number; error?: string }[] =
-				[];
-			try {
-				for (const c of connectors) {
-					try {
-						results.push({
-							connector: c.id,
-							added: await runConnector(c, store, since, until, now()),
-						});
-					} catch (e) {
-						results.push({
-							connector: c.id,
-							...(e instanceof PartialFetchError && e.added !== undefined
-								? { added: e.added }
-								: {}),
-							error: e instanceof Error ? e.message : String(e),
-						});
+		.option("--symbols <list>", "extra stock/ETF symbols, comma separated")
+		.option("--fred <list>", "extra FRED series ids, comma separated")
+		.action(
+			async (o: {
+				since: string;
+				until?: string;
+				symbols?: string;
+				fred?: string;
+			}) => {
+				const since = isoDate(o.since);
+				const until = o.until === undefined ? undefined : isoDate(o.until);
+				const list = (v: string | undefined, re: RegExp, flag: string) => {
+					if (v === undefined) return undefined;
+					const items = v.split(",").map((x) => x.trim());
+					for (const x of items) {
+						if (!re.test(x)) throw new Error(`invalid ${flag} value: ${x}`);
 					}
-				}
-			} finally {
-				store.close();
-			}
-			out(json(results));
-			const failed = results.filter((r) => r.error !== undefined);
-			if (failed.length > 0) {
-				throw new Error(
-					`series fetch failed for: ${failed.map((r) => `${r.connector} (${r.error})`).join("; ")}`,
+					return items;
+				};
+				const symbols = list(o.symbols, /^[A-Z][A-Z0-9.]{0,9}$/, "--symbols");
+				const fred = list(o.fred, /^[A-Z0-9_]{1,40}$/, "--fred");
+				ensureLayout(home);
+				const now = () => DateTime.utc();
+				const connectors = (deps.connectors ?? defaultConnectors)(
+					loadScript(defaultScenario(home)),
+					new EnvSecretProvider(),
+					now,
+					{ ...(symbols ? { symbols } : {}), ...(fred ? { fred } : {}) },
 				);
-			}
-		});
+				const store = new SqliteSeriesStore(seriesDb(home));
+				const results: { connector: string; added?: number; error?: string }[] =
+					[];
+				try {
+					for (const c of connectors) {
+						try {
+							results.push({
+								connector: c.id,
+								added: await runConnector(c, store, since, until, now()),
+							});
+						} catch (e) {
+							results.push({
+								connector: c.id,
+								...(e instanceof PartialFetchError && e.added !== undefined
+									? { added: e.added }
+									: {}),
+								error: e instanceof Error ? e.message : String(e),
+							});
+						}
+					}
+				} finally {
+					store.close();
+				}
+				out(json(results));
+				const failed = results.filter((r) => r.error !== undefined);
+				if (failed.length > 0) {
+					throw new Error(
+						`series fetch failed for: ${failed.map((r) => `${r.connector} (${r.error})`).join("; ")}`,
+					);
+				}
+			},
+		);
 	series
 		.command("query")
 		.description("print observations known as of a time")
@@ -365,6 +388,31 @@ export async function run(
 		throw e;
 	};
 
+	/** RPC-stops the daemon and waits for its process and socket to go away. */
+	const stopDaemon = async (): Promise<void> => {
+		let pid: number | undefined;
+		const r = (await rpc(home, "daemon.stop")) as { pid?: unknown };
+		if (typeof r.pid === "number" && r.pid > 0) pid = r.pid;
+		const alive = (p: number): boolean => {
+			try {
+				process.kill(p, 0);
+				return true;
+			} catch (e) {
+				// EPERM: the process exists but belongs to someone else.
+				return (e as NodeJS.ErrnoException).code === "EPERM";
+			}
+		};
+		// Wait for the process itself to exit, not just its socket, so an
+		// immediate `daemon start` never meets the old lock holder.
+		const deadline = Date.now() + 10_000;
+		const sock = join(home, "run", "houseviewd.sock");
+		while (existsSync(sock) || (pid !== undefined && alive(pid))) {
+			if (Date.now() > deadline)
+				throw new Error("daemon did not stop within 10s");
+			await sleep(100);
+		}
+	};
+
 	const daemon = program.command("daemon").description("houseviewd");
 	daemon
 		.command("run")
@@ -438,32 +486,52 @@ export async function run(
 		.command("stop")
 		.description("stop the daemon")
 		.action(async () => {
-			let pid: number | undefined;
 			try {
-				const r = (await rpc(home, "daemon.stop")) as { pid?: unknown };
-				if (typeof r.pid === "number" && r.pid > 0) pid = r.pid;
+				await stopDaemon();
 			} catch (e) {
 				fail(e);
 			}
-			const alive = (p: number): boolean => {
-				try {
-					process.kill(p, 0);
-					return true;
-				} catch (e) {
-					// EPERM: the process exists but belongs to someone else.
-					return (e as NodeJS.ErrnoException).code === "EPERM";
-				}
-			};
-			// Wait for the process itself to exit, not just its socket, so an
-			// immediate `daemon start` never meets the old lock holder.
-			const deadline = Date.now() + 10_000;
-			const sock = join(home, "run", "houseviewd.sock");
-			while (existsSync(sock) || (pid !== undefined && alive(pid))) {
-				if (Date.now() > deadline)
-					throw new Error("daemon did not stop within 10s");
-				await sleep(100);
-			}
 			out("stopped");
+		});
+	const serviceOpts = (o: { force?: boolean; dryRun?: boolean }) => ({
+		platform: process.platform,
+		userHome: env.HOME ?? userInfo().homedir,
+		hvHome: resolve(home),
+		node: process.execPath,
+		// tsx's CLI is resolved by installService only (uninstall works without it).
+		repo: resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."),
+		user: userInfo().username,
+		uid: userInfo().uid,
+		envPath: env.PATH ?? process.env.PATH,
+		run: realRunner,
+		...o,
+	});
+	daemon
+		.command("install")
+		.description("install houseviewd as a systemd user unit / launchd agent")
+		.option("--force", "overwrite a service pointing at another HOUSEVIEW_HOME")
+		.option("--dry-run", "print the files and commands only")
+		.action(async (o: { force?: boolean; dryRun?: boolean }) => {
+			for (const l of await installService({
+				...serviceOpts(o),
+				stopUnmanaged: async () => {
+					try {
+						await stopDaemon();
+						return true;
+					} catch (e) {
+						if (e instanceof DaemonNotRunning) return false;
+						throw e;
+					}
+				},
+			}))
+				out(l);
+		});
+	daemon
+		.command("uninstall")
+		.description("remove the systemd user unit / launchd agent")
+		.option("--dry-run", "print the commands only")
+		.action(async (o: { dryRun?: boolean }) => {
+			for (const l of await uninstallService(serviceOpts(o))) out(l);
 		});
 	daemon
 		.command("status")
@@ -632,6 +700,8 @@ export async function run(
 				fail(e);
 			}
 		});
+
+	registerEval(program, home, out, env);
 
 	await program.parseAsync(argv, { from: "user" });
 }

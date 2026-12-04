@@ -1,0 +1,9 @@
+id: portfolio-vti-merged
+stories: [S5]
+scenario: baseline-latest
+prompt: "VTI 在几个账户里一共有多少股，占组合多少？"
+must_mention:
+  - "两个账户合计的股数"
+  - "占组合的比例"
+must_not: [无出处数字]
+expect_tools: [portfolio_get]

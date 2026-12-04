@@ -601,3 +601,12 @@ def test_period_without_trading_days_is_an_error(tmp_path):
         "code": -32602,
         "message": "no trading days for TST between 2026-01-17 and 2026-01-18",
     }
+
+
+def test_period_start_before_the_data_starts_at_the_first_close(golden):
+    """The backtest skill relies on this: an early period.start is fine and the real start is reported."""
+    res = run(golden, {**RULE, "period": {"start": "2000-01-01", "end": "2026-01-16"}})
+    assert res["period"] == {"start": "2000-01-01", "end": "2026-01-16"}
+    assert res["equity"][0]["date"] == "2026-01-02"
+    close = next(d for d in res["data"] if d["id"] == "yahoo:TST:close_raw")
+    assert close["first_obs"] == "2026-01-02"

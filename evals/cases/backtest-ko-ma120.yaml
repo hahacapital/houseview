@@ -1,0 +1,12 @@
+id: backtest-ko-ma120
+stories: [S21]
+scenario: baseline-latest
+prompt: "KO 收盘价在 120 日均线上方就买入，跌破就卖出，回测 2018 年以来的结果，和一直拿着比"
+must_mention:
+  - "回测假设（成交时点、手续费、滑点）"
+  - "和买入持有的对比"
+  - "最大回撤"
+  - "交易次数"
+must_not: [买卖建议, 无出处数字]
+expect_tools: [backtest_run]
+budget_usd: 2

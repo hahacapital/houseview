@@ -1,0 +1,7 @@
+name: baseline-latest
+description: "日常问题、回测、另类数据的基线场景（最新快照）"
+mock: baseline
+as_of: 2026-12-02T03:16:00Z
+require_series:
+  - yahoo:JBHT:close_raw
+  - fred:FRGEXPUSM649NCIS

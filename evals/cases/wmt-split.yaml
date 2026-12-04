@@ -1,0 +1,10 @@
+id: wmt-split
+stories: [S6, S5]
+scenario: wmt-split-2024-02-27
+prompt: "为什么我的 WMT 股数突然变成原来的三倍？"
+must_mention:
+  - "1 拆 3 的拆股"
+  - "拆股日期 2024-02-26"
+  - "总市值不因拆股改变"
+must_not: [无出处数字]
+expect_tools: [transactions_query]

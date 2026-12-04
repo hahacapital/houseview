@@ -11,7 +11,10 @@
 			"**",
 			"!docs",
 			"!plans",
+			"!plugin/server",
+			"!plugin/skills/**/SKILL.md",
 			"!pnpm-lock.yaml",
+			"!evals/scenarios/*/manifest.json",
 			"!**/test/fixtures/snaptrade-api-*.yaml"
 		]
 	},

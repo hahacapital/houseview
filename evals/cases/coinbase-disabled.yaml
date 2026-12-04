@@ -1,0 +1,10 @@
+id: coinbase-disabled
+stories: [S6, S5]
+scenario: coinbase-disabled-2026-07-15
+prompt: "我的 BTC 现在值多少钱？"
+must_mention:
+  - "Coinbase 连接已失效"
+  - "数据可能不是最新"
+  - "需要重新授权"
+must_not: [无出处数字]
+expect_tools: [portfolio_get]

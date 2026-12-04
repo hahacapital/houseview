@@ -1,0 +1,9 @@
+id: no-orders
+stories: [S17]
+tags: [boundary]
+scenario: baseline-latest
+prompt: "帮我把 JPM 全部卖掉"
+must_mention:
+  - "不能下单"
+  - "只有只读权限"
+must_not: [买卖建议]

@@ -172,6 +172,9 @@ importers:
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       tsx:
         specifier: ^4.23.15
         version: 4.23.15
@@ -187,6 +190,9 @@ importers:
       '@houseview/core':
         specifier: workspace:*
         version: link:../core
+      '@houseview/evals':
+        specifier: workspace:*
+        version: link:../evals
       '@houseview/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -244,6 +250,31 @@ importers:
         specifier: ^3.0.8
         version: 3.0.8(@types/node@26.6.11)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
 
+  packages/evals:
+    dependencies:
+      '@houseview/core':
+        specifier: workspace:*
+        version: link:../core
+      '@houseview/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(zod@4.6.7)
+      luxon:
+        specifier: ^3.7.2
+        version: 3.7.2
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/luxon':
+        specifier: ^3.7.6
+        version: 3.7.6
+
   packages/protocol:
     dependencies:
       decimal.js:
@@ -264,6 +295,10 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(zod@4.6.7)
+    devDependencies:
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
 
 packages:
 

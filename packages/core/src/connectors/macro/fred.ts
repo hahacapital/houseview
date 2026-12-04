@@ -36,12 +36,37 @@ interface Row {
 	value: number;
 }
 
+/**
+ * FRED refuses a realtime period holding more than 2000 vintage dates, and a
+ * daily series gets one vintage per business day; five years stays under it.
+ */
+const WINDOW_YEARS = 5;
+
+/** Realtime periods from `since` to the open end, each at most WINDOW_YEARS long. */
+function realtimeWindows(since: IsoDate, today: DateTime): [string, string][] {
+	const out: [string, string][] = [];
+	let start = DateTime.fromISO(since, { zone: "utc" });
+	for (;;) {
+		const next = start.plus({ years: WINDOW_YEARS });
+		if (next > today) {
+			out.push([start.toFormat("yyyy-MM-dd"), "9999-12-31"]);
+			return out;
+		}
+		out.push([
+			start.toFormat("yyyy-MM-dd"),
+			next.minus({ days: 1 }).toFormat("yyyy-MM-dd"),
+		]);
+		start = next;
+	}
+}
+
 export class FredAlfred implements Connector {
 	readonly id = "fred";
 
 	constructor(
 		private readonly seriesIds: string[],
 		private readonly secrets: SecretProvider,
+		private readonly now: () => DateTime = () => DateTime.utc(),
 	) {}
 
 	series(): SeriesMeta[] {
@@ -78,12 +103,41 @@ export class FredAlfred implements Connector {
 		return out;
 	}
 
-	/** All observation rows of one series, following `offset` until `count` rows are read. */
+	/**
+	 * All vintages of one series observed from `since`, read window by window.
+	 * An observation dated on or after `since` has no vintage before it, so the
+	 * realtime period can start there. A row still valid at a window boundary
+	 * comes back again clamped to the next window's start with the same value;
+	 * those repeats are dropped.
+	 */
 	private async observations(
 		id: string,
 		key: string,
 		since: IsoDate,
 		until: IsoDate | undefined,
+	): Promise<z.infer<typeof zObs>["observations"]> {
+		const rows: z.infer<typeof zObs>["observations"] = [];
+		for (const w of realtimeWindows(since, this.now())) {
+			rows.push(...(await this.window(id, key, since, until, w)));
+		}
+		rows.sort((a, b) =>
+			a.date === b.date
+				? a.realtime_start.localeCompare(b.realtime_start)
+				: a.date.localeCompare(b.date),
+		);
+		return rows.filter((r, i) => {
+			const prev = rows[i - 1];
+			return !(prev && prev.date === r.date && prev.value === r.value);
+		});
+	}
+
+	/** One realtime window, following `offset` until `count` rows are read. */
+	private async window(
+		id: string,
+		key: string,
+		since: IsoDate,
+		until: IsoDate | undefined,
+		[realtimeStart, realtimeEnd]: [string, string],
 	): Promise<z.infer<typeof zObs>["observations"]> {
 		const all: z.infer<typeof zObs>["observations"] = [];
 		for (;;) {
@@ -91,8 +145,8 @@ export class FredAlfred implements Connector {
 				series_id: id,
 				api_key: key,
 				file_type: "json",
-				realtime_start: "1776-07-04",
-				realtime_end: "9999-12-31",
+				realtime_start: realtimeStart,
+				realtime_end: realtimeEnd,
 				observation_start: since,
 				offset: String(all.length),
 			});
@@ -131,7 +185,7 @@ export class FredAlfred implements Connector {
 		if (!id) return { ok: false, detail: "no series configured" };
 		try {
 			const rows = await this.fetch(
-				DateTime.utc().minus({ days: 400 }).toFormat("yyyy-MM-dd"),
+				this.now().minus({ days: 400 }).toFormat("yyyy-MM-dd"),
 			);
 			return { ok: rows.length > 0, detail: `${rows.length} rows` };
 		} catch (e) {

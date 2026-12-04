@@ -242,6 +242,31 @@ test("series fetch reports a failing connector and fails", async () => {
 	]);
 });
 
+test("series fetch rejects a bad --symbols value", async () => {
+	let called = false;
+	const spy = () => {
+		called = true;
+		return [];
+	};
+	await expect(
+		run(
+			["series", "fetch", "--since", "2025-12-01", "--symbols", "jbht;rm"],
+			env(),
+			(s) => lines.push(s),
+			{ connectors: spy },
+		),
+	).rejects.toThrow(/--symbols/);
+	await expect(
+		run(
+			["series", "fetch", "--since", "2025-12-01", "--fred", "bad id"],
+			env(),
+			(s) => lines.push(s),
+			{ connectors: spy },
+		),
+	).rejects.toThrow(/--fred/);
+	expect(called).toBe(false);
+});
+
 test("series fetch keeps a partial connector's rows and still fails", async () => {
 	const partial = () => [
 		{

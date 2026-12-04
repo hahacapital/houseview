@@ -1,0 +1,382 @@
+{
+	"scenario": "split_2024",
+	"scenarioSha256": "6a4507efdf791117d2e084d9e6067cd683c3c499bb4c503f6cb30b27ffdb5e03",
+	"seed": 20261201,
+	"asOf": "2024-02-27T14:30:00Z",
+	"specCommit": "d3236933aaa0",
+	"createdAt": "2026-12-02T03:21:53Z",
+	"seriesCount": 54,
+	"files": {
+		"home/ledger/accounts.json": "7a3ca628cd24acd16b89a2ddf181efc7c8f5cc4e2e4045626fe777b3495f97aa",
+		"home/ledger/positions/2023-11-30.json": "f5adfb8a384006f1d32c80d58eea81a23f780b213d5412285ba6da7396c86b4f",
+		"home/ledger/positions/2023-12-01.json": "d64d1c4ad653b04349554bf45ccf12aeecf02056faf5e4017229ed4093a8aef6",
+		"home/ledger/positions/2023-12-02.json": "40885fdf9af9b853a1ede85ad53280ce6afffebf7764c485f02db46c14b1d0e5",
+		"home/ledger/positions/2023-12-03.json": "2f647057825279180cbb9a5d28904b469d28a305dab009caf675100264b5cd5b",
+		"home/ledger/positions/2023-12-04.json": "877a86eb6b948cb57f54b4b0491369056e74aa9479d2d21ad517d4c4af74c1e6",
+		"home/ledger/positions/2023-12-05.json": "8dd8b5b343b420027e0bb45497c495509339f741854d78f72964b9773355282b",
+		"home/ledger/positions/2023-12-06.json": "f0098cafb1de8246b260c6f0fa9b6bcbb42d703a7bf3c518a7974c803e0af095",
+		"home/ledger/positions/2023-12-07.json": "bd89a67e99b6c53efc8a84bc8026a3bcc86db5bfd63e226ddc43c54000b4619b",
+		"home/ledger/positions/2023-12-08.json": "f5229d055f56037eb8fb5a9c75f574f5e98930b2ffc235d7177ea45e422f1afd",
+		"home/ledger/positions/2023-12-09.json": "0ae4af3b16758fa7751a83f5d340d734d4f7f306b78376801553870a44bf4321",
+		"home/ledger/positions/2023-12-10.json": "5d600f046cb2cbfb0536cf31b113c6e59a0bb0e0a6d022c54e0ac5b969102e1c",
+		"home/ledger/positions/2023-12-11.json": "dad2316996225efa200adeb8aaef8bf14351f9c0aeac4f48e5aabba48e3b2d9e",
+		"home/ledger/positions/2023-12-12.json": "42eabbd6908e919503d92724c01019bf12f42976e98af7c71292a1007a0aaf8f",
+		"home/ledger/positions/2023-12-13.json": "365086aa0b48aa40f1ab85ffbed36c750e5154196c2fe62173afb43dd5b82cc3",
+		"home/ledger/positions/2023-12-14.json": "6630f0117d14e81a596bda139020a63931aee3540fae9bfd40a744909f4d902c",
+		"home/ledger/positions/2023-12-15.json": "9751bde0684936fa646391d3f0f7d9e31e0ca08d6a27c50abd8601f42cacb0fb",
+		"home/ledger/positions/2023-12-16.json": "d17a6230cdb2db53341d25c4b656f04551ef43f63ebbf02e56fa90558fcb8c0b",
+		"home/ledger/positions/2023-12-17.json": "b324d27d9b1370b2c51cf8ead6636fa171d1e53a5bb6babf388c150ba5e57618",
+		"home/ledger/positions/2023-12-18.json": "3114763d61a285dae9ec1e97c9b39c32985c375870d3a84b3594a9f181cd17b2",
+		"home/ledger/positions/2023-12-19.json": "41ec82f4da46aec2e03251373bd6f0d5ae0cb9a35ea98461dd167f3de0cd0341",
+		"home/ledger/positions/2023-12-20.json": "dfda9fef27fda04259e7e15cec263675be55dbedecfead337f4cd09768577618",
+		"home/ledger/positions/2023-12-21.json": "b6876cb1139baea08ddb51a1ff6a337f43a6c771de427e556a91dc8e7d3074bc",
+		"home/ledger/positions/2023-12-22.json": "17062953e0576294112d7f329617268f03b448ff1c865bbab9885d994aead163",
+		"home/ledger/positions/2023-12-23.json": "48175245384e64ee2e82da7c22793a59e52f8b3e455653e4ca441a9d428930dc",
+		"home/ledger/positions/2023-12-24.json": "ba2e2bbac76b32117e8c64bad0eba2c96518edc5fe64f20f9d31044354ceab38",
+		"home/ledger/positions/2023-12-25.json": "d6770836da36a9fdbb0bef298c579b9bdb88cfbe169e448b58204310fdbf29ad",
+		"home/ledger/positions/2023-12-26.json": "ffe0f1f0d8de38ceb3fc8549e8de3f44999713644181f4a265518d98d92aa78d",
+		"home/ledger/positions/2023-12-27.json": "d4c5ac7e5e827b5d76b0aaed0ff5268a6a11fef4f3a8022137662a3221c045ae",
+		"home/ledger/positions/2023-12-28.json": "4dfaf9d88b04910420eb72c8eab303e1102e66663174f98ad5f4b8b091d7e9da",
+		"home/ledger/positions/2023-12-29.json": "0ace6485dcc1756e834d2c158ac28f0755339f6aadded499ddf149bcaec8f7ae",
+		"home/ledger/positions/2023-12-30.json": "5acb68457fabf50afa83e3f98083d920f810496d2d534ba164ebf4b6a226ab2a",
+		"home/ledger/positions/2023-12-31.json": "3237e775b5e7be81d220fd70fe9c58970f5153e4fa1eb1cf4c9c5f35d39cf799",
+		"home/ledger/positions/2024-01-01.json": "3591d0c1283e855f5ec0fe26366369dbf69f31221579a3ba7a6d397ed981cd9a",
+		"home/ledger/positions/2024-01-02.json": "d66f5873d986fe3954080ae59eff92d3bf49d4287de9bf6e709f1e0ced780eec",
+		"home/ledger/positions/2024-01-03.json": "ae1a2ebcb9829dbc286399201fa4f87cb5dab4b2997842b4b7a7db6a5436b327",
+		"home/ledger/positions/2024-01-04.json": "39d9a56ea8aca311dbf05112443be1ad988cd4b1344a87449a78e51f4f441976",
+		"home/ledger/positions/2024-01-05.json": "7a99dc9f14bbbbb3ffa849dae95ac80d4c5a86b986d86edf742c4a3745e98c0d",
+		"home/ledger/positions/2024-01-06.json": "cb4667f06be141f661b5e5120489c42e505c5b241ac2e8f3eb93de28499c314e",
+		"home/ledger/positions/2024-01-07.json": "107049455456bdd730c84325321abb4e3b08bdea737a1d7ab71636662a22aa89",
+		"home/ledger/positions/2024-01-08.json": "d5790601dd786b2e1331ac30733a5a3eb43272c7c5c8397e156078a1f7d48e58",
+		"home/ledger/positions/2024-01-09.json": "6a29d7fcc877273a513aed01f37598bf4d7793b2d7f374ddca6cce2734db3290",
+		"home/ledger/positions/2024-01-10.json": "3e7a47b58fcc75d1c70455534626f96f2508b5a1596ee755d0a2ab9efe39578a",
+		"home/ledger/positions/2024-01-11.json": "9507defefc6c59b0e6a49dd9ff1b836953c3b272dc53c40221c348718965d62c",
+		"home/ledger/positions/2024-01-12.json": "e15cf6e34a882f30260b0cd59b475025787da2b646c419a40c28fa28fb0a166d",
+		"home/ledger/positions/2024-01-13.json": "6d3b22222edc79d79ab5d89156a14828a5daf7e979182680021fd63eedf16939",
+		"home/ledger/positions/2024-01-14.json": "dd979da96b6c43dff67108ab9e5de4b9c7fd9ac8e9cdfeca16cfc183a5a5b2fd",
+		"home/ledger/positions/2024-01-15.json": "9c19a895a1dc4cc0e2a9c58f17cb4de30ca70336153506a0952e289dbcdd3431",
+		"home/ledger/positions/2024-01-16.json": "4b9705b65b4bca95552b08900cdb70a1caafa55e6837f2f09f484807a8d43b2f",
+		"home/ledger/positions/2024-01-17.json": "445588eb9663f2d7c9813ba55e685967e41b2f9f47270f80da932d033b741176",
+		"home/ledger/positions/2024-01-18.json": "257459b22bd2de7120b7c03113269a5cd653b479c28513e37a5c4c0e76225a19",
+		"home/ledger/positions/2024-01-19.json": "8db10540a24794a3b0c87fdfe89fb058e9137794b07704281cded8b24db98f57",
+		"home/ledger/positions/2024-01-20.json": "4897d3cf54f597e65f28c64cc21a61676c2032e1b1a3f211b2077d341f28b2d0",
+		"home/ledger/positions/2024-01-21.json": "5a40c708299d1a4a500e65f29e94acca04a3f3acb4db1b7c65a9a993fcc2aee2",
+		"home/ledger/positions/2024-01-22.json": "f6044b611893880edf9cdda19a259d3b655b1e6b876d80c4cefc3c3032372d39",
+		"home/ledger/positions/2024-01-23.json": "f783df33ad360d1338cd5f9393de0d9d84456866cc7f6ec7c03a3c0dc2dd0a22",
+		"home/ledger/positions/2024-01-24.json": "62d1080ddfb8512cf2c44eaa731a500527c46b76cb9f50a1e917bd329c3bf139",
+		"home/ledger/positions/2024-01-25.json": "f0978c89b29e04d4362040e253e54d6f8daaf16f245b05811e862a3ca4862eb0",
+		"home/ledger/positions/2024-01-26.json": "67d2f4da8fa64e9d6a07e110c0614f6564d75aec64a52777d108f0644afa36cd",
+		"home/ledger/positions/2024-01-27.json": "2869594694eb65ee9cf8d582f10670c1e2ca8b2d62fdd6db18d9b9ccffadbceb",
+		"home/ledger/positions/2024-01-28.json": "e77e8827ee17edbfc1dac401b026febde7ac7705b9de4d773c6b066aebabda67",
+		"home/ledger/positions/2024-01-29.json": "b392226a42cb8b87bcc27560f7e0768ced0d0f4d872343eb86b57873e901aff5",
+		"home/ledger/positions/2024-01-30.json": "f8d4bfaffcf20c67214ee10fdde1bc926a620ac20d48896ed9956314ecdb63e6",
+		"home/ledger/positions/2024-01-31.json": "717e4e13c27e145e82332866c9be9eca2af915eafbeb2838c6a2f354739b622d",
+		"home/ledger/positions/2024-02-01.json": "b77eab3fb1c37ee52ff7335e62ed56fd000574179501f77ec9a21e118a39166e",
+		"home/ledger/positions/2024-02-02.json": "1ea7790d975e54ab8c4934af37941ae4fa6dc27a3f2b4271fb08c3c54dd35ab9",
+		"home/ledger/positions/2024-02-03.json": "f8f032e13a712390e93ae5233756752649097c61021da2eed9500d54dce9785e",
+		"home/ledger/positions/2024-02-04.json": "ae870ed083dde23099d22f3a28d3ed3f379f008af8562022f209703b3a32ce9d",
+		"home/ledger/positions/2024-02-05.json": "983547b93d27708c833a3809a6ff2f8de6d94f0c3dfae007a1ff3ef466edb6ea",
+		"home/ledger/positions/2024-02-06.json": "19c928a8f9ae7934db11b121903ef3edce9dc1abbd64b062403953cc07978706",
+		"home/ledger/positions/2024-02-07.json": "2dcc1215ada729a32c47924fc741e89642cd6b11889a832a2908b46629a4428b",
+		"home/ledger/positions/2024-02-08.json": "a5d01701823795f269d18a8db5a48abd0fcfdab8b511dd11c54ab63ccefee50c",
+		"home/ledger/positions/2024-02-09.json": "c1f96240ac266dba25c5922fc5a582dbc611a6e6d87f60949d912b0dd7a8f3a6",
+		"home/ledger/positions/2024-02-10.json": "61c45738290ccf3d4a66df87a7ade86ace24091a4674221f496ce7c44a4abc63",
+		"home/ledger/positions/2024-02-11.json": "8f4f39bdcf699a189a7dd62b391db890d9617af05b3edbfe35c97b564e7a905f",
+		"home/ledger/positions/2024-02-12.json": "ae06b98639115807362af36e8c993ed92ef58198dd47979b36cd6cd1d6a21dd4",
+		"home/ledger/positions/2024-02-13.json": "ff2889bc6ecf301f3501f6f592282b7826b7f317a97c7c78ba2ecda3549269b2",
+		"home/ledger/positions/2024-02-14.json": "82fc2f1b3b05245dadf025e63b48fcd9efe6229db92415f4f30dd6683844090b",
+		"home/ledger/positions/2024-02-15.json": "ee14d835efd0a27397cbffb425c856f97fd17bf59d109a5dd860b8b54fd3d517",
+		"home/ledger/positions/2024-02-16.json": "013812450ec82e2e4af72f514d603d074bffca2c0e4cad7b9562ba7b8aa9c6ae",
+		"home/ledger/positions/2024-02-17.json": "665ea4651ae5dd9f1ae0805eb31a4bd5b165092c29b176657ae0ab626db1b7f8",
+		"home/ledger/positions/2024-02-18.json": "2de5074a4e4d04075d4bb4a2c65b88d648b9099d36f69dc3dcdaf1730c677570",
+		"home/ledger/positions/2024-02-19.json": "e11964a8d91d5f8aeb468ee06745b649182d1e91bebc01681bbcb58be3ac8b17",
+		"home/ledger/positions/2024-02-20.json": "84da305605e3468cd8a89b0b313d77558cd426809499c9ca8bf477ac4a6def86",
+		"home/ledger/positions/2024-02-21.json": "e6d15d15bedcdd8c8f2754d703c22ef0523eff4c207e52858a03d14b009aa826",
+		"home/ledger/positions/2024-02-22.json": "2f8115a6241cbbe1e98185ba4d3173590c426c86099a18161f8707dba8eeb258",
+		"home/ledger/positions/2024-02-23.json": "e7960c8e6078f6748521b6a89a34c6ce0ac41ce0b84040e76489a05a59e9c7fc",
+		"home/ledger/positions/2024-02-24.json": "82127c92a40d0e926b12b6bda8854d0e0b917f6adffdf71107ea89c1e776fe31",
+		"home/ledger/positions/2024-02-25.json": "6ef329e01202706a3ad74261211b1bde8d22d7fa807d49dd172f1a133ecc9023",
+		"home/ledger/positions/2024-02-26.json": "5afc4dcd571fb64b09de25bfe8a5c3077938c853448c3c9ba101b6055e15e323",
+		"home/ledger/reconcile.jsonl": "45faa5a65c1c2a83b43ba727b580b632cb756da38ff59974f391a405c3949c56",
+		"home/ledger/transactions.jsonl": "967ebc1de840bfe138df5208690a7f770e0f5007173e1d4487c40e29559321a2",
+		"home/series/series.sqlite": "1cb1ca585e17b58f987c24203aa2692fb2fc22a6fe1e0221f4aeab4492af5eac"
+	},
+	"content": {
+		"series": [
+			{
+				"id": "coinbase:BTC-USD:close",
+				"source": "coinbase",
+				"rows": 2248
+			},
+			{
+				"id": "coinbase:BTC-USD:open",
+				"source": "coinbase",
+				"rows": 2249
+			},
+			{
+				"id": "coinbase:ETH-USD:close",
+				"source": "coinbase",
+				"rows": 2248
+			},
+			{
+				"id": "coinbase:ETH-USD:open",
+				"source": "coinbase",
+				"rows": 2249
+			},
+			{
+				"id": "fred:CPIAUCSL",
+				"source": "fred",
+				"rows": 313
+			},
+			{
+				"id": "fred:DGS10",
+				"source": "fred",
+				"rows": 1539
+			},
+			{
+				"id": "fred:FEDFUNDS",
+				"source": "fred",
+				"rows": 73
+			},
+			{
+				"id": "fred:FRGEXPUSM649NCIS",
+				"source": "fred",
+				"rows": 74
+			},
+			{
+				"id": "fred:PAYEMS",
+				"source": "fred",
+				"rows": 454
+			},
+			{
+				"id": "fred:UNRATE",
+				"source": "fred",
+				"rows": 124
+			},
+			{
+				"id": "yahoo:BND:close_raw",
+				"source": "yahoo",
+				"rows": 1547
+			},
+			{
+				"id": "yahoo:BND:dividend_raw",
+				"source": "yahoo",
+				"rows": 73
+			},
+			{
+				"id": "yahoo:BND:open_raw",
+				"source": "yahoo",
+				"rows": 1548
+			},
+			{
+				"id": "yahoo:BND:split",
+				"source": "yahoo",
+				"rows": 0
+			},
+			{
+				"id": "yahoo:HD:close_raw",
+				"source": "yahoo",
+				"rows": 1547
+			},
+			{
+				"id": "yahoo:HD:dividend_raw",
+				"source": "yahoo",
+				"rows": 24
+			},
+			{
+				"id": "yahoo:HD:open_raw",
+				"source": "yahoo",
+				"rows": 1548
+			},
+			{
+				"id": "yahoo:HD:split",
+				"source": "yahoo",
+				"rows": 0
+			},
+			{
+				"id": "yahoo:JBHT:close_raw",
+				"source": "yahoo",
+				"rows": 1547
+			},
+			{
+				"id": "yahoo:JBHT:dividend_raw",
+				"source": "yahoo",
+				"rows": 25
+			},
+			{
+				"id": "yahoo:JBHT:open_raw",
+				"source": "yahoo",
+				"rows": 1548
+			},
+			{
+				"id": "yahoo:JBHT:split",
+				"source": "yahoo",
+				"rows": 0
+			},
+			{
+				"id": "yahoo:JNJ:close_raw",
+				"source": "yahoo",
+				"rows": 1547
+			},
+			{
+				"id": "yahoo:JNJ:dividend_raw",
+				"source": "yahoo",
+				"rows": 25
+			},
+			{
+				"id": "yahoo:JNJ:open_raw",
+				"source": "yahoo",
+				"rows": 1548
+			},
+			{
+				"id": "yahoo:JNJ:split",
+				"source": "yahoo",
+				"rows": 0
+			},
+			{
+				"id": "yahoo:JPM:close_raw",
+				"source": "yahoo",
+				"rows": 1547
+			},
+			{
+				"id": "yahoo:JPM:dividend_raw",
+				"source": "yahoo",
+				"rows": 25
+			},
+			{
+				"id": "yahoo:JPM:open_raw",
+				"source": "yahoo",
+				"rows": 1548
+			},
+			{
+				"id": "yahoo:JPM:split",
+				"source": "yahoo",
+				"rows": 0
+			},
+			{
+				"id": "yahoo:KO:close_raw",
+				"source": "yahoo",
+				"rows": 1547
+			},
+			{
+				"id": "yahoo:KO:dividend_raw",
+				"source": "yahoo",
+				"rows": 24
+			},
+			{
+				"id": "yahoo:KO:open_raw",
+				"source": "yahoo",
+				"rows": 1548
+			},
+			{
+				"id": "yahoo:KO:split",
+				"source": "yahoo",
+				"rows": 0
+			},
+			{
+				"id": "yahoo:PG:close_raw",
+				"source": "yahoo",
+				"rows": 1547
+			},
+			{
+				"id": "yahoo:PG:dividend_raw",
+				"source": "yahoo",
+				"rows": 25
+			},
+			{
+				"id": "yahoo:PG:open_raw",
+				"source": "yahoo",
+				"rows": 1548
+			},
+			{
+				"id": "yahoo:PG:split",
+				"source": "yahoo",
+				"rows": 0
+			},
+			{
+				"id": "yahoo:VTI:close_raw",
+				"source": "yahoo",
+				"rows": 1547
+			},
+			{
+				"id": "yahoo:VTI:dividend_raw",
+				"source": "yahoo",
+				"rows": 24
+			},
+			{
+				"id": "yahoo:VTI:open_raw",
+				"source": "yahoo",
+				"rows": 1548
+			},
+			{
+				"id": "yahoo:VTI:split",
+				"source": "yahoo",
+				"rows": 0
+			},
+			{
+				"id": "yahoo:VXUS:close_raw",
+				"source": "yahoo",
+				"rows": 1547
+			},
+			{
+				"id": "yahoo:VXUS:dividend_raw",
+				"source": "yahoo",
+				"rows": 24
+			},
+			{
+				"id": "yahoo:VXUS:open_raw",
+				"source": "yahoo",
+				"rows": 1548
+			},
+			{
+				"id": "yahoo:VXUS:split",
+				"source": "yahoo",
+				"rows": 0
+			},
+			{
+				"id": "yahoo:WMT:close_raw",
+				"source": "yahoo",
+				"rows": 1547
+			},
+			{
+				"id": "yahoo:WMT:dividend_raw",
+				"source": "yahoo",
+				"rows": 24
+			},
+			{
+				"id": "yahoo:WMT:open_raw",
+				"source": "yahoo",
+				"rows": 1548
+			},
+			{
+				"id": "yahoo:WMT:split",
+				"source": "yahoo",
+				"rows": 1
+			},
+			{
+				"id": "yahoo:XOM:close_raw",
+				"source": "yahoo",
+				"rows": 1547
+			},
+			{
+				"id": "yahoo:XOM:dividend_raw",
+				"source": "yahoo",
+				"rows": 25
+			},
+			{
+				"id": "yahoo:XOM:open_raw",
+				"source": "yahoo",
+				"rows": 1548
+			},
+			{
+				"id": "yahoo:XOM:split",
+				"source": "yahoo",
+				"rows": 0
+			}
+		],
+		"news": {
+			"sec_edgar": 18
+		},
+		"calendar": 0
+	}
+}

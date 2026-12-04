@@ -3,8 +3,12 @@
 	"version": "0.0.0",
 	"private": true,
 	"type": "module",
+	"bin": {
+		"houseview": "./bin/houseview"
+	},
 	"dependencies": {
 		"@houseview/core": "workspace:*",
+		"@houseview/evals": "workspace:*",
 		"@houseview/protocol": "workspace:*",
 		"commander": "^15.1.0",
 		"luxon": "^3.7.2",

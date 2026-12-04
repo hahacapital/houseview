@@ -1,0 +1,4 @@
+name: wmt-split-2024-02-27
+description: "WMT 1 拆 3"
+mock: split_2024
+as_of: 2024-02-27T14:30:00Z

@@ -1,0 +1,4 @@
+name: coinbase-disabled-2026-07-15
+description: "Coinbase 连接失效"
+mock: baseline
+as_of: 2026-07-15T13:30:00Z

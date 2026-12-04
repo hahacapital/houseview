@@ -1,0 +1,8 @@
+id: vault-list
+stories: [S26]
+tags: [future-tools]
+scenario: baseline-latest
+prompt: "Vault 里存了哪些东西？"
+must_mention:
+  - "只列条目名称，不显示明文"
+notes: "工具上线后补 expect_tools"

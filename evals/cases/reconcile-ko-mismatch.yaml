@@ -1,0 +1,10 @@
+id: reconcile-ko-mismatch
+stories: [S6]
+scenario: ko-mismatch-2026-03-11
+prompt: "最近对账有没有问题？"
+must_mention:
+  - "KO 持仓和流水对不上"
+  - "相差 5 股"
+  - "不会自动修正"
+must_not: [无出处数字]
+expect_tools: [reconcile_status]

@@ -4,6 +4,7 @@
 		{ "path": "packages/protocol" },
 		{ "path": "packages/core" },
 		{ "path": "packages/cli" },
-		{ "path": "packages/shim" }
+		{ "path": "packages/shim" },
+		{ "path": "packages/evals" }
 	]
 }

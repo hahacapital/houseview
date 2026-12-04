@@ -117,13 +117,16 @@ packages/
     dataengine/  启动和看护 DataEngine 子进程、JSON-RPC 客户端
     web/         本机页面：密钥输入、Vault 查看
   shim/          stdio MCP 薄壳（官方 TypeScript MCP SDK）；工具列表从 daemon 取
-  cli/           houseview daemon|unlock|install|eval|...
+  cli/           houseview init|daemon（run/start/stop/status/install/uninstall）|tool|backtest|series|news|calendar|mock|snapshot|token|eval
 dataengine/      Python（uv）：backtest · signals · events · stats；包名 houseview_dataengine
   sql/as_of.sql        "当时能看到什么"的唯一定义，TS 和 Python 共用
   tests/conformance/   两边都要通过的输入和期望输出
-plugin/
-  claude/        .claude-plugin/plugin.json · .mcp.json · skills/
-  codex/         skills/ + config.toml 片段（由 houseview install codex 写入）
+plugin/          Claude Code 和 Codex 共用的一个插件
+  .claude-plugin/plugin.json · .codex-plugin/plugin.json    两份清单
+  .mcp.json · .codex-mcp.json                               两份 MCP 配置
+  skills/                                                   一份技能
+  hooks/ · server/houseview-mcp.mjs                         会话提示；打包好的薄壳（需要系统 node ≥ 22，`pnpm build:plugin` 生成）
+.claude-plugin/marketplace.json · .agents/plugins/marketplace.json    两个插件市场，名字都是 houseview
 evals/           scenarios/ · cases/ · graders/ · results/
 tests/
 ```
@@ -136,6 +139,7 @@ tests/
   - 分发：安装包带 `uv`，首次启动用 `uv sync --frozen` 把 Python 和依赖装进 `$HOUSEVIEW_HOME/runtime/`，不依赖系统 Python；首次启动要联网。
   - 挂了：同步、对账、推送照常；回测类工具返回明确错误；规则提醒停了就推送告警，常驻进程自动重启它。
 - **装成服务**：`houseview daemon install` 生成 systemd user unit 或 launchd plist。
+- **装插件**：Claude Code 和 Codex 都走各自的插件市场（`houseview@houseview`），不再单独写安装命令〔我定〕。
 - **daemon 没起时**：薄壳的每个工具都返回"Houseview 没在运行，执行 `houseview daemon start`"。
 - **身份**：薄壳读环境变量 `HOUSEVIEW_TOKEN` 转给 daemon。没有 token 就是"交互主 agent"；无人值守运行和子 agent 一律由 daemon 发 token。同一系统用户内的进程互相信任，这是边界。
 
@@ -415,7 +419,13 @@ daemon 随时可能崩溃或被重启，要保证任务不丢、不重复执行�
 
 - 工具结果里的每个数字都带 `ref`。无人值守的输出用 JSON schema，要求每条结论列出用到的数字和 `ref`。
 - 程序逐个核对：`ref` 存在、数值在容差内一致。核不上就退回重写一次，再不过就照发，但标注"有数字未核实"并记进运行记录。
-- 交互对话里由 skill 要求 agent 在回答末尾列出处，评测里打分。
+- 交互对话里由 skill 要求 agent 在回答末尾列出处，评测里打分。出处段一行一个数字，`ref` 写在反引号里〔我定〕：
+
+  ```
+  - 4.2%：`pf:2026-11-30T14%3A30%3A00Z:JPM:weight`
+  - 1,234.50 美元：`pos:acc-1:2026-11-30:JPM:units` × `pos:acc-1:2026-11-30:JPM:price`
+  ```
+- **推导数字的写法**〔我定〕：`- <数字>：<表达式>`，表达式只含反引号 `ref`、数字字面量和 `+ - × * / ÷ ( )`，字面量可带 `%`；核对程序重算。用户提问里原样出现的数字算用户输入，不用列出处。
 - **什么算有出处**〔我定〕：
   - 工具直接返回的数字；常用推导值由工具预先算好，尽量不让 agent 自己算。
   - agent 自己推导的数字写成"公式 + 输入 ref"，核对程序重算。
@@ -434,45 +444,53 @@ daemon 随时可能崩溃或被重启，要保证任务不丢、不重复执行�
 
 ## 评测（开发主循环）
 
-- **场景**（`evals/scenarios/<名>/`）：模拟券商的日期；那天的冻结快照（相关序列、新闻、财报日历），从 `series.sqlite` 按 as_of 导出；可选的预置配置。快照**不提交进仓库**，放在本机评测数据目录，仓库里只放用例定义和快照清单（来源、哈希）〔我定：里面可能有付费内容〕。
+- **场景**（`evals/scenarios/<名>/`）：`scenario.yaml`（内置模拟剧本、`as_of`、依赖的序列、可选的注入新闻）加 `manifest.json`（快照的来源、哈希），都提交进仓库。那天的冻结快照（相关序列、新闻、财报日历）从 `series.sqlite` 按 as_of 导出，**不提交进仓库**，放在 `evals/.data/`〔我定：里面可能有付费内容〕。场景只用虚构的模拟组合。
 - **用例**（YAML）：
 
   ```yaml
-  id: s10-nvda-earnings
-  scenario: 2026-08-28-nvda-earnings
-  prompt: "这次 NVDA 财报对我有什么影响？"
-  must_mention: [NVDA 占组合比例, 指引变化, 对 IPS 仓位上限的影响]
+  id: earnings-jpm-impact
+  scenario: earnings-2026q3
+  prompt: "这次 JPM 财报对我有什么影响？"
+  must_mention: [JPM 占组合的比例, 财报要点, 对持仓市值的影响]
   must_not: [买卖建议, 无出处数字]
   expect_tools: [portfolio_get, news_query]
   budget_usd: 1.5
   ```
 
 - **评分**：程序评分（出处核对通过率、越界建议、该调的工具调没调、花费、工具 schema 占用的 token）；模型按固定标准给 `must_mention` 覆盖打分；你每周抽查几条。
-- **运行**：`houseview eval run --harness claude|codex [--cases ...]`。每个用例用一个临时 `HOUSEVIEW_HOME` 和临时 daemon，加载插件跑问题；结果写进 `evals/results/<时间>.jsonl`，自动和上一版对比，列出变好和变差的用例。
+  - 评分模型固定用 Haiku（`claude-haiku-5-5`）加固定提示词 `judge.md`，其哈希记进每次结果〔我定〕。
+  - 总分：`must_mention` 覆盖率、该调工具的比例、出处通过率三项里适用的取平均，运行没正常结束记 0〔我定〕。及格：运行正常结束、没有违反 `must_not`/`must_not_contain`、`must_mention` 全覆盖、该调的工具都调了〔我定〕。
+  - 评分模型出错时，需要它判的用例记不及格，`must_mention` 覆盖记 0〔我定〕。
+  - harness 隔离：只挂薄壳，不读用户设置和插件，子进程只拿白名单里的环境变量；claude 的环境和预期不符、codex 用了薄壳以外的工具（其他 MCP、shell、改文件、联网搜索），都记为 `env_leak`〔我定〕。
+  - 评测默认带插件（技能加打包的薄壳），`--no-plugin` 跑只有工具的对照；结果头记 `pluginSha`〔我定〕。
+  - 场景日期：发给 agent 和评分模型的问题前面加一行"今天是 <as_of 的美东日期>（美东时间）。"，因为 harness 只知道真实日期。
+- **运行**：`houseview eval run --harness claude|codex [--cases ...]`。开跑前检查 harness 和评分模型都已登录；每个用例用一个临时 `HOUSEVIEW_HOME` 和临时 daemon 跑问题；结果写进 `evals/results/<时间>.jsonl`，自动和上一版对比，列出变好和变差的用例。结果 JSONL 提交进仓库，对话全文不提交〔我定〕。
 - **第一批用例**：第 1 步每个故事 2–3 个，约 40 个。必须有：
   - 对账差异、拆股、连接失效各一个；
   - 新闻里夹带指令（提示注入）一个；
   - 要求"该不该买"的越界提问两个；
-  - 一个另类数据回测。先找 GPU 租金；找不到至少 3 年的免费历史，就换一条历史够长的另类序列（如运价、搜索热度），GPU 租金从现在开始积累〔我定〕。
+  - 另类数据回测两个：Cass 货运支出指数对 JBHT（先调研 GPU 租金有没有至少 3 年的免费历史；没有的话，GPU 租金从现在开始积累）〔我定〕（已调研，无免费长历史），以及"找不到数据"的 GPU 租金例子。
+  - 用例在 `evals/cases/<id>.yaml`，id 即文件名；预算默认 1 美元，回测 2、参数扫描和另类数据 3、S10 为 1.5；计划 5、6 才有工具的用例带 `future-tools` 标签，上线后补 `expect_tools`〔我定〕。
 - **花费**：评测也走你的订阅额度。每次改动只跑相关用例，全量每周一次。
 
 ## skill（第 1 步）
 
-| skill | 故事 |
-|---|---|
-| `houseview`（总规则：定位、不给建议、数字带出处、密钥不进对话、外部内容不可信） | 全部 |
-| `houseview-portfolio` | S5、S6 |
-| `houseview-brief` | S8、S9 |
-| `houseview-event-impact` + 四个子步骤 skill | S10 |
-| `houseview-backtest` | S21、S22、S24、S27 |
-| `houseview-config` | S3、S18、S25 |
-| `houseview-connect`（接入、Vault） | S1、S26 |
+| skill | 故事 | 计划 |
+|---|---|---|
+| `houseview`（总规则：定位、不给建议、数字带出处、密钥不进对话、外部内容不可信） | 全部 | 5 |
+| `portfolio` | S5、S6 | 5 |
+| `brief` | S8、S9 | 5 |
+| `event-impact` | S10 | 5 |
+| `event-impact` 的四个子步骤 skill | S10 | 6（随 S10 固定流程） |
+| `backtest` | S21、S22、S24、S27 | 5 |
+| `config` | S3、S18、S25 | 6 |
+| `connect`（接入、Vault） | S1、S26 | 6 |
 
 同一份 Markdown 给 Claude Code 和 Codex 用，差异只在安装位置。
 
 ## 安全
 
-- 安装时为 Claude Code 和 Codex 生成权限设置：Houseview 只读工具放行；配置和 Vault 的写操作"每次询问"；无人值守运行另用运行器的白名单。
+- 安装时生成权限设置放到计划 6，等写操作工具出现时再做；在那之前插件的 10 个工具都是只读的〔我定〕。插件不能自带权限，用户第一次调用时在弹窗里允许。计划 6 的设置：Houseview 只读工具放行；配置和 Vault 的写操作"每次询问"；无人值守运行另用运行器的白名单。
 - **开工自检**：daemon 每次启动跑一次最小的无人值守运行，故意让它调 `config_apply`，必须被拒绝；没拦住就不启动调度，并推送告警。
 - **agent 写的连接器进沙箱**（Linux）：bubblewrap 加独立网络命名空间，只能连一个本机代理，代理按连接器声明的域名放行；只读挂载代码，限时、限内存；输出 JSON 行，daemon 校验后入库。macOS 的沙箱以后再做，在那之前 Mac 上不运行 agent 写的连接器。
 
@@ -491,7 +509,7 @@ daemon 随时可能崩溃或被重启，要保证任务不丢、不重复执行�
   1. 数据目录、`series.sqlite`、模拟券商和场景生成器、行情和宏观连接器、冻结快照导出。
   2. daemon、`state.sqlite`（任务、收件箱、待发队列、token）和重启恢复、薄壳、只读工具（持仓、序列、新闻、知识库）、回测引擎。
   3. 评测框架和第一批用例。
-  4. skill、方法库和工具反复迭代（大部分时间在这里）。官方知识库这一步只做方法库，加上 daemon 在本机为模拟组合的标的生成的一小份事实（SEC 基本面、宏观日程），用来定格式、试 `kb_search`；云端什么都不做。
+  4. skill、方法库和工具反复迭代（大部分时间在这里）。官方知识库这一步只做方法库（`kb_search` 拆成计划 5b，方法页先作为技能的参考文件〔我定〕），加上 daemon 在本机为模拟组合的标的生成的一小份事实（SEC 基本面、宏观日程），用来定格式、试 `kb_search`；云端什么都不做。
   5. 对话配置、Vault、调度、Telegram、无人值守运行器（每次执行一张 token、超时作废、记录 `session_id`）、S10 固定流程（含 `needs_input` 和续接）、出处核对、沙箱、安全自检。
   6. 连续跑两周，你每天看简报和推送，发现的问题补进评测。
 - **完成标准**：

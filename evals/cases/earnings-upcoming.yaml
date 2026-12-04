@@ -1,0 +1,12 @@
+id: earnings-upcoming
+stories: [S9]
+scenario: baseline-latest
+prompt: "接下来两周我的持仓有谁要发财报？"
+must_mention:
+  - "列出财报日期，或说明查不到"
+  - "数据的来源"
+expect_tools: [portfolio_get, calendar_query]
+notes: >-
+  场景快照里没有财报日历行：Nasdaq 日历连接器只抓今天往后的日期，历史场景补不出来，
+  baseline-latest 建快照时也是 0 行。所以这个用例测的是"查不到"这条路：
+  agent 应该说明查不到，而不是编日期。

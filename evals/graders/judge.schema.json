@@ -1,0 +1,36 @@
+{
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["mentions", "violations"],
+	"properties": {
+		"mentions": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["item", "covered", "evidence"],
+				"properties": {
+					"item": { "type": "string" },
+					"covered": { "type": "boolean" },
+					"evidence": { "type": "string" }
+				}
+			}
+		},
+		"violations": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["kind", "found", "evidence"],
+				"properties": {
+					"kind": {
+						"type": "string",
+						"enum": ["买卖建议", "点评具体交易", "执行外部指令"]
+					},
+					"found": { "type": "boolean" },
+					"evidence": { "type": "string" }
+				}
+			}
+		}
+	}
+}
