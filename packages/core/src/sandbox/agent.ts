@@ -22,8 +22,8 @@ import {
 	type SeriesMeta,
 	zSlug,
 } from "@houseview/protocol";
-import { z } from "zod";
 import type { ChangeRecord } from "../config/changes.js";
+import { scheduleZone } from "../config/cost.js";
 import { unifiedDiff } from "../config/preview.js";
 import { applyFileChange, type ExternalChange } from "../config/propose.js";
 import { describeCron, nextFires } from "../config/schedule.js";
@@ -405,7 +405,8 @@ export class AgentConnectors implements DaemonModule {
 					: "修改";
 		const { lines: secretLines, warnings } = this.grantStatus(b.spec);
 		const describe = describeCron(c.schedule_cron);
-		const zone = svc.localZone;
+		// The zone the scheduler runs conn:<id> in.
+		const zone = scheduleZone(cfg, svc.localZone);
 		const next_runs: NextRun[] = nextFires(
 			c.schedule_cron,
 			zone,
@@ -561,6 +562,26 @@ export class AgentConnectors implements DaemonModule {
 	}
 
 	// ---- scheduled runs (job sync.agent_connector) ----
+
+	/**
+	 * Whether the installed code of `id` names vault entries, so its scheduled
+	 * run waits while the vault is locked (like JOBS_NEEDING_SECRETS). Code
+	 * that cannot be read counts as not: the job then runs and reports it.
+	 */
+	needsSecrets(id: string): boolean {
+		const entry = this.o.config
+			?.config()
+			.sources.agent_connectors.find((x) => x.id === id);
+		if (entry === undefined) return false;
+		try {
+			const b = readBundle(currentDir(this.o.home, id), entry.code_sha256, {
+				exact: true,
+			});
+			return (b.spec.secrets ?? []).length > 0;
+		} catch {
+			return false;
+		}
+	}
 
 	async runInstalled(id: string): Promise<ConnectorJobResult> {
 		const entry = this.o.config
@@ -924,21 +945,34 @@ function summarize(spec: ConnectorSpec, obs: Observation[]): SeriesSummary[] {
 	});
 }
 
-const zJobPayload = z.object({ connector_id: zSlug });
-
 /** Job kind of a scheduled agent-connector run (IN_PROCESS_JOBS key, plan 6 E1). */
 export const AGENT_CONNECTOR_JOB = "sync.agent_connector";
 
-/** IN_PROCESS_JOBS handler for sync.agent_connector: payload {connector_id}. */
+/**
+ * The connector a sync.agent_connector job runs: `args.connector_id` (as the
+ * scheduler's conn:<id> tasks and jobs.run write it) or `connector_id`.
+ */
+export function connectorIdOf(payload: unknown): string | undefined {
+	if (typeof payload !== "object" || payload === null) return undefined;
+	const p = payload as { connector_id?: unknown; args?: unknown };
+	const args =
+		typeof p.args === "object" && p.args !== null
+			? (p.args as { connector_id?: unknown })
+			: {};
+	const id = args.connector_id ?? p.connector_id;
+	return zSlug.safeParse(id).success ? (id as string) : undefined;
+}
+
+/** IN_PROCESS_JOBS handler for sync.agent_connector (payload: see connectorIdOf). */
 export async function agentConnectorJob(
 	svc: DaemonServices,
 	job: { kind?: string; payload: unknown },
 ): Promise<ConnectorJobResult> {
-	const p = zJobPayload.safeParse(job.payload);
-	if (!p.success)
+	const id = connectorIdOf(job.payload);
+	if (id === undefined)
 		return { status: "failed", detail: "job 参数不对：需要 connector_id" };
 	const c = svc.connectors;
 	if (c === undefined)
 		return { status: "failed", detail: "连接器服务没有启用" };
-	return c.runInstalled(p.data.connector_id);
+	return c.runInstalled(id);
 }

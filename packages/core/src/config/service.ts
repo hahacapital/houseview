@@ -329,7 +329,7 @@ export class ConfigService implements DaemonModule {
 				next_runs = this.nextRuns(
 					change.item.id,
 					change.item.schedule_cron,
-					this.localZone,
+					scheduleZone(after, this.localZone),
 					3,
 				);
 		} else {
