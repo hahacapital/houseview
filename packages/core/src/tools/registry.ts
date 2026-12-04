@@ -16,6 +16,7 @@ import { CONFIG_HANDLERS } from "./config.js";
 import { CONNECTORS_HANDLERS } from "./connectors.js";
 import {
 	type HandlerTable,
+	TokenEnded,
 	ToolArgError,
 	type ToolCaller,
 	type ToolContext,
@@ -29,12 +30,14 @@ import { VAULT_HANDLERS } from "./vault.js";
 
 export type ToolErrorCode =
 	| "unknown_tool"
+	| "unauthorized"
 	| "forbidden"
 	| "invalid_args"
 	| "failed";
 
 const RPC_CODES: Record<ToolErrorCode, number> = {
 	unknown_tool: RPC_ERR.method,
+	unauthorized: RPC_ERR.unauthorized,
 	forbidden: RPC_ERR.forbidden,
 	invalid_args: RPC_ERR.params,
 	failed: RPC_ERR.toolFailed,
@@ -87,7 +90,7 @@ export async function callTool(
 	name: string,
 	rawArgs: unknown,
 	scopes: Scope[] | "all",
-	caller: { client?: string } = {},
+	caller: Omit<ToolCaller, "scopes"> = {},
 ): Promise<unknown> {
 	const spec = findToolSpec(name);
 	const handler = Object.hasOwn(HANDLERS, name) ? HANDLERS[name] : undefined;
@@ -97,7 +100,7 @@ export async function callTool(
 	// tampered to include a main-only group still gets nothing.
 	if (scopes !== "all" && (spec.mainOnly || !scopes.includes(spec.scope)))
 		throw new ToolError("forbidden", forbiddenMessage(name));
-	const who: ToolCaller = { scopes, client: caller.client };
+	const who: ToolCaller = { ...caller, scopes };
 	const parsed = spec.input.safeParse(rawArgs ?? {});
 	if (!parsed.success)
 		throw new ToolError("invalid_args", issuesMessage(parsed.error));
@@ -108,6 +111,7 @@ export async function callTool(
 		if (e instanceof ToolArgError)
 			throw new ToolError("invalid_args", e.message);
 		if (e instanceof ToolFailed) throw new ToolError("failed", e.message);
+		if (e instanceof TokenEnded) throw new ToolError("unauthorized", e.message);
 		if (e instanceof DataEngineUnavailable)
 			throw new ToolError("failed", `DataEngine 不可用：${e.reason}`);
 		if (e instanceof DataEngineError) {
