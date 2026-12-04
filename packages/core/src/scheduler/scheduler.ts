@@ -8,7 +8,7 @@ import {
 } from "@houseview/protocol";
 import type { DateTime } from "luxon";
 import { COST_JOB_KIND, scheduleZone } from "../config/cost.js";
-import { firesBetween } from "../config/schedule.js";
+import { checkCron, firesBetween } from "../config/schedule.js";
 import { defaultsFor } from "../config/store.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
 import {
@@ -22,6 +22,7 @@ import {
 	type JobResult,
 } from "../jobs/registry.js";
 import type { SyncDeps } from "../jobs/sync.js";
+import { AGENT_CONNECTOR_JOB, connectorIdOf } from "../sandbox/agent.js";
 import { EnvSecretProvider } from "../secrets.js";
 import type { InboxRow } from "../state/queues.js";
 import type { Job } from "../state/store.js";
@@ -37,6 +38,13 @@ export const SCHEDULER_TICK_MS = 15_000;
 export const JOBS_RUN_TIMEOUT_MS = 10 * 60_000;
 /** A gap longer than this is treated as this long when looking for missed fires. */
 const MAX_GAP_DAYS = 8;
+/** Task id prefix of an installed agent connector; never collides with slugs or "sys:". */
+export const CONNECTOR_TASK_PREFIX = "conn:";
+/**
+ * Catch-up window of a connector run. A run fetches from the last stored
+ * observation, so one late run after downtime is harmless and fills the gap.
+ */
+export const CONNECTOR_CATCHUP_MINUTES = 24 * 60;
 
 const LAST_TICK = "scheduler:last_tick";
 const TASK_SIGS = "scheduler:tasks";
@@ -137,6 +145,8 @@ export class Scheduler implements DaemonModule {
 	private closed = false;
 	private waitingVault = false;
 	private unsubscribe: (() => void) | undefined;
+	/** `<connector>|<cron>` already logged as invalid, so a bad cron is logged once. */
+	private readonly badCrons = new Set<string>();
 
 	constructor(
 		private readonly svc: DaemonServices,
@@ -168,7 +178,7 @@ export class Scheduler implements DaemonModule {
 		return scheduleZone(cfg, this.svc.config?.localZone ?? machineZone());
 	}
 
-	/** System timers plus the enabled schedules.yaml items. */
+	/** System timers, the enabled schedules.yaml items and installed agent connectors. */
 	tasks(cfg = this.config()): Task[] {
 		const zone = this.scheduleZone(cfg);
 		const sys: Task[] = SYSTEM_SCHEDULE.map((t) => ({
@@ -195,7 +205,45 @@ export class Scheduler implements DaemonModule {
 					args: s.args,
 				},
 			}));
-		return [...sys, ...user];
+		return [...sys, ...user, ...this.connectorTasks(cfg, zone)];
+	}
+
+	/**
+	 * One task per enabled sources.yaml agent connector, on its schedule_cron
+	 * in the schedules zone. A cron the scheduler cannot parse skips that
+	 * connector (logged once) instead of failing every tick.
+	 */
+	private connectorTasks(cfg: ConfigSnapshot, zone: string): Task[] {
+		const out: Task[] = [];
+		for (const c of cfg.sources.agent_connectors) {
+			if (!c.enabled) continue;
+			try {
+				checkCron(c.schedule_cron);
+			} catch (e) {
+				const k = `${c.id}|${c.schedule_cron}`;
+				if (!this.badCrons.has(k)) {
+					this.badCrons.add(k);
+					this.log({
+						task: `${CONNECTOR_TASK_PREFIX}${c.id}`,
+						error: `连接器 ${c.id} 的 schedule_cron 无效，不会定时运行：${e instanceof Error ? e.message : String(e)}`,
+					});
+				}
+				continue;
+			}
+			const id = `${CONNECTOR_TASK_PREFIX}${c.id}`;
+			out.push({
+				id,
+				cron: c.schedule_cron,
+				tz: zone,
+				catchupMinutes: CONNECTOR_CATCHUP_MINUTES,
+				payload: {
+					task: id,
+					job: AGENT_CONNECTOR_JOB,
+					args: { connector_id: c.id },
+				},
+			});
+		}
+		return out;
 	}
 
 	/** Register the handler for an inbox source another part writes (D2: "telegram"). */
@@ -254,6 +302,14 @@ export class Scheduler implements DaemonModule {
 	/** Whether brief / event_wake runs can start (part F wired in). */
 	runnerAvailable(): boolean {
 		return this.runner() !== undefined;
+	}
+
+	/** Whether `job` reads vault secrets, so must wait while the vault is locked. */
+	private needsSecrets(job: Job): boolean {
+		if (JOBS_NEEDING_SECRETS.has(job.kind)) return true;
+		if (job.kind !== AGENT_CONNECTOR_JOB) return false;
+		const id = connectorIdOf(job.payload);
+		return id !== undefined && this.svc.connectors?.needsSecrets(id) === true;
 	}
 
 	private vaultBlocks(): boolean {
@@ -400,7 +456,10 @@ export class Scheduler implements DaemonModule {
 					st.enqueueJob({
 						kind: p.job,
 						key: row.eventKey,
-						payload: { fire: p.fire },
+						payload: {
+							fire: p.fire,
+							...(p.args !== undefined && { args: p.args }),
+						},
 						maxAttempts: JOB_MAX_ATTEMPTS[p.job] ?? DEFAULT_MAX_ATTEMPTS,
 					});
 				}
@@ -447,7 +506,7 @@ export class Scheduler implements DaemonModule {
 			const nb = st.kvGet(notBeforeKey(job.id));
 			if (nb !== null && nb > isoUtc(now)) continue;
 			if (this.jobs[job.kind] !== undefined) {
-				if (JOBS_NEEDING_SECRETS.has(job.kind) && this.vaultBlocks()) {
+				if (this.vaultBlocks() && this.needsSecrets(job)) {
 					this.waitForVault();
 					continue;
 				}
