@@ -56,6 +56,18 @@ function book(close: string): Round {
 	]);
 }
 
+/** The book step with its own summary (and notes), and the claims it lists. */
+function bookSays(
+	summary: string,
+	claims: unknown[] = [],
+	note = "按当前股数估算",
+): Round {
+	return ok(
+		{ summary, positions: [{ symbol: "NVDA", held: true, note }] },
+		claims,
+	);
+}
+
 /** The macro step with a number in its claim's text that it does not list. */
 const macroUncited = ok(DATA.macro, [
 	{ text: "联邦基金利率在 4.5% 上方", numbers: [] },
@@ -310,5 +322,193 @@ describe("workflow provenance", () => {
 			rewritten: true,
 		});
 		expect(runsOf(t, "book")[0].prompt).toContain("NVDA 收盘 145.25 美元");
+	});
+
+	describe("numbers in the steps' data texts (what the push and workflow_wait show)", () => {
+		test("a number in book's summary that no claim lists gets the rewrite; fixed, there is no warning", async () => {
+			const t = env({
+				stock: [stock("145.25")],
+				book: [
+					bookSays("NVDA 占组合 4.2%，影响有限"),
+					bookSays("NVDA 在组合里占比不大，影响有限"),
+				],
+			});
+			const runId = t.coordinator.startWorkflow(
+				"event_impact",
+				{ event: "NVDA 财报" },
+				"schedule",
+			);
+			expect(await t.drive(runId)).toBe("succeeded");
+			const [first, second] = runsOf(t, "book");
+			expect(resumeOf(first)).toBeUndefined();
+			expect(resumeOf(second)).toBe("sess-book-1");
+			expect(second.prompt).toContain("步骤：book");
+			expect(second.prompt).toContain("data.summary「4.2%」：没有出处");
+			const p = meta(t, runId).provenance;
+			expect(p).toMatchObject({ status: "ok", failures: [], rewritten: true });
+			expect(p?.first_failures).toEqual([
+				expect.objectContaining({
+					status: "missing_ref",
+					value: "4.2%",
+					where: expect.stringContaining("book"),
+				}),
+			]);
+			expect(t.push.sent).toHaveLength(1);
+			expect(t.push.sent[0]?.message.body).toBe(
+				"NVDA 在组合里占比不大，影响有限",
+			);
+		});
+
+		test("still unlisted after the rewrite: the warning counts it with the other steps' failures", async () => {
+			const t = env({
+				stock: [stock("145.25")],
+				macro: [macroUncited, macroUncited],
+				book: [
+					bookSays("NVDA 占组合 4.2%，影响有限"),
+					bookSays("NVDA 占组合 4.2%，影响有限"),
+				],
+			});
+			const runId = t.coordinator.startWorkflow("event_impact", {}, "schedule");
+			expect(await t.drive(runId)).toBe("succeeded");
+			expect(runsOf(t, "book")).toHaveLength(2);
+			const p = meta(t, runId).provenance;
+			expect(p?.status).toBe("unverified");
+			expect(p?.failures.map((f) => [f.status, f.value])).toEqual([
+				["missing_ref", "4.5%"],
+				["missing_ref", "4.2%"],
+			]);
+			expect(p?.failures[1]?.where).toBe(
+				"步骤 book（对组合的影响） data.summary",
+			);
+			const result = t.coordinator.get(runId)?.result;
+			expect(result?.steps.filter((s) => !s.verified).map((s) => s.id)).toEqual(
+				["macro", "book"],
+			);
+			expect(t.push.sent[0]?.message.body).toBe(
+				"NVDA 占组合 4.2%，影响有限\n\n⚠ 有 2 个数字未核实。",
+			);
+			const w = await tool(t, "workflow_wait", {
+				run_id: runId,
+				timeout_sec: 1,
+			});
+			expect(w.result.provenance.failures).toHaveLength(2);
+		});
+
+		test("the same unlisted number in book's claim text and its summary counts once", async () => {
+			const t = env({
+				stock: [stock("145.25")],
+				book: [
+					bookSays("NVDA 占组合 4.2%", [
+						{ text: "NVDA 占组合 4.2%", numbers: [] },
+					]),
+					bookSays("NVDA 占组合 4.2%", [
+						{ text: "NVDA 占组合 4.2%", numbers: [] },
+					]),
+				],
+			});
+			const runId = t.coordinator.startWorkflow("event_impact", {}, "schedule");
+			expect(await t.drive(runId)).toBe("succeeded");
+			expect(meta(t, runId).provenance?.failures).toHaveLength(1);
+			expect(t.push.sent[0]?.message.body).toContain("⚠ 有 1 个数字未核实。");
+		});
+
+		test("dates, years, times and quarters in the summary are not numbers to cite", async () => {
+			const summary =
+				"NVDA 于 2026-12-01 16:30 公布 2026 年 Q3 财报（11 月 30 日预告，12/1 发布），影响有限";
+			const t = env({ stock: [stock("145.25")], book: [bookSays(summary)] });
+			const runId = t.coordinator.startWorkflow("event_impact", {}, "schedule");
+			expect(await t.drive(runId)).toBe("succeeded");
+			expect(runsOf(t, "book")).toHaveLength(1);
+			expect(meta(t, runId).provenance).toMatchObject({
+				status: "ok",
+				failures: [],
+			});
+			expect(t.push.sent[0]?.message.body).toBe(summary);
+		});
+
+		test("book may repeat a number its input steps listed; one nobody listed is flagged", async () => {
+			// 145.25 is in stock's claims (book saw stock's data); 3.1% is in no claim
+			const t = env({
+				stock: [stock("145.25")],
+				book: [
+					bookSays("NVDA 收盘 145.25 美元，较前一日跌 3.1%"),
+					bookSays("NVDA 收盘 145.25 美元"),
+				],
+			});
+			const runId = t.coordinator.startWorkflow("event_impact", {}, "schedule");
+			expect(await t.drive(runId)).toBe("succeeded");
+			const [, second] = runsOf(t, "book");
+			expect(second.prompt).toContain("「3.1%」");
+			expect(second.prompt).not.toContain("「145.25」");
+			expect(meta(t, runId).provenance).toMatchObject({
+				status: "ok",
+				rewritten: true,
+			});
+			expect(meta(t, runId).provenance?.first_failures).toHaveLength(1);
+		});
+
+		test("book is given its inputs' listed numbers with their refs, and can compute from them", async () => {
+			const t = env({
+				stock: [stock("145.25")],
+				book: [
+					bookSays("按 2 股估算，NVDA 市值 290.50 美元", [
+						{
+							text: "NVDA 市值 290.50 美元",
+							numbers: [{ value: "290.50", formula: "$1 * 2", inputs: [NVDA] }],
+						},
+					]),
+				],
+			});
+			const runId = t.coordinator.startWorkflow("event_impact", {}, "schedule");
+			expect(await t.drive(runId)).toBe("succeeded");
+			const prompt: string = runsOf(t, "book")[0].prompt;
+			expect(prompt).toContain("前面步骤 claims 里列出的数字和出处");
+			expect(prompt).toContain(
+				JSON.stringify({ stock: [{ value: "145.25", ref: NVDA }] }),
+			);
+			expect(runsOf(t, "book")).toHaveLength(1);
+			expect(meta(t, runId).provenance).toMatchObject({
+				status: "ok",
+				checked: 2,
+				failures: [],
+			});
+		});
+
+		test("every other text of a step's data is checked too, not its refs or tickers", async () => {
+			const t = env({
+				stock: [stock("145.25")],
+				news: [
+					ok({
+						summary: "NVDA 发布季度财报",
+						items: [
+							{
+								title: "NVDA 8-K",
+								ref: "news:sec_edgar:12345678",
+								symbols: ["NVDA"],
+								point: "营收 351 亿美元",
+							},
+						],
+					}),
+				],
+				book: [
+					bookSays("影响有限", [], "持有 1,250 股"),
+					bookSays("影响有限", [], "持有股数见持仓"),
+				],
+			});
+			const runId = t.coordinator.startWorkflow(
+				"event_impact",
+				{},
+				"interactive",
+			);
+			expect(await t.drive(runId)).toBe("succeeded");
+			// an item's point is prose; its ref is not
+			expect(runsOf(t, "news")).toHaveLength(2);
+			expect(runsOf(t, "news")[1].prompt).toContain(
+				"data.items[0].point「351 亿」",
+			);
+			expect(runsOf(t, "news")[1].prompt).not.toContain("12345678");
+			const [, second] = runsOf(t, "book");
+			expect(second.prompt).toContain("data.positions[0].note「1,250」");
+		});
 	});
 });

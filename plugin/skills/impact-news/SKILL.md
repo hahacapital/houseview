@@ -20,5 +20,5 @@ disable-model-invocation: true
 ## 输出
 
 - `status: "ok"`；`data.summary` 两三句话说事件是什么；`data.items` 每条 `{title, ref, symbols, point}`，`ref` 是那条新闻的 ref，`point` 是一句话要点。
-- `claims` 列出要点里每个数字，`ref` 用那条新闻的 ref，数字要和标题或摘要里写的一样。
+- `claims` 列出 summary、标题和要点里的每个数字，`ref` 用那条新闻的 ref，数字要和标题或摘要里写的一样。程序会逐个核对 data 里每段文字（summary、每条的 title 和 point；ref 和 symbols 不算）中的数字：没列在 claims 里的数字算"没有出处"，会被要求重写，仍没有就在推送末尾记成未核实。所以写进去的每个数字都要在 claims 里列出来，列不出出处的数字就不要写。日期、年份、时刻不算。
 - 找不到任何相关新闻时，照实写在 `summary` 里，仍然 `status: "ok"`。

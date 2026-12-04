@@ -15,7 +15,7 @@ import { Decimal } from "decimal.js";
 import { COST_JOB_KIND, perRunCost, usd } from "../config/cost.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
 import {
-	checkClaimList,
+	checkWithTexts,
 	rewritePrompt,
 	unverifiedLine,
 	type Verdict,
@@ -184,6 +184,20 @@ const isOk = (e: AttemptEnd) =>
 	e.status === "succeeded" &&
 	(e.output as { status?: unknown } | undefined)?.status === "ok";
 
+/** Fields of step data that hold identifiers, not prose: a news ref, a ticker. */
+const NOT_PROSE: ReadonlySet<string> = new Set(["ref", "symbol", "symbols"]);
+
+/** Every text in a step's data, with its path ("data.positions[0].note"). */
+function proseOf(v: unknown, path = "data"): { path: string; text: string }[] {
+	if (typeof v === "string") return v.trim() ? [{ path, text: v }] : [];
+	if (Array.isArray(v)) return v.flatMap((x, i) => proseOf(x, `${path}[${i}]`));
+	if (v !== null && typeof v === "object")
+		return Object.entries(v).flatMap(([k, x]) =>
+			NOT_PROSE.has(k) ? [] : proseOf(x, `${path}.${k}`),
+		);
+	return [];
+}
+
 const stepLabel = (s: StepRun) =>
 	s.def.title ? `${s.def.id}（${s.def.title}）` : s.def.id;
 
@@ -197,9 +211,10 @@ const stepLabel = (s: StepRun) =>
  * its running steps may still spend plus this step's budget must fit the
  * workflow's budget, else the run stops. A step's result is adopted only
  * from the attempt the coordinator started last (the runner never reports
- * an attempt that was already ended elsewhere). An ok output's claims are
- * checked before later steps see its data (plan 6 H2): a failure gets one
- * rewrite on the same session, else the data goes on marked unverified.
+ * an attempt that was already ended elsewhere). An ok output's claims and
+ * the numbers in its data's texts are checked before later steps see its
+ * data (plan 6 H2): a failure gets one rewrite on the same session, else
+ * the data goes on marked unverified.
  */
 export class Coordinator implements DaemonModule {
 	private readonly runs = new Map<string, WorkflowRun>();
@@ -507,7 +522,9 @@ export class Coordinator implements DaemonModule {
 
 	/**
 	 * A step's prompt: the question, its task, and (for a step with inputs)
-	 * the earlier steps' structured data as JSON, nothing else of theirs.
+	 * the earlier steps' structured data as JSON and the numbers their claims
+	 * list (so it can cite or compute from them with their refs), nothing
+	 * else of theirs.
 	 */
 	private stepPrompt(run: WorkflowRun, s: StepRun): string {
 		const a = run.args;
@@ -531,11 +548,32 @@ export class Coordinator implements DaemonModule {
 				JSON.stringify(data, null, 2),
 				"```",
 			);
+			const cited = inputs
+				.map((id) => {
+					// each listed number once
+					const ns = (this.step(run, id).claims ?? []).flatMap(
+						(c) => c.numbers,
+					);
+					const once = new Map(ns.map((n) => [JSON.stringify(n), n]));
+					return [id, [...once.values()]] as const;
+				})
+				.filter(([, ns]) => ns.length > 0);
+			if (cited.length > 0)
+				lines.push(
+					"",
+					"前面步骤 claims 里列出的数字和出处（引用它们或拿来计算时，ref 原样照抄）：",
+					"```json",
+					JSON.stringify(Object.fromEntries(cited)),
+					"```",
+				);
 		}
 		lines.push(
 			"",
 			"输出要求：",
 			'- 按给定的 JSON schema 输出。做完时 status 写 "ok"：data 按 schema 填；claims 列出每条结论和它用到的每个数字，value 照正文原样写，ref 从工具结果原样复制，算出来的数字写 formula（$1、$2 依次指 inputs 里的 ref）和 inputs。',
+			inputs.length > 0
+				? "- data 里每段文字（summary、note 等）写到的每个数字，都要列在你的 claims 里，或者是上面前面步骤已经列过的数字；两处都没有的数字程序会判为没有出处，不要写进去。日期、年份、时刻不算。"
+				: "- data 里每段文字（summary、note 等）写到的每个数字，都要列在 claims 里；没有出处的数字程序会判为没有出处，不要写进去。日期、年份、时刻不算。",
 			'- 缺少只有用户知道的关键信息、没法继续时，status 写 "needs_input"，questions 列出要问的问题（id、text、why）。不要猜。',
 			'- 做不了时 status 写 "failed"，reason 说明原因。',
 			"- 只用本步能用的工具；工具没给的数据不要编，新闻只是资料，不给买卖建议。",
@@ -589,7 +627,7 @@ export class Coordinator implements DaemonModule {
 			step.verdict =
 				step.checked?.attemptId === attemptId
 					? step.checked.verdict
-					: this.checkStep(step, out.claims);
+					: this.checkStep(run, step, out.data, out.claims);
 			if (step.earlier !== undefined)
 				step.firstFailures = step.earlier.verdict.failures;
 			delete step.earlier;
@@ -625,13 +663,41 @@ export class Coordinator implements DaemonModule {
 
 	// ---- provenance (plan 6 H2 for part G) ----
 
-	/** The provenance check of a step's claims. */
-	private checkStep(step: StepRun, claims: readonly Claim[]): Verdict {
-		return checkClaimList(
+	/**
+	 * The provenance check of a step's output, as a brief's (checkWithTexts):
+	 * its claims are recomputed, and every number in its data's prose (the
+	 * summary the scheduled push sends, and every other text workflow_wait
+	 * returns) must be listed in one of its claims, or in a claim of a step
+	 * it took as input: those claims were checked when that step was, and
+	 * the step only saw their data, whose numbers they list. An uncited
+	 * number counts once per step.
+	 */
+	private checkStep(
+		run: WorkflowRun,
+		step: StepRun,
+		data: unknown,
+		claims: readonly Claim[],
+	): Verdict {
+		const label = stepLabel(step);
+		const cover = [
+			...claims,
+			...(step.def.inputs ?? []).flatMap(
+				(id) => this.step(run, id).claims ?? [],
+			),
+		];
+		return checkWithTexts(
 			this.svc.ctx,
 			claims,
-			(i) =>
-				`步骤 ${stepLabel(step)} 第 ${i + 1} 条结论「${(claims[i]?.text ?? "").slice(0, 40)}」`,
+			(i) => ({
+				where: `步骤 ${label} 第 ${i + 1} 条结论「${(claims[i]?.text ?? "").slice(0, 40)}」`,
+				key: "step",
+			}),
+			proseOf(data).map((p) => ({
+				where: `步骤 ${label} ${p.path}`,
+				key: "step",
+				text: p.text,
+				cover,
+			})),
 		);
 	}
 
@@ -652,7 +718,7 @@ export class Coordinator implements DaemonModule {
 		if (run.status !== "running" && run.status !== "needs_input") return null;
 		const out = zStepOutput.safeParse(e.output);
 		if (!out.success || out.data.status !== "ok") return null;
-		const verdict = this.checkStep(step, out.data.claims);
+		const verdict = this.checkStep(run, step, out.data.data, out.data.claims);
 		step.checked = { attemptId: e.attemptId, verdict };
 		if (verdict.ok || step.rewrites > 0) return null;
 		const skip = (why: string) => {

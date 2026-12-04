@@ -58,49 +58,61 @@ export function failure(
 	};
 }
 
+/** A text the user sees, checked for numbers no claim lists. */
+export interface ShownText {
+	/** Where the text is, for a failure. */
+	where: string;
+	/**
+	 * The same uncited number counts once per key: a brief's item (its
+	 * claims' texts, title and body), a workflow step.
+	 */
+	key: string;
+	text: string;
+	/** The claims whose listed numbers may cite this text's numbers. */
+	cover: readonly Claim[];
+}
+
 /**
- * The provenance check of a brief or event-wake output: every number listed
- * in the items' claims is recomputed (checkClaims), and every number written
- * in a claim, an item's title or body, or the headline must be listed (the
- * headline against all items' numbers). Never throws: a checker error is
- * itself a failure, so nothing goes out marked as verified by mistake.
+ * The provenance check of checked output (plan 6 H2; "推送正文的数字也要过
+ * 出处核对"): every number listed in `claims` is recomputed (checkClaims),
+ * every number in a claim's text must be listed in it, and every number in
+ * a shown text must be listed in one of its `cover` claims (scanNumbers'
+ * rules: dates, years, times, quarters, labels and small plain integers are
+ * not numbers to cite). `claimAt` names claim i's place and key. Never
+ * throws: a checker error is itself a failure, so nothing goes out marked
+ * as verified by mistake.
  */
-export function checkBriefOutput(ctx: ToolContext, out: BriefOutput): Verdict {
-	const claims: Claim[] = [];
-	const owner: number[] = [];
-	out.items.forEach((it, i) => {
-		for (const c of it.claims) {
-			claims.push(c);
-			owner.push(i);
-		}
-	});
-	// Texts the push shows, with the numbers that may cite them; only their
-	// uncited numbers are kept (the listed ones are checked above).
+export function checkWithTexts(
+	ctx: ToolContext,
+	claims: readonly Claim[],
+	claimAt: (claimIndex: number) => { where: string; key: string },
+	shown: readonly ShownText[],
+): Verdict {
 	const values = (cs: readonly Claim[]) =>
 		cs.flatMap((c) => c.numbers.map((n) => ({ value: n.value })));
-	const shown: Claim[] = out.items.map((it) => ({
-		text: `${it.title}\n${it.body}`,
-		numbers: values(it.claims),
+	// Only the shown texts' uncited numbers are kept: their listed ones are checked above.
+	const asClaims: Claim[] = shown.map((s) => ({
+		text: s.text,
+		numbers: values(s.cover),
 	}));
-	shown.push({ text: out.headline, numbers: values(claims) });
 	const failures: ProvenanceFailure[] = [];
 	const uncited = new Set<string>();
 	let checked = 0;
 	try {
 		for (const r of checkClaims(ctx, claims).results) {
-			const i = owner[r.claimIndex] ?? 0;
+			const at = claimAt(r.claimIndex);
 			if (r.numberIndex !== null) checked += 1;
 			if (r.status === "ok") continue;
-			if (r.numberIndex === null) uncited.add(`${i}|${r.got}`);
-			failures.push(failure(itemLabel(out, i), r));
+			if (r.numberIndex === null) uncited.add(`${at.key}|${r.got}`);
+			failures.push(failure(at.where, r));
 		}
-		for (const r of checkClaims(ctx, shown).results) {
+		for (const r of checkClaims(ctx, asClaims).results) {
 			if (r.numberIndex !== null || r.status === "ok") continue;
-			const i = r.claimIndex === out.items.length ? -1 : r.claimIndex;
-			const k = `${i}|${r.got}`;
+			const s = shown[r.claimIndex] as ShownText;
+			const k = `${s.key}|${r.got}`;
 			if (uncited.has(k)) continue;
 			uncited.add(k);
-			failures.push(failure(itemLabel(out, i), r));
+			failures.push(failure(s.where, r));
 		}
 	} catch (e) {
 		failures.push(
@@ -114,32 +126,40 @@ export function checkBriefOutput(ctx: ToolContext, out: BriefOutput): Verdict {
 }
 
 /**
- * The provenance check of a list of claims (a workflow step's, plan 6 H2
- * for part G): every listed number is recomputed and every number in a
- * claim's text must be listed; `where` names claim i in a failure. Never
- * throws: a checker error is itself a failure.
+ * The provenance check of a brief or event-wake output (checkWithTexts):
+ * the items' claims, each item's title and body against its own claims,
+ * and the headline against all items' claims.
  */
-export function checkClaimList(
-	ctx: ToolContext,
-	claims: readonly Claim[],
-	where: (claimIndex: number) => string,
-): Verdict {
-	const failures: ProvenanceFailure[] = [];
-	let checked = 0;
-	try {
-		for (const r of checkClaims(ctx, claims).results) {
-			if (r.numberIndex !== null) checked += 1;
-			if (r.status !== "ok") failures.push(failure(where(r.claimIndex), r));
+export function checkBriefOutput(ctx: ToolContext, out: BriefOutput): Verdict {
+	const claims: Claim[] = [];
+	const owner: number[] = [];
+	out.items.forEach((it, i) => {
+		for (const c of it.claims) {
+			claims.push(c);
+			owner.push(i);
 		}
-	} catch (e) {
-		failures.push(
-			failure("核对", {
-				status: "check_error",
-				detail: `核对出错：${(e as Error).message}`.slice(0, 500),
-			}),
-		);
-	}
-	return { ok: failures.length === 0, checked, failures };
+	});
+	const shown: ShownText[] = out.items.map((it, i) => ({
+		where: itemLabel(out, i),
+		key: String(i),
+		text: `${it.title}\n${it.body}`,
+		cover: it.claims,
+	}));
+	shown.push({
+		where: itemLabel(out, -1),
+		key: "-1",
+		text: out.headline,
+		cover: claims,
+	});
+	return checkWithTexts(
+		ctx,
+		claims,
+		(c) => {
+			const i = owner[c] ?? 0;
+			return { where: itemLabel(out, i), key: String(i) };
+		},
+		shown,
+	);
 }
 
 /** The prompt that resumes the session to fix the numbers that failed. */
@@ -225,7 +245,8 @@ interface CappedCounts {
  * still goes out, marked unverified.
  *
  * Workflow steps (part G) do not come through here: the coordinator checks
- * each step's claims (checkClaimList) through the runner's StepReview hook.
+ * each step's claims and data texts (checkWithTexts) through the runner's
+ * StepReview hook.
  */
 export class RunReview {
 	constructor(private readonly svc: DaemonServices) {}

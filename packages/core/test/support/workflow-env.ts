@@ -51,7 +51,7 @@ export const DATA = {
 		],
 	},
 	book: {
-		summary: "NVDA 占组合 4.2%，影响有限",
+		summary: "NVDA 在组合里占比不大，影响有限",
 		positions: [{ symbol: "NVDA", held: true, note: "按当前股数估算" }],
 	},
 };
