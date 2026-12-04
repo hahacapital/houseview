@@ -330,9 +330,18 @@ export class Runner implements DaemonModule, UnattendedRunner {
 	 * lowered to limits.yaml's per-run values; when this month's spend plus
 	 * the budgets of runs still going plus this budget would pass
 	 * `monthly_usd`, the job fails without starting and a system push says
-	 * so (once a day).
+	 * so (once a day). Nothing starts while the startup self-check (J1) is failed.
 	 */
 	startRun(jobId: string, raw: RunSpec): Attempt | null {
+		// A failed security self-check means token scoping can't be trusted:
+		// no unattended run starts, whoever asks (scheduler, jobs.run, workflows).
+		if (this.svc.runtime.selfcheck?.ok === false) {
+			this.failUnstarted(
+				jobId,
+				"开工安全自检没有通过，无人值守运行已暂停；用 houseview selfcheck 查看失败项，修好后重启 daemon",
+			);
+			return null;
+		}
 		const parsed = zRunSpec.safeParse(raw);
 		if (!parsed.success) {
 			this.failUnstarted(

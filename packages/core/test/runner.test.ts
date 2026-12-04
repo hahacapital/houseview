@@ -452,6 +452,24 @@ describe("Runner (plan 6 F2)", () => {
 		expect(t.e.state.listAttempts(j.id)[0]?.error).toMatch(/运行参数不合法/);
 	});
 
+	test("a failed startup self-check stops every run before a token is issued", () => {
+		const t = setup();
+		t.e.svc.runtime.selfcheck = {
+			ok: false,
+			at: "2026-12-03T07:00:00Z",
+			checks: [],
+		};
+		const j = job(t.e);
+		expect(t.runner.startRun(j.id, spec())).toBeNull();
+		expect(t.e.state.getJob(j.id)?.status).toBe("failed");
+		expect(t.e.state.listAttempts(j.id)[0]?.error).toMatch(
+			/开工安全自检没有通过/,
+		);
+		expect(
+			t.e.state.outboxByIdem(`spawn:${t.e.state.listAttempts(j.id)[0]?.id}`),
+		).toBeFalsy();
+	});
+
 	test("a spawn row whose token was lost (daemon restarted) fails instead of starting", async () => {
 		const t = setup();
 		const j = job(t.e);
