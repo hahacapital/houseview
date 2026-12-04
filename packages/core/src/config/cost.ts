@@ -31,17 +31,29 @@ export interface RunCost {
 	basis: "history" | "default";
 }
 
-/** Average of the last 10 finished attempts of this kind, else the default. */
+/**
+ * Average of the last 10 finished attempts of this kind (for a workflow: of
+ * the last 10 finished runs, each the sum of its steps), else the default.
+ */
 export function perRunCost(state: StateStore, kind: CostKind): RunCost {
-	const costs = state
-		.recentAttemptCosts(COST_JOB_KIND[kind], HISTORY_ATTEMPTS)
-		.flatMap((c) => {
-			try {
-				return [new Decimal(c)];
-			} catch {
-				return [];
-			}
-		});
+	const dec = (c: string): Decimal[] => {
+		try {
+			return [new Decimal(c)];
+		} catch {
+			return [];
+		}
+	};
+	// A workflow's own attempt costs nothing: its steps (child jobs) do.
+	const costs =
+		kind === "workflow"
+			? state
+					.recentChildCosts(COST_JOB_KIND.workflow, HISTORY_ATTEMPTS)
+					.map((cs) =>
+						cs.flatMap(dec).reduce((a, b) => a.plus(b), new Decimal(0)),
+					)
+			: state
+					.recentAttemptCosts(COST_JOB_KIND[kind], HISTORY_ATTEMPTS)
+					.flatMap(dec);
 	if (costs.length === 0)
 		return { usd: new Decimal(DEFAULT_RUN_USD[kind]), basis: "default" };
 	return {

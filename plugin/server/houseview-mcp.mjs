@@ -31392,6 +31392,7 @@ var zBriefOutput = external_exports.object({
   ).max(20),
   skipped_alerts_note: external_exports.string().max(500).optional()
 });
+var WORKFLOW_WAIT_MAX_SEC = 300;
 var zStepQuestion = external_exports.object({
   id: external_exports.string().min(1).max(40),
   text: external_exports.string().min(1).max(500),
@@ -31792,6 +31793,7 @@ var RECORDS_TOOLS = [
 ];
 
 // packages/protocol/src/tools/runs.ts
+var zWorkflowSymbol = external_exports.string().min(1).max(32).regex(/^[A-Za-z0-9.^:=_-]+$/);
 var RUNS_TOOLS = [
   {
     name: "push_test",
@@ -31799,6 +31801,46 @@ var RUNS_TOOLS = [
     mainOnly: true,
     description: "\u7ED9\u5DF2\u7ED1\u5B9A\u7684 Telegram \u53D1\u4E00\u6761\u6D4B\u8BD5\u6D88\u606F\uFF0C\u8FD4\u56DE {ok, detail}\u3002\u7528\u6237\u95EE\u201C\u63A8\u9001\u901A\u4E0D\u901A\u201D\u6216\u521A\u7ED1\u5B9A\u5B8C\u65F6\u7528\uFF1B\u6CA1\u7ED1\u5B9A\u65F6 detail \u8BF4\u660E\u600E\u4E48\u7ED1\u5B9A\uFF08Vault \u5B58 bot token\uFF0C\u7ED9 bot \u53D1 /start\uFF0C\u56DE\u5BF9\u8BDD\u786E\u8BA4\uFF09\u3002",
     input: external_exports.object({})
+  },
+  {
+    name: "workflow_start",
+    scope: "runs",
+    mainOnly: true,
+    description: "\u542F\u52A8\u56FA\u5B9A\u6D41\u7A0B\u3002\u76EE\u524D\u53EA\u6709 event_impact\uFF1A\u67D0\u4E2A\u4E8B\u4EF6\uFF08\u8D22\u62A5\u3001\u516C\u544A\u3001\u5927\u8DCC\uFF09\u5BF9\u7EC4\u5408\u7684\u5F71\u54CD\uFF0C\u7531\u56DB\u4E2A\u65E0\u4EBA\u503C\u5B88\u6B65\u9AA4\u5B8C\u6210\uFF08\u5B8F\u89C2\u80CC\u666F\u3001\u6807\u7684\u8868\u73B0\u3001\u4E8B\u4EF6\u65B0\u95FB\u5E76\u884C\uFF0C\u6700\u540E\u7B97\u5BF9\u7EC4\u5408\u7684\u5F71\u54CD\uFF09\uFF0C\u4F1A\u82B1\u8BA2\u9605\u989D\u5EA6\u3002args\uFF1Asymbols \u76F8\u5173\u6807\u7684\uFF0Cevent \u4E00\u53E5\u8BDD\u5199\u4E8B\u4EF6\uFF0Cas_of \u65F6\u95F4\u70B9\uFF08YYYY-MM-DDTHH:MM:SSZ\uFF0C\u53EF\u7701\u7565\uFF09\u3002\u8FD4\u56DE {run_id, estimated_usd\uFF08\u4F30\u7B97\uFF09}\uFF1B\u9884\u4F30\u8D85\u8FC7\u672C\u6B21\u9884\u7B97\u6216\u672C\u6708\u5269\u4F59\u989D\u5EA6\u65F6\u8FD4\u56DE\u9519\u8BEF\u3001\u4E0D\u542F\u52A8\uFF0C\u8FD9\u65F6\u5148\u95EE\u7528\u6237\u3002\u542F\u52A8\u540E\u7528 workflow_wait \u7B49\u7ED3\u679C\u3002",
+    input: external_exports.object({
+      name: external_exports.literal("event_impact"),
+      args: external_exports.strictObject({
+        symbols: external_exports.array(zWorkflowSymbol).min(1).max(20).optional(),
+        event: external_exports.string().min(1).max(500).optional(),
+        as_of: zUtc.optional()
+      }).default({})
+    })
+  },
+  {
+    name: "workflow_wait",
+    scope: "runs",
+    mainOnly: true,
+    description: `\u7B49\u56FA\u5B9A\u6D41\u7A0B\u7684\u8FDB\u5C55\uFF0C\u6700\u591A timeout_sec \u79D2\uFF08\u9ED8\u8BA4 120\uFF0C\u6700\u591A ${WORKFLOW_WAIT_MAX_SEC}\uFF09\u3002\u8FD4\u56DE status\uFF1Arunning \u8FD8\u5728\u8DD1\uFF08\u518D\u8C03\u4E00\u6B21\uFF09\uFF1Bneeds_input \u67D0\u4E00\u6B65\u7F3A\u4FE1\u606F\uFF0Cquestions \u91CC\u662F\u8981\u95EE\u7528\u6237\u7684\u95EE\u9898\uFF08\u5E26 step \u548C id\uFF09\uFF0C\u95EE\u6E05\u695A\u540E\u7528 workflow_answer \u56DE\u7B54\uFF0C\u4E0D\u8981\u66FF\u7528\u6237\u7F16\uFF1Bsucceeded \u5B8C\u6210\uFF0Cresult \u662F\u5404\u6B65\u7684 data \u548C claims\uFF08\u6570\u5B57\u548C\u51FA\u5904\uFF09\uFF1Bfailed \u5931\u8D25\uFF0Cerror \u8BF4\u660E\u539F\u56E0\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u91CD\u8DD1\u3002`,
+    input: external_exports.object({
+      run_id: external_exports.string().min(1).max(100),
+      timeout_sec: external_exports.int().min(1).max(WORKFLOW_WAIT_MAX_SEC).default(120)
+    })
+  },
+  {
+    name: "workflow_answer",
+    scope: "runs",
+    mainOnly: true,
+    description: "\u56DE\u7B54\u56FA\u5B9A\u6D41\u7A0B\u67D0\u4E00\u6B65\u7684\u95EE\u9898\uFF08workflow_wait \u8FD4\u56DE needs_input \u65F6\uFF09\u3002step \u662F\u6B65\u9AA4 id\uFF0Canswers \u7684 id \u5BF9\u5E94\u95EE\u9898\u7684 id\uFF0Ctext \u5199\u7528\u6237\u7684\u56DE\u7B54\u3002\u8FD9\u4E00\u6B65\u4F1A\u7EED\u63A5\u539F\u6765\u7684\u4F1A\u8BDD\u7EE7\u7EED\u505A\uFF1B\u6BCF\u6B65\u6700\u591A\u8FFD\u95EE 2 \u8F6E\uFF0C\u7B2C 3 \u6B21\u8FD8\u7F3A\u4FE1\u606F\u5C31\u5224\u5931\u8D25\u3002\u56DE\u7B54\u540E\u7528 workflow_wait \u7EE7\u7EED\u7B49\u3002",
+    input: external_exports.object({
+      run_id: external_exports.string().min(1).max(100),
+      step: external_exports.string().min(1).max(40),
+      answers: external_exports.array(
+        external_exports.object({
+          id: external_exports.string().min(1).max(40),
+          text: external_exports.string().min(1).max(2e3)
+        })
+      ).min(1).max(5)
+    })
   }
 ];
 
@@ -31879,6 +31921,8 @@ var ENGINE_TOOL_METHODS = {
 function toolCallTimeoutMs(tool) {
   if (tool === "connector_test")
     return CONNECTOR_TEST_TIMEOUT_SEC * 1e3 + ENGINE_TOOL_MARGIN_MS;
+  if (tool === "workflow_wait")
+    return WORKFLOW_WAIT_MAX_SEC * 1e3 + ENGINE_TOOL_MARGIN_MS;
   if (!Object.hasOwn(ENGINE_TOOL_METHODS, tool)) return RPC_TIMEOUT_MS;
   const method = ENGINE_TOOL_METHODS[tool];
   const engine = Object.hasOwn(DEFAULT_METHOD_TIMEOUTS, method) ? DEFAULT_METHOD_TIMEOUTS[method] : DEFAULT_TIMEOUT_MS;

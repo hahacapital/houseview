@@ -129,7 +129,7 @@ describe("daemon", () => {
 	test("tools.list is scope filtered", async () => {
 		const d = await start();
 		const all = await rpc(d, "tools.list", {});
-		expect(all.result.tools).toHaveLength(24);
+		expect(all.result.tools).toHaveLength(27);
 		expect(all.result.tools[0].inputSchema).toBeTypeOf("object");
 		const store = openStore();
 		const tok = store.issueToken({ scopes: ["series"], ttlSec: 600 });
@@ -718,6 +718,7 @@ describe("client rpc timeouts", () => {
 	test("engine-backed tools wait for the engine's timeout plus 30 s, others 10 s", () => {
 		expect(toolCallTimeoutMs("backtest_run")).toBe(150_000);
 		expect(toolCallTimeoutMs("backtest_sweep")).toBe(330_000);
+		expect(toolCallTimeoutMs("workflow_wait")).toBe(330_000);
 		expect(toolCallTimeoutMs("series_search")).toBe(10_000);
 		expect(toolCallTimeoutMs("constructor")).toBe(10_000);
 	});

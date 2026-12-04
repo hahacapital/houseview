@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type Claim,
@@ -9,7 +10,13 @@ import {
 	zStepOutput,
 } from "@houseview/protocol";
 import { Decimal } from "decimal.js";
-import { COST_JOB_KIND } from "../config/cost.js";
+import { DateTime } from "luxon";
+import {
+	COST_JOB_KIND,
+	perRunCost,
+	scheduleZone,
+	usd,
+} from "../config/cost.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
 import { runDir, writeAtomic } from "../runner/meta.js";
 import type { AttemptEnd, Runner } from "../runner/runner.js";
@@ -64,7 +71,11 @@ interface StepRun {
 	data?: unknown;
 	claims?: Claim[];
 	questions?: StepQuestion[];
+	/** How many times this step has asked (needs_input). */
+	asked: number;
 	error?: string;
+	/** Set when a scheduled run's step asked a question: what it was missing. */
+	missing?: string;
 }
 
 interface WorkflowRun {
@@ -96,6 +107,41 @@ export interface CoordinatorOptions {
 	defs?: Partial<Record<WorkflowName, WorkflowDef>>;
 }
 
+/** A refusal of a workflow tool call, worded for the user (Chinese). */
+export class WorkflowError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "WorkflowError";
+	}
+}
+
+/**
+ * Rounds of questions a step may ask before it fails (plan 6 G2): a step
+ * asks, is answered and resumed, may ask once more; a third question fails it.
+ */
+export const MAX_INPUT_ROUNDS = 2;
+
+/** What workflow_wait returns. */
+export interface WorkflowWait {
+	run_id: string;
+	workflow: string;
+	trigger?: WorkflowTrigger;
+	args?: WorkflowArgs;
+	status: WorkflowStatus;
+	steps: {
+		id: string;
+		title: string;
+		status: StepStatus;
+		attempts: number;
+		error?: string;
+		questions?: StepQuestion[];
+	}[];
+	/** needs_input: every waiting step's questions; answer with workflow_answer. */
+	questions?: (StepQuestion & { step: string })[];
+	result?: WorkflowResult;
+	error?: string;
+}
+
 /** Floating point slack in budget comparisons. */
 const EPS = 1e-9;
 
@@ -121,6 +167,9 @@ export class Coordinator implements DaemonModule {
 		{ run: WorkflowRun; step: StepRun }
 	>();
 	private readonly unsubscribe: () => void;
+	/** Emits the run id whenever a run's state is saved (workflow_wait). */
+	private readonly changes = new EventEmitter();
+	private closed = false;
 
 	constructor(
 		private readonly svc: DaemonServices,
@@ -128,6 +177,7 @@ export class Coordinator implements DaemonModule {
 		private readonly o: CoordinatorOptions = {},
 	) {
 		this.unsubscribe = runner.onAttemptEnd((e) => this.onAttemptEnd(e));
+		this.changes.setMaxListeners(0);
 	}
 
 	/** The daemon's factory (DEFAULT_MODULES.workflows); none without a runner. */
@@ -175,7 +225,10 @@ export class Coordinator implements DaemonModule {
 	}
 
 	close(): void {
+		this.closed = true;
 		this.unsubscribe();
+		// Waiters return what they have now.
+		for (const id of this.runs.keys()) this.changes.emit(id);
 	}
 
 	// ---- starting ----
@@ -257,6 +310,7 @@ export class Coordinator implements DaemonModule {
 				jobId: j.id,
 				status: "pending",
 				attemptId: null,
+				asked: 0,
 				budget: Math.min(
 					d.budget_usd ?? limits.per_run_usd,
 					limits.per_run_usd,
@@ -287,7 +341,16 @@ export class Coordinator implements DaemonModule {
 		if (run.status === "succeeded" || run.status === "failed") return;
 		const failed = run.steps.find((s) => s.status === "failed");
 		if (failed) {
-			this.fail(run, `步骤 ${stepLabel(failed)} 失败：${failed.error ?? ""}`);
+			this.fail(
+				run,
+				`步骤 ${stepLabel(failed)} 失败：${failed.error ?? ""}`,
+				failed.missing === undefined
+					? undefined
+					: {
+							title: `${run.def.title}流程缺少信息`,
+							body: `${run.def.title}（${run.name}）缺少信息：${failed.missing}，已停止。`,
+						},
+			);
 			return;
 		}
 		if (run.steps.every((s) => s.status === "ok")) {
@@ -301,6 +364,9 @@ export class Coordinator implements DaemonModule {
 			);
 			if (ready && !this.launch(run, s)) return;
 		}
+		run.status = run.steps.some((s) => s.status === "needs_input")
+			? "needs_input"
+			: "running";
 		this.save(run);
 	}
 
@@ -420,7 +486,7 @@ export class Coordinator implements DaemonModule {
 		if (e.status === "failed") {
 			step.status = "failed";
 			step.error = e.error ?? "运行失败";
-		} else this.adopt(step, e.output);
+		} else this.adopt(run, step, e.output);
 		this.log({
 			workflow: run.id,
 			step: step.def.id,
@@ -431,7 +497,7 @@ export class Coordinator implements DaemonModule {
 	}
 
 	/** A step's schema-checked output. */
-	private adopt(step: StepRun, output: unknown): void {
+	private adopt(run: WorkflowRun, step: StepRun, output: unknown): void {
 		const r = zStepOutput.safeParse(output);
 		if (!r.success) {
 			step.status = "failed";
@@ -444,20 +510,273 @@ export class Coordinator implements DaemonModule {
 			step.status = "ok";
 			step.data = out.data;
 			step.claims = out.claims;
+			delete step.questions;
+			return;
+		}
+		if (out.status === "needs_input") {
+			step.asked += 1;
+			step.questions = out.questions;
+			const asked = out.questions.map((q) => q.text).join("；");
+			if (run.trigger === "schedule") {
+				// Nobody to ask (〔我定〕12): the step fails and the push says what was missing.
+				step.missing = asked;
+				step.error = `缺少信息：${asked}`;
+			} else if (step.asked > MAX_INPUT_ROUNDS)
+				step.error = `已经追问 ${MAX_INPUT_ROUNDS} 轮仍缺少信息：${asked}`;
+			else {
+				// Waits for workflow_answer, which resumes the same session.
+				this.svc.state.jobTransition(step.jobId, ["succeeded"], "queued");
+				step.status = "needs_input";
+				return;
+			}
+			this.svc.state.jobTransition(step.jobId, ["succeeded"], "failed");
+			step.status = "failed";
 			return;
 		}
 		// The harness run went fine, but the step did not: the step job fails.
 		this.svc.state.jobTransition(step.jobId, ["succeeded"], "failed");
 		step.status = "failed";
-		step.error =
-			out.status === "failed"
-				? out.reason
-				: `需要补充信息：${out.questions.map((q) => q.text).join("；")}`;
+		step.error = out.reason;
+	}
+
+	// ---- questions and answers (plan 6 G2) ----
+
+	/**
+	 * workflow_answer: the user's answers to a step that asked (needs_input).
+	 * A new attempt (new token) resumes the step's native session with the
+	 * answers as its prompt; the budget check applies as for any start.
+	 */
+	answer(
+		runId: string,
+		stepId: string,
+		answers: { id: string; text: string }[],
+	): WorkflowWait {
+		const run = this.liveRun(runId);
+		const s = run.steps.find((x) => x.def.id === stepId);
+		if (s === undefined)
+			throw new WorkflowError(
+				`流程 ${run.name} 没有步骤 ${stepId}（有：${run.steps.map((x) => x.def.id).join("、")}）`,
+			);
+		if (s.status !== "needs_input")
+			throw new WorkflowError(
+				`步骤 ${stepId} 现在没有在等回答（状态：${s.status}）`,
+			);
+		const questions = s.questions ?? [];
+		const unknown = answers.filter(
+			(a) => !questions.some((q) => q.id === a.id),
+		);
+		if (unknown.length > 0)
+			throw new WorkflowError(
+				`没有这些问题：${unknown.map((a) => a.id).join("、")}（问题是：${questions.map((q) => q.id).join("、")}）`,
+			);
+		const session = this.svc.state
+			.listAttempts(s.jobId)
+			.findLast((a) => a.sessionId !== null)?.sessionId;
+		if (!session || s.spec === undefined)
+			throw new WorkflowError(
+				`步骤 ${stepId} 上一次运行没有会话编号，没法续接`,
+			);
+		const spec: RunSpec = {
+			...s.spec,
+			prompt: this.answerPrompt(run, s, answers),
+			resume_session: session,
+		};
+		s.status = "pending";
+		this.log({ workflow: run.id, step: stepId, event: "answered" });
+		if (this.launch(run, s, spec)) this.pump(run);
+		return this.waitView(run);
+	}
+
+	private answerPrompt(
+		run: WorkflowRun,
+		s: StepRun,
+		answers: { id: string; text: string }[],
+	): string {
+		const lines = [
+			`（流程 ${run.name}，步骤：${s.def.id}）用户回答了你的问题：`,
+		];
+		for (const a of answers) {
+			const q = s.questions?.find((x) => x.id === a.id);
+			lines.push(`- 问：${q?.text ?? a.id}`, `  答：${a.text}`);
+		}
+		lines.push(
+			"",
+			'请据此继续完成这一步，仍按同样的 JSON schema 输出；还缺信息时再用 "needs_input" 提问。',
+		);
+		return redactText(this.svc, lines.join("\n"));
+	}
+
+	private liveRun(runId: string): WorkflowRun {
+		const run = this.runs.get(runId);
+		if (run === undefined) {
+			const job = this.svc.state.getJob(runId);
+			throw new WorkflowError(
+				job?.kind === COST_JOB_KIND.workflow
+					? "这个流程已经不在运行（daemon 重启过或已结束），不能再回答"
+					: `没有流程运行 ${runId.slice(0, 60)}`,
+			);
+		}
+		if (run.status === "succeeded" || run.status === "failed")
+			throw new WorkflowError(`流程已经结束（${run.status}），不能再回答`);
+		return run;
+	}
+
+	/**
+	 * workflow_wait: returns at once unless the run is still running, else when
+	 * it stops running (needs an answer, succeeds, fails) or after `timeoutSec`.
+	 * Waits on the coordinator's own change events, never polls the database.
+	 */
+	async wait(runId: string, timeoutSec: number): Promise<WorkflowWait> {
+		const run = this.runs.get(runId);
+		if (run === undefined) return this.pastRun(runId);
+		if (run.status === "running" && !this.closed)
+			await new Promise<void>((resolve) => {
+				const done = () => {
+					clearTimeout(timer);
+					this.changes.off(runId, onChange);
+					resolve();
+				};
+				const onChange = () => {
+					if (run.status !== "running" || this.closed) done();
+				};
+				const timer = setTimeout(done, timeoutSec * 1000);
+				this.changes.on(runId, onChange);
+			});
+		return this.waitView(run);
+	}
+
+	private waitView(run: WorkflowRun): WorkflowWait {
+		const v = this.view(run);
+		const questions = run.steps.flatMap((s) =>
+			s.status === "needs_input"
+				? (s.questions ?? []).map((q) => ({ step: s.def.id, ...q }))
+				: [],
+		);
+		return redactJson(this.svc, {
+			...v,
+			...(questions.length > 0 ? { questions } : {}),
+			...(run.status === "succeeded" && run.result
+				? { result: run.result }
+				: {}),
+		});
+	}
+
+	/** A run this process does not hold (an earlier daemon's): what the files say. */
+	private pastRun(runId: string): WorkflowWait {
+		const st = this.svc.state;
+		const job = st.getJob(runId);
+		if (job?.kind !== COST_JOB_KIND.workflow)
+			throw new WorkflowError(`没有流程运行 ${runId.slice(0, 60)}`);
+		const dir = runDir(this.home, runId);
+		const read = (f: string): unknown => {
+			try {
+				return JSON.parse(readFileSync(join(dir, f), "utf8"));
+			} catch {
+				return undefined;
+			}
+		};
+		const saved = read("workflow.json") as Partial<WorkflowWait> | undefined;
+		const status: WorkflowStatus =
+			job.status === "succeeded"
+				? "succeeded"
+				: job.status === "failed" || job.status === "cancelled"
+					? "failed"
+					: "running";
+		const error =
+			status === "failed"
+				? (st.listAttempts(runId).at(-1)?.error ?? "流程没有完成")
+				: undefined;
+		const result =
+			status === "succeeded"
+				? (read("result.json") as WorkflowResult | undefined)
+				: undefined;
+		return {
+			run_id: runId,
+			workflow:
+				saved?.workflow ??
+				String(
+					(job.payload as { workflow?: unknown })?.workflow ?? "event_impact",
+				),
+			status,
+			steps: (saved?.steps ?? []).map((x) => ({
+				...x,
+				status:
+					status === "failed" &&
+					(x.status === "running" ||
+						x.status === "needs_input" ||
+						x.status === "pending")
+						? "cancelled"
+						: x.status,
+			})),
+			...(error ? { error } : {}),
+			...(result ? { result } : {}),
+		};
+	}
+
+	// ---- starting from the main agent (plan 6 G2) ----
+
+	/**
+	 * What one run of `name` is expected to cost: the average of the last
+	 * finished runs' step costs, else the default (〔我定〕22).
+	 */
+	estimate(): { usd: Decimal; basis: "history" | "default" } {
+		return perRunCost(this.svc.state, "workflow");
+	}
+
+	/**
+	 * USD spent on unattended runs since the start of this month in the
+	 * schedules zone. Part F3's spentThisMonth replaces this when it lands.
+	 */
+	private spentThisMonth(): Decimal {
+		const cfg = this.svc.config?.config();
+		const zone = cfg
+			? scheduleZone(cfg, this.svc.config?.localZone ?? "UTC")
+			: "UTC";
+		const start = DateTime.fromMillis(this.svc.runtime.clock().toMillis(), {
+			zone,
+		}).startOf("month");
+		return new Decimal(this.svc.state.attemptCostSince(isoUtc(start)));
+	}
+
+	/**
+	 * workflow_start: refuses (to ask the user first) when the estimate is
+	 * over the workflow's budget or over what is left of this month's cap.
+	 */
+	startFromTool(
+		name: WorkflowName,
+		args: WorkflowArgs,
+	): { run_id: string; estimated_usd: string; basis: string; label: "估算" } {
+		const def = this.def(name);
+		const est = this.estimate();
+		const basis = est.basis === "history" ? "按最近几次运行的平均" : "默认值";
+		if (est.usd.toNumber() > def.budget_usd + EPS)
+			throw new WorkflowError(
+				`预估花费 ${usd(est.usd)} 美元（${basis}，估算）超过本次流程预算 ${def.budget_usd} 美元，没有启动。先告诉用户并问要不要继续。`,
+			);
+		const monthly = this.svc.config?.config().limits.monthly_usd;
+		if (monthly !== undefined) {
+			const left = new Decimal(monthly).minus(this.spentThisMonth());
+			if (est.usd.gt(left))
+				throw new WorkflowError(
+					`预估花费 ${usd(est.usd)} 美元（${basis}，估算）超过本月剩余额度 ${usd(Decimal.max(left, 0))} 美元（每月上限 ${monthly} 美元），没有启动。先问用户：要调高每月上限可以用 config_propose 改 limits。`,
+				);
+		}
+		const runId = this.startWorkflow(name, args, "interactive");
+		return {
+			run_id: runId,
+			estimated_usd: usd(est.usd),
+			basis: est.basis,
+			label: "估算",
+		};
 	}
 
 	// ---- the end of a run ----
 
-	private fail(run: WorkflowRun, error: string): void {
+	private fail(
+		run: WorkflowRun,
+		error: string,
+		message?: { title: string; body: string },
+	): void {
 		if (run.status === "succeeded" || run.status === "failed") return;
 		const msg = redactText(this.svc, error);
 		run.status = "failed";
@@ -477,8 +796,10 @@ export class Coordinator implements DaemonModule {
 		this.save(run);
 		if (run.trigger === "schedule")
 			this.push(run, {
-				title: `${run.def.title}流程没有完成`,
-				body: `定时的${run.def.title}流程运行失败：${msg.slice(0, 500)}\n不会自动重跑；需要时请手动再跑一次。`,
+				title: message?.title ?? `${run.def.title}流程没有完成`,
+				body:
+					message?.body ??
+					`定时的${run.def.title}流程运行失败：${msg.slice(0, 500)}\n不会自动重跑；需要时请手动再跑一次。`,
 				kind: "system",
 				key: `run-failed:${run.id}`,
 			});
@@ -569,10 +890,11 @@ export class Coordinator implements DaemonModule {
 		} catch (e) {
 			this.log({ workflow: run.id, error: `workflow.json: ${String(e)}` });
 		}
+		this.changes.emit(run.id);
 	}
 
 	/** A run's public state (workflow.json, workflow_wait). */
-	view(run: WorkflowRun) {
+	view(run: WorkflowRun): WorkflowWait {
 		return {
 			run_id: run.id,
 			workflow: run.name,

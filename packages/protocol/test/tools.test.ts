@@ -20,7 +20,7 @@ function spec(name: string) {
 }
 
 describe("tool specs", () => {
-	it("has exactly the 24 tools", () => {
+	it("has exactly the 27 tools", () => {
 		const names = TOOL_SPECS.map((t) => t.name);
 		expect([...names].sort()).toEqual(
 			[
@@ -48,6 +48,9 @@ describe("tool specs", () => {
 				"vault_input_link",
 				"vault_list",
 				"vault_view_link",
+				"workflow_answer",
+				"workflow_start",
+				"workflow_wait",
 			].sort(),
 		);
 		expect(new Set(names).size).toBe(names.length);
