@@ -107,6 +107,42 @@ export const zRunAttemptMeta = z.object({
 	output: z.string().nullable().optional(),
 });
 
+/** One number (or uncited number in a text) the provenance check did not accept. */
+export const zProvenanceFailure = z.object({
+	/** Where in the output, in Chinese, e.g. "第 2 条「英伟达财报」". */
+	where: z.string(),
+	/** core/src/provenance CheckStatus, e.g. "mismatch", "missing_ref". */
+	status: z.string(),
+	/** The number as the output wrote it. */
+	value: z.string().optional(),
+	/** The recomputed value. */
+	expected: z.string().optional(),
+	detail: z.string(),
+});
+export type ProvenanceFailure = z.output<typeof zProvenanceFailure>;
+
+/**
+ * The provenance check of a run (plan 6 H2), in meta.json:
+ * - "ok": every number of the delivered output checked out;
+ * - "rewriting": attempt `attempt` failed the check, a rewrite on the same
+ *   session is running;
+ * - "unverified": delivered with "⚠ 有 N 个数字未核实".
+ * `failures` are those of the delivered output (attempt `attempt`);
+ * `first_failures` those of the first output when it was rewritten.
+ */
+export const zRunProvenance = z.object({
+	status: z.enum(["ok", "rewriting", "unverified"]),
+	attempt: z.int().min(1),
+	/** Listed numbers checked in that output. */
+	checked: z.int().min(0),
+	failures: z.array(zProvenanceFailure),
+	rewritten: z.boolean(),
+	first_failures: z.array(zProvenanceFailure).optional(),
+	/** Why the rewrite produced nothing usable (the first output was sent). */
+	rewrite_error: z.string().optional(),
+});
+export type RunProvenance = z.output<typeof zRunProvenance>;
+
 /** runs/<job>/meta.json, rewritten atomically after every attempt. */
 export const zRunMeta = z.object({
 	job_id: z.string(),
@@ -119,6 +155,6 @@ export const zRunMeta = z.object({
 	),
 	attempts: z.array(zRunAttemptMeta),
 	status: z.enum(["queued", "running", "succeeded", "failed", "cancelled"]),
-	provenance: z.record(z.string(), z.unknown()).optional(),
+	provenance: zRunProvenance.optional(),
 });
 export type RunMeta = z.output<typeof zRunMeta>;

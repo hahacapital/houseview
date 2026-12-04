@@ -483,6 +483,38 @@ export class StateStore {
 	}
 
 	/**
+	 * Settles a running attempt and opens the job's next attempt in one
+	 * transaction, so the job stays `running` throughout (plan 6 H2: the
+	 * provenance rewrite on the same session is a new attempt that
+	 * maxAttempts does not limit, 〔我定〕23). `settled` is false, and nothing
+	 * changed, when the attempt was no longer running; `next` is null when the
+	 * job was cancelled meanwhile.
+	 */
+	followUpAttempt(
+		id: string,
+		r: {
+			status: "succeeded" | "failed";
+			costUsd?: string;
+			error?: string;
+		} & AttemptRun,
+		next: { scopes: Scope[]; ttlSec: number; spawn?: unknown },
+	): {
+		settled: boolean;
+		next: { attempt: Attempt; token: string } | null;
+	} {
+		return this.db.transaction(() => {
+			const a = this.getAttempt(id);
+			if (a?.status !== "running") return { settled: false, next: null };
+			if (this.settleAttempt(id, r.status, r) === "cancelled")
+				return { settled: true, next: null };
+			this.db
+				.prepare("UPDATE jobs SET status='queued', updated_at=? WHERE id=?")
+				.run(this.now(), a.jobId);
+			return { settled: true, next: this.startAttempt(a.jobId, next) };
+		})();
+	}
+
+	/**
 	 * Close a running attempt: revoke its tokens and move the job on
 	 * (queued while attempts remain, else failed; cancelled jobs stay cancelled).
 	 * "stale" is treated like "failed" for the job transition.

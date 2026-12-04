@@ -8,7 +8,16 @@
 //   FAKE_MODE       tokens (turn.completed of 1000 tokens every 20 ms, forever) |
 //                   bad_output | fail
 //   FAKE_OUTPUT     the answer as JSON (default: a valid brief)
-import { appendFileSync } from "node:fs";
+//   FAKE_OUTPUTS    JSON array, one answer per run (round), counted in
+//                   FAKE_ROUND_FILE; "fail" exits 1 for that round; past the
+//                   end the last entry repeats
+//   FAKE_ROUND_FILE run counter for FAKE_OUTPUTS
+import {
+	appendFileSync,
+	existsSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 
 const args = process.argv.slice(2);
 if (process.env.FAKE_MARKER)
@@ -16,7 +25,15 @@ if (process.env.FAKE_MARKER)
 		process.env.FAKE_MARKER,
 		`${JSON.stringify({ args, env: process.env, cwd: process.cwd() })}\n`,
 	);
-const mode = process.env.FAKE_MODE ?? "";
+let round;
+if (process.env.FAKE_OUTPUTS) {
+	const list = JSON.parse(process.env.FAKE_OUTPUTS);
+	const f = process.env.FAKE_ROUND_FILE;
+	const n = f && existsSync(f) ? Number(readFileSync(f, "utf8")) : 0;
+	if (f) writeFileSync(f, String(n + 1));
+	round = list[Math.min(n, list.length - 1)];
+}
+const mode = round === "fail" ? "fail" : (process.env.FAKE_MODE ?? "");
 if (mode === "fail") {
 	process.stderr.write("fake codex: boom\n");
 	process.exit(1);
@@ -44,9 +61,11 @@ if (mode === "tokens") {
 	const output =
 		mode === "bad_output"
 			? { items: "x" }
-			: process.env.FAKE_OUTPUT
-				? JSON.parse(process.env.FAKE_OUTPUT)
-				: { headline: "codex 简报", items: [] };
+			: round !== undefined
+				? round
+				: process.env.FAKE_OUTPUT
+					? JSON.parse(process.env.FAKE_OUTPUT)
+					: { headline: "codex 简报", items: [] };
 	emit({
 		type: "item.completed",
 		item: { id: "item_1", type: "agent_message", text: JSON.stringify(output) },

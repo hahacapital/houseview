@@ -1,4 +1,10 @@
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { type RunMeta, zRunMeta } from "@houseview/protocol";
 import { Decimal } from "decimal.js";
@@ -38,9 +44,44 @@ function overBudget(
 	return typeof budget === "number" && new Decimal(cost).greaterThan(budget);
 }
 
+/** The `provenance` of runs/<job>/meta.json as it stands, if any. */
+function currentProvenance(dir: string): RunMeta["provenance"] {
+	try {
+		const m = zRunMeta.safeParse(
+			JSON.parse(readFileSync(join(dir, "meta.json"), "utf8")),
+		);
+		return m.success ? m.data.provenance : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Sets the provenance check's record (plan 6 H2) in runs/<job>/meta.json,
+ * rewriting it atomically. No meta.json yet: nothing is written.
+ */
+export function setRunProvenance(
+	home: string,
+	jobId: string,
+	provenance: NonNullable<RunMeta["provenance"]>,
+): void {
+	const path = join(runDir(home, jobId), "meta.json");
+	let meta: RunMeta;
+	try {
+		meta = zRunMeta.parse(JSON.parse(readFileSync(path, "utf8")));
+	} catch {
+		return;
+	}
+	writeAtomic(
+		path,
+		`${JSON.stringify(zRunMeta.parse({ ...meta, provenance }), null, 2)}\n`,
+	);
+}
+
 /**
  * Rebuilds runs/<job>/meta.json from the state database (zRunMeta) and
- * writes it atomically; returns what was written.
+ * writes it atomically, keeping the provenance record already there;
+ * returns what was written.
  */
 export function writeRunMeta(
 	home: string,
@@ -79,6 +120,7 @@ export function writeRunMeta(
 			output: existsSync(join(dir, outputFile(a.n))) ? outputFile(a.n) : null,
 		})),
 		status: job.status,
+		provenance: currentProvenance(dir),
 	});
 	writeAtomic(join(dir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
 	return meta;
