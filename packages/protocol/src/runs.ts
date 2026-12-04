@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TOKEN_SCOPES, type TokenScope } from "./scopes.js";
 
 /**
  * One number an unattended answer uses, and where it came from. The
@@ -45,3 +46,74 @@ export const zBriefOutput = z.object({
 	skipped_alerts_note: z.string().max(500).optional(),
 });
 export type BriefOutput = z.output<typeof zBriefOutput>;
+
+/** Output schemas an unattended run may be held to, by the name a RunSpec uses. */
+export const RUN_OUTPUT_SCHEMAS = {
+	brief_output: zBriefOutput,
+} as const;
+export type RunOutputSchema = keyof typeof RUN_OUTPUT_SCHEMAS;
+
+export const zHarnessName = z.enum(["claude", "codex"]);
+
+/** A plugin skill directory name (plugin/skills/<name>/SKILL.md). */
+const zSkillName = z
+	.string()
+	.min(1)
+	.max(64)
+	.regex(/^[a-z0-9][a-z0-9-]*$/);
+
+/**
+ * One unattended harness run (plan 6 F2), kept in the job's `spawn` outbox
+ * row. `scopes` may only hold token scopes; main-agent groups are refused
+ * here and again when the token is issued.
+ */
+export const zRunSpec = z.strictObject({
+	harness: zHarnessName,
+	model: z.string().min(1).max(100).optional(),
+	skills: z.array(zSkillName).max(10),
+	prompt: z.string().min(1).max(20_000),
+	scopes: z.array(z.enum(TOKEN_SCOPES as [TokenScope, ...TokenScope[]])).min(1),
+	output_schema: z.enum(
+		Object.keys(RUN_OUTPUT_SCHEMAS) as [RunOutputSchema, ...RunOutputSchema[]],
+	),
+	budget_usd: z.number().positive().max(100),
+	wall_clock_sec: z
+		.int()
+		.min(1)
+		.max(4 * 3600),
+	codex_token_cap: z.int().min(1000).max(100_000_000),
+	/** Native session to continue (claude --resume, codex exec resume). */
+	resume_session: z.string().min(1).max(200).optional(),
+});
+export type RunSpec = z.output<typeof zRunSpec>;
+
+export const zRunAttemptMeta = z.object({
+	n: z.int().min(1),
+	status: z.enum(["running", "succeeded", "failed", "stale"]),
+	session_id: z.string().nullable(),
+	started_at: z.string(),
+	ended_at: z.string().nullable(),
+	tokens_in: z.int().min(0).nullable(),
+	tokens_out: z.int().min(0).nullable(),
+	cost_usd: z.string().nullable(),
+	estimated: z.boolean(),
+	error: z.string().nullable(),
+	/** The structured output, relative to runs/<job>/, when it passed the schema. */
+	output: z.string().nullable().optional(),
+});
+
+/** runs/<job>/meta.json, rewritten atomically after every attempt. */
+export const zRunMeta = z.object({
+	job_id: z.string(),
+	kind: z.string(),
+	trigger: z.string(),
+	harness: zHarnessName,
+	model: z.string().nullable(),
+	skills: z.array(
+		z.object({ name: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/) }),
+	),
+	attempts: z.array(zRunAttemptMeta),
+	status: z.enum(["queued", "running", "succeeded", "failed", "cancelled"]),
+	provenance: z.record(z.string(), z.unknown()).optional(),
+});
+export type RunMeta = z.output<typeof zRunMeta>;

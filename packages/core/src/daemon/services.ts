@@ -1,5 +1,6 @@
 import { ConfigService } from "../config/service.js";
 import { PushService } from "../push/service.js";
+import { Runner } from "../runner/runner.js";
 import { AgentConnectors } from "../sandbox/agent.js";
 import { Scheduler } from "../scheduler/scheduler.js";
 import type { OutboxHandler } from "../state/dispatch.js";
@@ -30,16 +31,12 @@ export interface DaemonModule {
 // Each part replaces its alias with an import of its own service type.
 
 /** Unlocked vault and secret provider (plan 6 part C). */
-export type { VaultService };
+/** The 127.0.0.1 page server for vault input and viewing (plan 6 part C4). */
+export type { VaultService, WebServer };
 /** Push channels, binding, caps and confirm buttons (plan 6 part D). */
 /** Timers, inbox processing and in-process jobs (plan 6 part E). */
-export { ConfigService, PushService, Scheduler };
-
 /** Unattended harness runs (plan 6 part F). */
-export type Runner = DaemonModule;
-
-/** The 127.0.0.1 page server for vault input and viewing (plan 6 part C4). */
-export type { WebServer };
+export { ConfigService, PushService, Runner, Scheduler };
 
 /** Facts about this daemon process, for daemon.status and modules. */
 export interface DaemonRuntime {
@@ -109,5 +106,6 @@ export const DEFAULT_MODULES: ModuleOptions = {
 					config: svc.config,
 				})
 			: undefined,
+	runner: (svc) => Runner.fromServices(svc),
 	scheduler: (svc) => Scheduler.fromServices(svc),
 };

@@ -1,0 +1,68 @@
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type RunMeta, zRunMeta } from "@houseview/protocol";
+import type { StateStore } from "../state/store.js";
+
+export const runDir = (home: string, jobId: string) =>
+	join(home, "runs", jobId);
+export const workDir = (home: string, jobId: string, n: number) =>
+	join(runDir(home, jobId), `work-${n}`);
+export const outputFile = (n: number) => `output-${n}.json`;
+
+/** Writes `path` via a temp file and rename, so readers never see half a file. */
+export function writeAtomic(path: string, text: string, mode = 0o600): void {
+	const tmp = `${path}.${process.pid}.tmp`;
+	writeFileSync(tmp, text, { mode });
+	renameSync(tmp, path);
+}
+
+/** The trigger a job's payload names ("schedule", "manual", "event"), else "unknown". */
+export function jobTrigger(payload: unknown): string {
+	const t = (payload as { trigger?: unknown } | null)?.trigger;
+	return typeof t === "string" ? t : "unknown";
+}
+
+/**
+ * Rebuilds runs/<job>/meta.json from the state database (zRunMeta) and
+ * writes it atomically; returns what was written.
+ */
+export function writeRunMeta(
+	home: string,
+	state: StateStore,
+	jobId: string,
+	run: {
+		harness: RunMeta["harness"];
+		model: string | null;
+		skills: RunMeta["skills"];
+	},
+): RunMeta {
+	const job = state.getJob(jobId);
+	if (job === null) throw new Error(`no job ${jobId}`);
+	const dir = runDir(home, jobId);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const attempts = state.listAttempts(jobId);
+	const meta: RunMeta = zRunMeta.parse({
+		job_id: job.id,
+		kind: job.kind,
+		trigger: jobTrigger(job.payload),
+		harness: run.harness,
+		model: attempts.findLast((a) => a.model)?.model ?? run.model,
+		skills: run.skills,
+		attempts: attempts.map((a) => ({
+			n: a.n,
+			status: a.status,
+			session_id: a.sessionId,
+			started_at: a.startedAt,
+			ended_at: a.endedAt,
+			tokens_in: a.tokensIn,
+			tokens_out: a.tokensOut,
+			cost_usd: a.costUsd,
+			estimated: a.costEstimated ?? true,
+			error: a.error,
+			output: existsSync(join(dir, outputFile(a.n))) ? outputFile(a.n) : null,
+		})),
+		status: job.status,
+	});
+	writeAtomic(join(dir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
+	return meta;
+}

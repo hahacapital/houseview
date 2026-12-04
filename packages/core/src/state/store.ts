@@ -75,6 +75,23 @@ export interface Attempt {
 	endedAt: string | null;
 	costUsd: string | null;
 	error: string | null;
+	/** Unattended runs (plan 6 F2): the process start time recorded with pid. */
+	pidStarted: string | null;
+	harness: string | null;
+	model: string | null;
+	tokensIn: number | null;
+	tokensOut: number | null;
+	/** cost_usd is an estimate (always, for harness runs). */
+	costEstimated: boolean | null;
+}
+
+/** What a finished harness run adds to its attempt row (plan 6 F2). */
+export interface AttemptRun {
+	harness?: string;
+	model?: string | null;
+	tokensIn?: number;
+	tokensOut?: number;
+	costEstimated?: boolean;
 }
 export interface TokenInfo {
 	id: string;
@@ -150,6 +167,15 @@ function toAttempt(r: Row): Attempt {
 		endedAt: (r.ended_at as string | null) ?? null,
 		costUsd: (r.cost_usd as string | null) ?? null,
 		error: (r.error as string | null) ?? null,
+		pidStarted: (r.pid_started as string | null) ?? null,
+		harness: (r.harness as string | null) ?? null,
+		model: (r.model as string | null) ?? null,
+		tokensIn: (r.tokens_in as number | null) ?? null,
+		tokensOut: (r.tokens_out as number | null) ?? null,
+		costEstimated:
+			r.cost_estimated === null || r.cost_estimated === undefined
+				? null
+				: r.cost_estimated === 1,
 	};
 }
 const sha = (s: string) => createHash("sha256").update(s).digest();
@@ -416,8 +442,14 @@ export class StateStore {
 		})();
 	}
 
-	setAttemptPid(id: string, pid: number): void {
-		this.db.prepare("UPDATE attempts SET pid=? WHERE id=?").run(pid, id);
+	/**
+	 * `pidStarted` is the process start time (orphans.ts): with the pid it
+	 * tells the same process from a later one that reused the pid.
+	 */
+	setAttemptPid(id: string, pid: number, pidStarted?: string | null): void {
+		this.db
+			.prepare("UPDATE attempts SET pid=?, pid_started=? WHERE id=?")
+			.run(pid, pidStarted ?? null, id);
 	}
 
 	setAttemptSession(id: string, sessionId: string): void {
@@ -428,7 +460,11 @@ export class StateStore {
 
 	finishAttempt(
 		id: string,
-		r: { status: "succeeded" | "failed"; costUsd?: string; error?: string },
+		r: {
+			status: "succeeded" | "failed";
+			costUsd?: string;
+			error?: string;
+		} & AttemptRun,
 	): boolean {
 		return this.db.transaction(() => {
 			if (this.getAttempt(id)?.status !== "running") return false;
@@ -446,15 +482,26 @@ export class StateStore {
 	settleAttempt(
 		id: string,
 		status: "succeeded" | "failed" | "stale",
-		r: { costUsd?: string; error?: string } = {},
+		r: { costUsd?: string; error?: string } & AttemptRun = {},
 	): JobStatus {
 		const a = this.getAttempt(id) as Attempt;
 		const now = this.now();
 		this.db
 			.prepare(
-				"UPDATE attempts SET status=?, ended_at=?, cost_usd=?, error=? WHERE id=?",
+				"UPDATE attempts SET status=?, ended_at=?, cost_usd=?, error=?, harness=COALESCE(?,harness), model=COALESCE(?,model), tokens_in=COALESCE(?,tokens_in), tokens_out=COALESCE(?,tokens_out), cost_estimated=COALESCE(?,cost_estimated) WHERE id=?",
 			)
-			.run(status, now, r.costUsd ?? null, r.error ?? null, id);
+			.run(
+				status,
+				now,
+				r.costUsd ?? null,
+				r.error ?? null,
+				r.harness ?? null,
+				r.model ?? null,
+				r.tokensIn ?? null,
+				r.tokensOut ?? null,
+				r.costEstimated === undefined ? null : r.costEstimated ? 1 : 0,
+				id,
+			);
 		this.db
 			.prepare(
 				"UPDATE tokens SET revoked_at=? WHERE attempt_id=? AND revoked_at IS NULL",

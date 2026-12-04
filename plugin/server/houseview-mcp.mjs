@@ -31392,6 +31392,53 @@ var zBriefOutput = external_exports.object({
   ).max(20),
   skipped_alerts_note: external_exports.string().max(500).optional()
 });
+var RUN_OUTPUT_SCHEMAS = {
+  brief_output: zBriefOutput
+};
+var zHarnessName = external_exports.enum(["claude", "codex"]);
+var zSkillName = external_exports.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]*$/);
+var zRunSpec = external_exports.strictObject({
+  harness: zHarnessName,
+  model: external_exports.string().min(1).max(100).optional(),
+  skills: external_exports.array(zSkillName).max(10),
+  prompt: external_exports.string().min(1).max(2e4),
+  scopes: external_exports.array(external_exports.enum(TOKEN_SCOPES)).min(1),
+  output_schema: external_exports.enum(
+    Object.keys(RUN_OUTPUT_SCHEMAS)
+  ),
+  budget_usd: external_exports.number().positive().max(100),
+  wall_clock_sec: external_exports.int().min(1).max(4 * 3600),
+  codex_token_cap: external_exports.int().min(1e3).max(1e8),
+  /** Native session to continue (claude --resume, codex exec resume). */
+  resume_session: external_exports.string().min(1).max(200).optional()
+});
+var zRunAttemptMeta = external_exports.object({
+  n: external_exports.int().min(1),
+  status: external_exports.enum(["running", "succeeded", "failed", "stale"]),
+  session_id: external_exports.string().nullable(),
+  started_at: external_exports.string(),
+  ended_at: external_exports.string().nullable(),
+  tokens_in: external_exports.int().min(0).nullable(),
+  tokens_out: external_exports.int().min(0).nullable(),
+  cost_usd: external_exports.string().nullable(),
+  estimated: external_exports.boolean(),
+  error: external_exports.string().nullable(),
+  /** The structured output, relative to runs/<job>/, when it passed the schema. */
+  output: external_exports.string().nullable().optional()
+});
+var zRunMeta = external_exports.object({
+  job_id: external_exports.string(),
+  kind: external_exports.string(),
+  trigger: external_exports.string(),
+  harness: zHarnessName,
+  model: external_exports.string().nullable(),
+  skills: external_exports.array(
+    external_exports.object({ name: external_exports.string(), sha256: external_exports.string().regex(/^[0-9a-f]{64}$/) })
+  ),
+  attempts: external_exports.array(zRunAttemptMeta),
+  status: external_exports.enum(["queued", "running", "succeeded", "failed", "cancelled"]),
+  provenance: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+});
 
 // packages/protocol/src/series.ts
 var zSeriesMeta = external_exports.object({
