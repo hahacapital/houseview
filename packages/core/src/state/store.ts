@@ -14,6 +14,7 @@ import {
 	TOKEN_TTL_MIN_SEC,
 } from "@houseview/protocol";
 import Database from "better-sqlite3";
+import { Decimal } from "decimal.js";
 import type { DateTime } from "luxon";
 import { type Clock, isoUtc } from "../time.js";
 import { migrate } from "./migrate.js";
@@ -890,5 +891,63 @@ export class StateStore {
 				)
 				.all(...o.kinds, o.kind ?? null, o.kind ?? null, o.limit) as Row[]
 		).map(toJob);
+	}
+	// ---- workflows (plan 6 part G) ----
+
+	/** Jobs whose parent_id is `parentId`, oldest first. */
+	listChildJobs(parentId: string): Job[] {
+		return (
+			this.db
+				.prepare(
+					"SELECT * FROM jobs WHERE parent_id=? ORDER BY created_at, rowid",
+				)
+				.all(parentId) as Row[]
+		).map(toJob);
+	}
+
+	/** Sum of cost_usd (decimal text) over attempts started at or after `since`. */
+	attemptCostSince(since: UtcString): string {
+		const rows = this.db
+			.prepare(
+				"SELECT cost_usd c FROM attempts WHERE started_at >= ? AND cost_usd IS NOT NULL",
+			)
+			.all(since) as { c: string }[];
+		return rows.reduce((sum, r) => sum.plus(r.c), new Decimal(0)).toString();
+	}
+
+	/**
+	 * For the latest `n` finished jobs of `parentKind` (newest first), the
+	 * costs of their children's attempts; a workflow's cost is its steps'.
+	 * Parents whose steps recorded no cost are left out.
+	 */
+	recentChildCosts(parentKind: string, n: number): string[][] {
+		const parents = this.db
+			.prepare(
+				"SELECT id FROM jobs WHERE kind=? AND status IN ('succeeded','failed') ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+			)
+			.all(parentKind, n) as { id: string }[];
+		const q = this.db.prepare(
+			"SELECT a.cost_usd c FROM jobs c JOIN attempts a ON a.job_id=c.id WHERE c.parent_id=? AND a.cost_usd IS NOT NULL",
+		);
+		return parents
+			.map((p) => (q.all(p.id) as { c: string }[]).map((r) => r.c))
+			.filter((cs) => cs.length > 0);
+	}
+
+	/**
+	 * Move a job from one of `from` to `to` without touching its attempts;
+	 * false when it was not in `from`. The workflow coordinator uses it where
+	 * a run that ended well still decides the step: a step that answered
+	 * "failed" or asked a question (needs_input) the user must answer first.
+	 */
+	jobTransition(id: string, from: JobStatus[], to: JobStatus): boolean {
+		if (from.length === 0) return false;
+		return (
+			this.db
+				.prepare(
+					`UPDATE jobs SET status=?, updated_at=? WHERE id=? AND status IN (${from.map(() => "?").join(",")})`,
+				)
+				.run(to, this.now(), id, ...from).changes === 1
+		);
 	}
 }

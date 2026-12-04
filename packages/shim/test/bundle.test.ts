@@ -72,7 +72,7 @@ describe("plugin bundle", () => {
 		const c = await connect(downHome);
 		const names = new Set((await c.listTools()).tools.map((t) => t.name));
 		const expected = new Set(TOOL_SPECS.map((t) => t.name));
-		expect(expected.size).toBe(26);
+		expect(expected.size).toBe(29);
 		expect(names).toEqual(expected);
 	});
 	test("a copied bundle reports the daemon is not running", async () => {
