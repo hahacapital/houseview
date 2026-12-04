@@ -30935,6 +30935,109 @@ var zTransaction = external_exports.object({
   description: external_exports.string()
 });
 
+// packages/protocol/src/scopes.ts
+var zScope = external_exports.enum([
+  "portfolio",
+  "series",
+  "news",
+  "calendar",
+  "backtest",
+  "config",
+  "vault",
+  "connectors",
+  "runs",
+  "records"
+]);
+var MAIN_ONLY_SCOPES = [
+  "config",
+  "vault",
+  "connectors",
+  "runs"
+];
+function isMainOnlyScope(s) {
+  return MAIN_ONLY_SCOPES.includes(s);
+}
+var TOKEN_SCOPES = zScope.options.filter(
+  (s) => !isMainOnlyScope(s)
+);
+
+// packages/protocol/src/runs.ts
+var zNumberUse = external_exports.object({
+  value: external_exports.string().min(1).max(40),
+  ref: external_exports.string().min(1).max(500).optional(),
+  formula: external_exports.string().min(1).max(200).optional(),
+  inputs: external_exports.array(external_exports.string().min(1).max(500)).max(10).optional(),
+  unit: external_exports.enum(["pct", "abs"]).optional()
+});
+var zClaim = external_exports.object({
+  text: external_exports.string().min(1).max(2e3),
+  numbers: external_exports.array(zNumberUse).max(50)
+});
+var zBriefOutput = external_exports.object({
+  headline: external_exports.string().min(1).max(200),
+  items: external_exports.array(
+    external_exports.object({
+      title: external_exports.string().min(1).max(200),
+      body: external_exports.string().max(4e3),
+      importance: external_exports.number().int().min(1).max(5),
+      claims: external_exports.array(zClaim).max(30)
+    })
+  ).max(20),
+  skipped_alerts_note: external_exports.string().max(500).optional()
+});
+var RUN_OUTPUT_SCHEMAS = {
+  brief_output: zBriefOutput
+};
+var zHarnessName = external_exports.enum(["claude", "codex"]);
+var zSkillName = external_exports.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]*$/);
+var zRunSpec = external_exports.strictObject({
+  harness: zHarnessName,
+  model: external_exports.string().min(1).max(100).optional(),
+  skills: external_exports.array(zSkillName).max(10),
+  prompt: external_exports.string().min(1).max(2e4),
+  scopes: external_exports.array(external_exports.enum(TOKEN_SCOPES)).min(1),
+  output_schema: external_exports.enum(
+    Object.keys(RUN_OUTPUT_SCHEMAS)
+  ),
+  budget_usd: external_exports.number().positive().max(100),
+  wall_clock_sec: external_exports.int().min(1).max(4 * 3600),
+  codex_token_cap: external_exports.int().min(1e3).max(1e8),
+  /** Native session to continue (claude --resume, codex exec resume). */
+  resume_session: external_exports.string().min(1).max(200).optional()
+});
+var zRunAttemptMeta = external_exports.object({
+  n: external_exports.int().min(1),
+  status: external_exports.enum(["running", "succeeded", "failed", "stale"]),
+  session_id: external_exports.string().nullable(),
+  started_at: external_exports.string(),
+  ended_at: external_exports.string().nullable(),
+  tokens_in: external_exports.int().min(0).nullable(),
+  tokens_out: external_exports.int().min(0).nullable(),
+  cost_usd: external_exports.string().nullable(),
+  estimated: external_exports.boolean(),
+  error: external_exports.string().nullable(),
+  /**
+   * The reported cost went past the run's budget (claude's
+   * --max-budget-usd is checked between turns, so a run can overshoot).
+   */
+  over_budget: external_exports.boolean().optional(),
+  /** The structured output, relative to runs/<job>/, when it passed the schema. */
+  output: external_exports.string().nullable().optional()
+});
+var zRunMeta = external_exports.object({
+  job_id: external_exports.string(),
+  kind: external_exports.string(),
+  trigger: external_exports.string(),
+  harness: zHarnessName,
+  model: external_exports.string().nullable(),
+  skills: external_exports.array(
+    external_exports.object({ name: external_exports.string(), sha256: external_exports.string().regex(/^[0-9a-f]{64}$/) })
+  ),
+  attempts: external_exports.array(zRunAttemptMeta),
+  status: external_exports.enum(["queued", "running", "succeeded", "failed", "cancelled"]),
+  provenance: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+});
+
 // packages/protocol/src/config.ts
 var zSlug = external_exports.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, "\u53EA\u80FD\u7528\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001- \u548C _\uFF0C\u6700\u957F 64");
 var zCron = external_exports.string().trim().min(9).max(100).refine((s) => s.split(/\s+/).length === 5, "cron \u8981\u5199 5 \u6BB5\uFF1A\u5206 \u65F6 \u65E5 \u6708 \u5468");
@@ -31009,7 +31112,11 @@ var LIMIT_FIELDS = {
   daily_wakeups: external_exports.int().min(0).max(1e3),
   daily_pushes: external_exports.int().min(0).max(1e3),
   auth: external_exports.enum(["subscription", "api_key"]),
-  env_secrets: external_exports.boolean()
+  env_secrets: external_exports.boolean(),
+  /** Harness of unattended runs whose job does not name one. */
+  harness: zHarnessName,
+  /** Model of those runs; omitted, the harness's default (codex: the price table's). */
+  model: external_exports.string().min(1).max(100)
 };
 var LIMIT_DEFAULTS = {
   per_run_usd: 1,
@@ -31019,7 +31126,8 @@ var LIMIT_DEFAULTS = {
   daily_wakeups: 10,
   daily_pushes: 20,
   auth: "subscription",
-  env_secrets: true
+  env_secrets: true,
+  harness: "claude"
 };
 var zLimitsFile = external_exports.strictObject({
   version: external_exports.literal(1).default(1),
@@ -31036,7 +31144,9 @@ var zLimitsFile = external_exports.strictObject({
   ),
   daily_pushes: LIMIT_FIELDS.daily_pushes.default(LIMIT_DEFAULTS.daily_pushes),
   auth: LIMIT_FIELDS.auth.default(LIMIT_DEFAULTS.auth),
-  env_secrets: LIMIT_FIELDS.env_secrets.default(LIMIT_DEFAULTS.env_secrets)
+  env_secrets: LIMIT_FIELDS.env_secrets.default(LIMIT_DEFAULTS.env_secrets),
+  harness: LIMIT_FIELDS.harness.default(LIMIT_DEFAULTS.harness),
+  model: LIMIT_FIELDS.model.optional()
 });
 var zAgentConnector = external_exports.strictObject({
   id: zSlug,
@@ -31086,7 +31196,11 @@ var zPushSet = external_exports.strictObject({
     symbols: external_exports.array(zSymbol).max(100).nullable().optional()
   }).optional()
 });
-var zLimitsSet = external_exports.strictObject(LIMIT_FIELDS).partial();
+var zLimitsSet = external_exports.strictObject({
+  ...LIMIT_FIELDS,
+  harness: LIMIT_FIELDS.harness.nullable(),
+  model: LIMIT_FIELDS.model.nullable()
+}).partial();
 var zSourcesSet = external_exports.strictObject({
   mock_scenario: zSlug.nullable().optional(),
   extra_symbols: external_exports.array(zSymbol).max(200).nullable().optional(),
@@ -31308,31 +31422,8 @@ var zReconcileResult = external_exports.object({
   checkedAt: zUtc
 });
 
-// packages/protocol/src/scopes.ts
-var zScope = external_exports.enum([
-  "portfolio",
-  "series",
-  "news",
-  "calendar",
-  "backtest",
-  "config",
-  "vault",
-  "connectors",
-  "runs",
-  "records"
-]);
-var MAIN_ONLY_SCOPES = [
-  "config",
-  "vault",
-  "connectors",
-  "runs"
-];
-function isMainOnlyScope(s) {
-  return MAIN_ONLY_SCOPES.includes(s);
-}
-var TOKEN_SCOPES = zScope.options.filter(
-  (s) => !isMainOnlyScope(s)
-);
+// packages/protocol/src/refs.ts
+var MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 // packages/protocol/src/rpc.ts
 var zRpcRequest = external_exports.object({
@@ -31367,78 +31458,6 @@ var zRpcParams = {
   }),
   ...zVaultRpcParams
 };
-
-// packages/protocol/src/runs.ts
-var zNumberUse = external_exports.object({
-  value: external_exports.string().min(1).max(40),
-  ref: external_exports.string().min(1).max(500).optional(),
-  formula: external_exports.string().min(1).max(200).optional(),
-  inputs: external_exports.array(external_exports.string().min(1).max(500)).max(10).optional(),
-  unit: external_exports.enum(["pct", "abs"]).optional()
-});
-var zClaim = external_exports.object({
-  text: external_exports.string().min(1).max(2e3),
-  numbers: external_exports.array(zNumberUse).max(50)
-});
-var zBriefOutput = external_exports.object({
-  headline: external_exports.string().min(1).max(200),
-  items: external_exports.array(
-    external_exports.object({
-      title: external_exports.string().min(1).max(200),
-      body: external_exports.string().max(4e3),
-      importance: external_exports.number().int().min(1).max(5),
-      claims: external_exports.array(zClaim).max(30)
-    })
-  ).max(20),
-  skipped_alerts_note: external_exports.string().max(500).optional()
-});
-var RUN_OUTPUT_SCHEMAS = {
-  brief_output: zBriefOutput
-};
-var zHarnessName = external_exports.enum(["claude", "codex"]);
-var zSkillName = external_exports.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]*$/);
-var zRunSpec = external_exports.strictObject({
-  harness: zHarnessName,
-  model: external_exports.string().min(1).max(100).optional(),
-  skills: external_exports.array(zSkillName).max(10),
-  prompt: external_exports.string().min(1).max(2e4),
-  scopes: external_exports.array(external_exports.enum(TOKEN_SCOPES)).min(1),
-  output_schema: external_exports.enum(
-    Object.keys(RUN_OUTPUT_SCHEMAS)
-  ),
-  budget_usd: external_exports.number().positive().max(100),
-  wall_clock_sec: external_exports.int().min(1).max(4 * 3600),
-  codex_token_cap: external_exports.int().min(1e3).max(1e8),
-  /** Native session to continue (claude --resume, codex exec resume). */
-  resume_session: external_exports.string().min(1).max(200).optional()
-});
-var zRunAttemptMeta = external_exports.object({
-  n: external_exports.int().min(1),
-  status: external_exports.enum(["running", "succeeded", "failed", "stale"]),
-  session_id: external_exports.string().nullable(),
-  started_at: external_exports.string(),
-  ended_at: external_exports.string().nullable(),
-  tokens_in: external_exports.int().min(0).nullable(),
-  tokens_out: external_exports.int().min(0).nullable(),
-  cost_usd: external_exports.string().nullable(),
-  estimated: external_exports.boolean(),
-  error: external_exports.string().nullable(),
-  /** The structured output, relative to runs/<job>/, when it passed the schema. */
-  output: external_exports.string().nullable().optional()
-});
-var zRunMeta = external_exports.object({
-  job_id: external_exports.string(),
-  kind: external_exports.string(),
-  trigger: external_exports.string(),
-  harness: zHarnessName,
-  model: external_exports.string().nullable(),
-  skills: external_exports.array(
-    external_exports.object({ name: external_exports.string(), sha256: external_exports.string().regex(/^[0-9a-f]{64}$/) })
-  ),
-  attempts: external_exports.array(zRunAttemptMeta),
-  status: external_exports.enum(["queued", "running", "succeeded", "failed", "cancelled"]),
-  provenance: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
-});
 
 // packages/protocol/src/series.ts
 var zSeriesMeta = external_exports.object({
@@ -31714,6 +31733,25 @@ var RUNS_TOOLS = [
     mainOnly: true,
     description: "\u7ED9\u5DF2\u7ED1\u5B9A\u7684 Telegram \u53D1\u4E00\u6761\u6D4B\u8BD5\u6D88\u606F\uFF0C\u8FD4\u56DE {ok, detail}\u3002\u7528\u6237\u95EE\u201C\u63A8\u9001\u901A\u4E0D\u901A\u201D\u6216\u521A\u7ED1\u5B9A\u5B8C\u65F6\u7528\uFF1B\u6CA1\u7ED1\u5B9A\u65F6 detail \u8BF4\u660E\u600E\u4E48\u7ED1\u5B9A\uFF08Vault \u5B58 bot token\uFF0C\u7ED9 bot \u53D1 /start\uFF0C\u56DE\u5BF9\u8BDD\u786E\u8BA4\uFF09\u3002",
     input: external_exports.object({})
+  },
+  {
+    name: "spend_summary",
+    scope: "runs",
+    mainOnly: true,
+    description: "\u65E0\u4EBA\u503C\u5B88\u8FD0\u884C\uFF08\u5B9A\u65F6\u7B80\u62A5\u3001\u4E8B\u4EF6\u8BC4\u4F30\u3001\u56FA\u5B9A\u6D41\u7A0B\uFF09\u67D0\u4E2A\u6708\u7684\u82B1\u8D39\uFF1A\u5408\u8BA1\u3001\u6309\u4EFB\u52A1\u7C7B\u578B\u548C harness \u5206\u5F00\u3001\u8FD0\u884C\u6B21\u6570\u3001\u6BCF\u6708\u4E0A\u9650\u548C\u5269\u4F59\uFF0C\u90FD\u662F\u4F30\u7B97\u3002\u6708\u4EFD\u6309\u5B9A\u65F6\u4EFB\u52A1\u7684\u65F6\u533A\u7B97\uFF0C\u4E0D\u7ED9 month \u65F6\u662F\u672C\u6708\u3002\u7528\u6237\u95EE\u201C\u8FD9\u4E2A\u6708\u82B1\u4E86\u591A\u5C11\u201D\u201C\u8FD8\u5269\u591A\u5C11\u989D\u5EA6\u201D\u65F6\u7528\u3002",
+    input: external_exports.object({
+      month: external_exports.string().regex(MONTH_RE, "\u6708\u4EFD\u5199\u6210 YYYY-MM").optional()
+    })
+  },
+  {
+    name: "runs_list",
+    scope: "runs",
+    mainOnly: true,
+    description: "\u6700\u8FD1\u7684\u65E0\u4EBA\u503C\u5B88\u8FD0\u884C\uFF0C\u6700\u65B0\u7684\u5728\u524D\uFF1A\u4EFB\u52A1 id\u3001\u7C7B\u578B\u3001\u89E6\u53D1\u65B9\u5F0F\u3001\u72B6\u6001\u3001\u5F00\u59CB\u65F6\u95F4\u3001\u82B1\u8D39\uFF08\u4F30\u7B97\uFF09\u548C\u51FA\u5904\u6838\u5BF9\u7ED3\u679C\u3002\u7528\u6237\u95EE\u201C\u6628\u5929\u7684\u7B80\u62A5\u8DD1\u4E86\u6CA1\u6709\u201D\u201C\u6700\u8FD1\u54EA\u6B21\u5931\u8D25\u4E86\u201D\u65F6\u7528\uFF1Bkind \u53EF\u9009 brief\u3001event_wake\u3001workflow\u3002",
+    input: external_exports.object({
+      limit: external_exports.int().min(1).max(50).default(20),
+      kind: external_exports.string().min(1).max(40).optional()
+    })
   }
 ];
 

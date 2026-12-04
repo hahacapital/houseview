@@ -12,6 +12,7 @@ import {
 	TOKEN_TTL_MAX_SEC,
 	zRunSpec,
 } from "@houseview/protocol";
+import { Decimal } from "decimal.js";
 import { z } from "zod";
 import { COST_JOB_KIND } from "../config/cost.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
@@ -40,7 +41,8 @@ import {
 } from "./meta.js";
 import { KILL_GRACE_MS, processStartTime, signalGroup } from "./orphans.js";
 import { defaultPluginDir, type LoadedSkills, loadSkills } from "./skills.js";
-import { runLimits, specForJob } from "./spec.js";
+import { harnessFor, runLimits, specForJob } from "./spec.js";
+import { capOf, monthOf, spendZone, spentThisMonth, usd2 } from "./spend.js";
 
 /** stdout kept in memory for parsing, at most. */
 const MAX_CAPTURE = 32 * 1024 * 1024;
@@ -71,7 +73,10 @@ export interface RunnerOptions {
 	mcpServer?: { command: string; args: string[] };
 	/** codex price table (default evals/prices.yaml). */
 	pricesFile?: string;
-	/** Harness and model for jobs the runner builds a spec for (default claude, its default model). */
+	/**
+	 * Harness and model for jobs the runner builds a spec for, over
+	 * limits.yaml's (tests); a job's payload still wins (harnessFor).
+	 */
 	harness?: HarnessName;
 	model?: string;
 	/** The environment the child's allowlisted env is taken from (default process.env). */
@@ -149,6 +154,8 @@ class RedactedLines {
 export class Runner implements DaemonModule, UnattendedRunner {
 	readonly outboxHandlers: Record<string, OutboxHandler>;
 	private readonly tokens = new Map<string, string>();
+	/** budget_usd of each attempt started here, while it may still run (monthly cap). */
+	private readonly budgets = new Map<string, number>();
 	private readonly live = new Map<string, Live>();
 	private readonly o: RunnerOptions;
 	private closed = false;
@@ -211,10 +218,13 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		}
 		let spec: RunSpec;
 		try {
+			const cfg = this.svc.config?.config();
 			spec = specForJob(job, {
-				harness: this.o.harness ?? "claude",
-				...(this.o.model ? { model: this.o.model } : {}),
-				limits: runLimits(this.svc.config?.config()),
+				...harnessFor(job.payload, cfg, {
+					...(this.o.harness && { harness: this.o.harness }),
+					...(this.o.model && { model: this.o.model }),
+				}),
+				limits: runLimits(cfg),
 			});
 		} catch (e) {
 			this.failUnstarted(job.id, (e as Error).message, true);
@@ -243,6 +253,12 @@ export class Runner implements DaemonModule, UnattendedRunner {
 	 * `spec.scopes` and lasting the wall clock plus 5 minutes, and queues its
 	 * `spawn` outbox row. The process starts when the dispatcher delivers the
 	 * row. A spec that does not validate fails the job instead.
+	 *
+	 * Spend caps (plan 6 F3): the budget, wall clock and codex token cap are
+	 * lowered to limits.yaml's per-run values; when this month's spend plus
+	 * the budgets of runs still going plus this budget would pass
+	 * `monthly_usd`, the job fails without starting and a system push says
+	 * so (once a day).
 	 */
 	startRun(jobId: string, raw: RunSpec): Attempt | null {
 		const parsed = zRunSpec.safeParse(raw);
@@ -254,7 +270,21 @@ export class Runner implements DaemonModule, UnattendedRunner {
 			);
 			return null;
 		}
-		const spec = parsed.data;
+		const cfg = this.svc.config?.config();
+		const lim = runLimits(cfg);
+		const spec: RunSpec = {
+			...parsed.data,
+			budget_usd: Math.min(parsed.data.budget_usd, lim.per_run_usd),
+			wall_clock_sec: Math.min(
+				parsed.data.wall_clock_sec,
+				lim.wall_clock_min * 60,
+			),
+			codex_token_cap: Math.min(
+				parsed.data.codex_token_cap,
+				lim.codex_tokens_per_run,
+			),
+		};
+		if (this.overMonthlyCap(jobId, spec, capOf(cfg))) return null;
 		if (spec.harness === "codex") {
 			const why = this.codexPriceProblem(spec);
 			if (why) {
@@ -271,7 +301,56 @@ export class Runner implements DaemonModule, UnattendedRunner {
 			spawn: { spec },
 		});
 		this.tokens.set(attempt.id, token);
+		this.budgets.set(attempt.id, spec.budget_usd);
 		return attempt;
+	}
+
+	/** Budgets of attempts this runner started that are still running. */
+	private reserved(): Decimal {
+		let sum = new Decimal(0);
+		for (const [id, b] of this.budgets) {
+			if (this.svc.state.getAttempt(id)?.status === "running")
+				sum = sum.plus(b);
+			else this.budgets.delete(id);
+		}
+		return sum;
+	}
+
+	/**
+	 * True (and the job failed, the user told once a day) when starting a run
+	 * with this budget could take the month past `monthly_usd`.
+	 */
+	private overMonthlyCap(jobId: string, spec: RunSpec, cap: number): boolean {
+		// a job not queued is startAttempt's error to report, as before
+		if (this.svc.state.getJob(jobId)?.status !== "queued") return false;
+		const now = this.svc.runtime.clock();
+		const tz = spendZone(this.svc);
+		const spent = spentThisMonth(this.svc.state, tz, now);
+		const reserved = this.reserved();
+		if (!spent.plus(reserved).plus(spec.budget_usd).greaterThan(cap))
+			return false;
+		const month = monthOf(now, tz);
+		this.failUnstarted(
+			jobId,
+			`本月花费已到上限：${month} 已花 $${usd2(spent)}（估算）${reserved.isZero() ? "" : `，运行中的预留 $${usd2(reserved)}`}，这次预算 $${spec.budget_usd}，每月上限 $${cap}，没有启动`,
+		);
+		const job = this.svc.state.getJob(jobId);
+		if (job !== null) this.deliverEvent(job);
+		try {
+			pushSink(this.svc).enqueue(
+				{
+					kind: "system",
+					title: "本月花费已到上限",
+					body: `${month} 无人值守运行的花费（估算）加上这次的预算会超过每月上限 $${cap}，这次没有启动。本月剩下的额度放不下一次运行时，简报、事件评估和固定流程都会这样跳过（事件仍按固定格式提醒）。要继续，可以在对话里提高每月上限。`,
+				},
+				// one a day: the outbox drops the same key with the same text
+				`spend-cap:${now.setZone(tz).toFormat("yyyy-MM-dd")}`,
+				{ jobId },
+			);
+		} catch (e) {
+			this.log({ job: jobId, error: `上限说明没有发出：${String(e)}` });
+		}
+		return true;
 	}
 
 	/** Why a codex run cannot start: no price for its model means no cost, so no budget. */
@@ -623,6 +702,30 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		if (msg !== undefined) this.notifyFailure(live.jobId, msg);
 	}
 
+	/**
+	 * An event wake that did not run still delivers its event, in the fixed
+	 * format the scheduler uses when no agent is woken (same outbox key, so
+	 * never twice).
+	 */
+	private deliverEvent(job: Job): void {
+		const hit = (job.payload as { event?: EventHit } | null)?.event;
+		if (job.kind !== COST_JOB_KIND.event_wake || !hit?.title) return;
+		try {
+			const m: AlertMessage = {
+				kind: "event",
+				title: hit.title,
+				body: hit.body ?? "",
+				refs: hit.refs ?? [],
+			};
+			pushSink(this.svc).enqueue(m, `event:${hit.key}`, {
+				countsTowardCap: true,
+				jobId: job.id,
+			});
+		} catch (e) {
+			this.log({ job: job.id, error: `事件提醒没有发出：${String(e)}` });
+		}
+	}
+
 	/** A failed unattended run is pushed as a system message (〔我定〕23: no automatic re-run). */
 	private notifyFailure(jobId: string, error: string): void {
 		const job = this.svc.state.getJob(jobId);
@@ -631,25 +734,9 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		const how = { schedule: "定时", event: "事件触发", manual: "手动" }[
 			jobTrigger(job.payload)
 		];
-		const sink = pushSink(this.svc);
-		// A failed event wake still delivers the event, in the fixed format the
-		// scheduler uses when no agent is woken (same outbox key, so never twice).
-		const hit = (job.payload as { event?: EventHit } | null)?.event;
-		if (job.kind === COST_JOB_KIND.event_wake && hit?.title) {
-			try {
-				const m: AlertMessage = {
-					kind: "event",
-					title: hit.title,
-					body: hit.body ?? "",
-					refs: hit.refs ?? [],
-				};
-				sink.enqueue(m, `event:${hit.key}`, { countsTowardCap: true, jobId });
-			} catch (e) {
-				this.log({ job: jobId, error: `事件提醒没有发出：${String(e)}` });
-			}
-		}
+		this.deliverEvent(job);
 		try {
-			sink.enqueue(
+			pushSink(this.svc).enqueue(
 				{
 					kind: "system",
 					title: `${label}没有完成`,

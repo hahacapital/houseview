@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { zBacktestRule } from "./backtest.js";
+import { zHarnessName } from "./runs.js";
 
 /**
  * The YAML files under <home>/config, the only source of configuration
@@ -140,6 +141,10 @@ const LIMIT_FIELDS = {
 	daily_pushes: z.int().min(0).max(1000),
 	auth: z.enum(["subscription", "api_key"]),
 	env_secrets: z.boolean(),
+	/** Harness of unattended runs whose job does not name one. */
+	harness: zHarnessName,
+	/** Model of those runs; omitted, the harness's default (codex: the price table's). */
+	model: z.string().min(1).max(100),
 };
 
 export const LIMIT_DEFAULTS = {
@@ -151,6 +156,7 @@ export const LIMIT_DEFAULTS = {
 	daily_pushes: 20,
 	auth: "subscription",
 	env_secrets: true,
+	harness: "claude",
 } as const;
 
 export const zLimitsFile = z.strictObject({
@@ -169,6 +175,8 @@ export const zLimitsFile = z.strictObject({
 	daily_pushes: LIMIT_FIELDS.daily_pushes.default(LIMIT_DEFAULTS.daily_pushes),
 	auth: LIMIT_FIELDS.auth.default(LIMIT_DEFAULTS.auth),
 	env_secrets: LIMIT_FIELDS.env_secrets.default(LIMIT_DEFAULTS.env_secrets),
+	harness: LIMIT_FIELDS.harness.default(LIMIT_DEFAULTS.harness),
+	model: LIMIT_FIELDS.model.optional(),
 });
 export type LimitsFile = z.infer<typeof zLimitsFile>;
 
@@ -263,7 +271,14 @@ export const zPushSet = z.strictObject({
 		.optional(),
 });
 
-export const zLimitsSet = z.strictObject(LIMIT_FIELDS).partial();
+/** `model: null` removes the model (back to the harness default); `harness: null` resets to claude. */
+export const zLimitsSet = z
+	.strictObject({
+		...LIMIT_FIELDS,
+		harness: LIMIT_FIELDS.harness.nullable(),
+		model: LIMIT_FIELDS.model.nullable(),
+	})
+	.partial();
 
 export const zSourcesSet = z.strictObject({
 	mock_scenario: zSlug.nullable().optional(),

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type RunMeta, zRunMeta } from "@houseview/protocol";
+import { Decimal } from "decimal.js";
 import type { StateStore } from "../state/store.js";
 
 export const runDir = (home: string, jobId: string) =>
@@ -20,6 +21,21 @@ export function writeAtomic(path: string, text: string, mode = 0o600): void {
 export function jobTrigger(payload: unknown): string {
 	const t = (payload as { trigger?: unknown } | null)?.trigger;
 	return typeof t === "string" ? t : "unknown";
+}
+
+/** cost_usd above the budget_usd of the spec the attempt was spawned with. */
+function overBudget(
+	state: StateStore,
+	attemptId: string,
+	cost: string | null,
+): boolean {
+	if (cost === null) return false;
+	const budget = (
+		state.outboxByIdem(`spawn:${attemptId}`)?.payload as
+			| { spec?: { budget_usd?: unknown } }
+			| undefined
+	)?.spec?.budget_usd;
+	return typeof budget === "number" && new Decimal(cost).greaterThan(budget);
 }
 
 /**
@@ -59,6 +75,7 @@ export function writeRunMeta(
 			cost_usd: a.costUsd,
 			estimated: a.costEstimated ?? true,
 			error: a.error,
+			...(overBudget(state, a.id, a.costUsd) && { over_budget: true }),
 			output: existsSync(join(dir, outputFile(a.n))) ? outputFile(a.n) : null,
 		})),
 		status: job.status,

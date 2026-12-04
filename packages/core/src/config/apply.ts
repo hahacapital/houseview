@@ -6,6 +6,7 @@ import {
 	type ProposalPreview,
 } from "@houseview/protocol";
 import { Document } from "yaml";
+import { spendSummary } from "../runner/spend.js";
 import type { Proposal } from "../state/store.js";
 import { isoUtc } from "../time.js";
 import { ToolArgError, type ToolCaller, ToolFailed } from "../tools/context.js";
@@ -473,12 +474,24 @@ export function show(
 	}
 	if (want.has("limits")) {
 		const l = cfg.limits;
+		const spent = spendSummary({
+			state: svc.state,
+			cfg,
+			localZone: svc.localZone,
+			now,
+		});
 		out.limits = {
 			value: l,
-			/** Filled by plan 6 F3 (spend_summary). */
-			spent_this_month: null,
+			spent_this_month: {
+				month: spent.month,
+				total_usd: spent.total_usd,
+				remaining_usd: spent.remaining_usd,
+				estimated: true,
+			},
 			summary: [
 				`每次无人值守运行最多 $${l.per_run_usd}、${l.wall_clock_min} 分钟；每月最多 $${l.monthly_usd}`,
+				`本月（${spent.month}）已花 $${spent.total_usd.value}（估算），还剩 $${spent.remaining_usd.value}`,
+				`无人值守运行用 ${l.harness}${l.model ? `，模型 ${l.model}` : "，默认模型"}`,
 				`Codex 每次最多 ${l.codex_tokens_per_run} token；每天事件唤醒最多 ${l.daily_wakeups} 次、推送最多 ${l.daily_pushes} 条`,
 				`计费：${l.auth === "subscription" ? "订阅额度" : "API key"}；环境变量密钥：${l.env_secrets ? "允许" : "不允许"}`,
 			],

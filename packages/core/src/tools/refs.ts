@@ -1,5 +1,6 @@
 import { decimalString, parseRef, zUtc } from "@houseview/protocol";
 import type { Decimal } from "decimal.js";
+import { capOf, spendTotals, spendValue, spendZone } from "../runner/spend.js";
 import { isoUtc } from "../time.js";
 import { readRunValue } from "./backtest.js";
 import type { ToolContext } from "./context.js";
@@ -122,6 +123,26 @@ export function resolveRef(
 			// parseRef has checked the run id, so the path cannot leave runs/backtests
 			const v = readRunValue(ctx.home, p.runId, p.pointer);
 			if (v === undefined) throw miss();
+			return v;
+		}
+		case "spend": {
+			// Attempts ended by asOf (unpinned: by now, so it grows during the
+			// month). The month is read in the current schedules zone, and
+			// cap_usd / remaining_usd use the current limits.yaml: changing
+			// either after the answer makes those numbers drift.
+			const svc = ctx.services;
+			if (svc === undefined) throw miss();
+			const now = isoUtc(ctx.clock());
+			if (p.asOf !== null && (!zUtc.safeParse(p.asOf).success || p.asOf > now))
+				throw miss();
+			const t = spendTotals(svc.state, {
+				month: p.month,
+				tz: spendZone(svc),
+				asOf: p.asOf ?? now,
+				cap: capOf(svc.config?.config()),
+			});
+			const v = spendValue(t, p.field, p.key);
+			if (v === null) throw miss();
 			return v;
 		}
 		default:

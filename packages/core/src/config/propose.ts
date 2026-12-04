@@ -3,7 +3,6 @@ import {
 	type ConfigChange,
 	type ConfigFileName,
 	type ConfigSnapshot,
-	type LIMIT_DEFAULTS,
 	type LimitsFile,
 } from "@houseview/protocol";
 import { ToolArgError } from "../tools/context.js";
@@ -162,7 +161,7 @@ const SET_LABEL: Record<ConfigFileName, string> = {
 	sources: "数据源设置",
 };
 
-const LIMIT_LABEL: Record<keyof typeof LIMIT_DEFAULTS, string> = {
+const LIMIT_LABEL: Record<Exclude<keyof LimitsFile, "version">, string> = {
 	per_run_usd: "单次运行花费上限（美元）",
 	monthly_usd: "每月花费上限（美元）",
 	wall_clock_min: "单次运行时长上限（分钟）",
@@ -171,7 +170,30 @@ const LIMIT_LABEL: Record<keyof typeof LIMIT_DEFAULTS, string> = {
 	daily_pushes: "每天推送条数上限",
 	auth: "计费方式",
 	env_secrets: "从环境变量读密钥",
+	harness: "无人值守运行用的 harness",
+	model: "无人值守运行用的模型",
 };
+
+/**
+ * What a limits change does to the harness and model of unattended runs,
+ * as preview warnings (they are not loosenings, but change whose quota and
+ * which model the runs use).
+ */
+export function runnerNotes(
+	before: ConfigSnapshot,
+	after: ConfigSnapshot,
+): string[] {
+	const b = before.limits;
+	const a = after.limits;
+	if (a.harness === b.harness && a.model === b.model) return [];
+	const model = (l: LimitsFile) => l.model ?? "默认模型";
+	const out = [
+		`${LIMIT_LABEL.harness}和模型：${b.harness}（${model(b)}）→ ${a.harness}（${model(a)}），之后没有指定的简报和事件评估都这样跑${a.harness === "codex" ? "，用的是 Codex（OpenAI）那边的额度" : ""}`,
+	];
+	if (a.model !== undefined && a.harness !== b.harness)
+		out.push(`模型 ${a.model} 要是 ${a.harness} 支持的模型，否则运行会失败`);
+	return out;
+}
 
 /** Where the change loosens a limit (plan 6 B2); each is shown as "⚠ 放宽". */
 export function loosening(

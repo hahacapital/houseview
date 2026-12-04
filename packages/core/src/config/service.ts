@@ -45,6 +45,7 @@ import {
 	type ExternalChange,
 	isFileChange,
 	loosening,
+	runnerNotes,
 	usesQuota,
 } from "./propose.js";
 import { describeCron, nextFires } from "./schedule.js";
@@ -311,6 +312,7 @@ export class ConfigService implements DaemonModule {
 			base_hashes = { [a.file]: this.store.hash(a.file) };
 			after_hashes = { [a.file]: sha256(newText) };
 			loosens = loosening(before, after);
+			warnings.push(...runnerNotes(before, after));
 			uses_quota = usesQuota(before, after, change);
 			const broken = this.store.errors().find((e) => e.file === a.file);
 			if (broken)

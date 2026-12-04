@@ -98,6 +98,11 @@ export const zRunAttemptMeta = z.object({
 	cost_usd: z.string().nullable(),
 	estimated: z.boolean(),
 	error: z.string().nullable(),
+	/**
+	 * The reported cost went past the run's budget (claude's
+	 * --max-budget-usd is checked between turns, so a run can overshoot).
+	 */
+	over_budget: z.boolean().optional(),
 	/** The structured output, relative to runs/<job>/, when it passed the schema. */
 	output: z.string().nullable().optional(),
 });

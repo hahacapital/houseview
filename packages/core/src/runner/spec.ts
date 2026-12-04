@@ -2,6 +2,7 @@ import {
 	type ConfigSnapshot,
 	LIMIT_DEFAULTS,
 	type RunSpec,
+	zHarnessName,
 	zRunSpec,
 	zScheduleArgs,
 } from "@houseview/protocol";
@@ -32,6 +33,32 @@ export function runLimits(cfg: ConfigSnapshot | undefined): RunLimits {
 		wall_clock_min: l.wall_clock_min,
 		codex_tokens_per_run: l.codex_tokens_per_run,
 	};
+}
+
+/**
+ * The harness and model of a job's run: what the job's payload names
+ * (`harness`, `model`), else the runner's own override (tests), else
+ * limits.yaml's `harness` / `model`. limits.yaml's model only goes with
+ * limits.yaml's harness.
+ */
+export function harnessFor(
+	payload: unknown,
+	cfg: ConfigSnapshot | undefined,
+	override: { harness?: HarnessName; model?: string } = {},
+): { harness: HarnessName; model?: string } {
+	const p = (payload ?? {}) as { harness?: unknown; model?: unknown };
+	const own = zHarnessName.safeParse(p.harness);
+	const l = cfg?.limits;
+	const harness =
+		(own.success ? own.data : undefined) ??
+		override.harness ??
+		l?.harness ??
+		LIMIT_DEFAULTS.harness;
+	const model =
+		(typeof p.model === "string" && p.model !== "" ? p.model : undefined) ??
+		override.model ??
+		(l !== undefined && harness === l.harness ? l.model : undefined);
+	return { harness, ...(model !== undefined && { model }) };
 }
 
 function bounds(limits: RunLimits) {

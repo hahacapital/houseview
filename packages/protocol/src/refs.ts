@@ -65,7 +65,41 @@ export type RefParts =
 	| { kind: "cal"; eventId: string; field: "epsForecast"; asOf: string }
 	| { kind: "news"; newsId: string }
 	/** A value in a backtest run record: `pointer` is an RFC 6901 JSON pointer into it. */
-	| { kind: "bt"; runId: string; pointer: string };
+	| { kind: "bt"; runId: string; pointer: string }
+	/**
+	 * Unattended-run spend in a local month (plan 6 F3), encoded as
+	 * `spend:<month>[@<asOf>]:<field>[.<key>]`. `asOf` pins the attempts
+	 * counted to those ended by then; null counts every attempt so far, so
+	 * it grows while the month runs. `key` names the kind or harness of the
+	 * by_kind / by_harness fields.
+	 */
+	| {
+			kind: "spend";
+			month: string;
+			asOf: string | null;
+			field: SpendField;
+			key: string | null;
+	  };
+
+export const SPEND_FIELDS = [
+	"total_usd",
+	"runs",
+	"cap_usd",
+	"remaining_usd",
+	"by_kind",
+	"by_harness",
+] as const;
+export type SpendField = (typeof SPEND_FIELDS)[number];
+const SPEND_KEYED: readonly SpendField[] = ["by_kind", "by_harness"];
+
+/** A local calendar month, YYYY-MM. */
+export const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function checkSpend(month: string, field: SpendField, key: string | null) {
+	if (!MONTH_RE.test(month)) throw new Error("invalid ref: bad month");
+	if (SPEND_KEYED.includes(field) !== (key !== null) || key === "")
+		throw new Error(`invalid ref: spend ${field} key`);
+}
 
 /** A backtest run id: 16 lowercase hex digits (also the record's file name). */
 export const RUN_ID_RE = /^[0-9a-f]{16}$/;
@@ -128,6 +162,7 @@ export function makeRef(p: RefParts): Ref {
 		);
 	if (p.kind === "bt") checkBt(p.runId, p.pointer);
 	if (p.kind === "chg") checkChgInstants(p.fromAsOf, p.toAsOf);
+	if (p.kind === "spend") checkSpend(p.month, p.field, p.key);
 	switch (p.kind) {
 		case "series":
 			return `series:${enc(p.seriesId)}:${enc(p.obsDate)}:${enc(p.vintage)}@${enc(p.asOf)}`;
@@ -149,6 +184,8 @@ export function makeRef(p: RefParts): Ref {
 			return `news:${enc(p.newsId)}`;
 		case "bt":
 			return `bt:${p.runId}:${enc(p.pointer)}`;
+		case "spend":
+			return `spend:${withAt(p.month, p.asOf)}:${p.field}${p.key === null ? "" : `.${enc(p.key)}`}`;
 	}
 }
 
@@ -281,6 +318,17 @@ export function parseRef(r: Ref): RefParts {
 			const pointer = dec(parts[2] as string);
 			checkBt(runId, pointer);
 			return { kind, runId, pointer };
+		}
+		case "spend": {
+			// spend:<month>[@<asOf>]:<field>[.<key>]
+			need(3);
+			const [month, asOf] = splitAt(parts[1] as string);
+			const seg = parts[2] as string;
+			const dot = seg.indexOf(".");
+			const field = oneOf(dot < 0 ? seg : seg.slice(0, dot), SPEND_FIELDS);
+			const key = dot < 0 ? null : dec(seg.slice(dot + 1));
+			checkSpend(month, field, key);
+			return { kind, month, asOf, field, key };
 		}
 		default:
 			throw new Error("invalid ref: unknown kind");
