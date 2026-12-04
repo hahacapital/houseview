@@ -21,6 +21,10 @@ export const zRunHeader = z.object({
 	gitCommit: z.string(),
 	gitDirty: z.boolean(),
 	cases: z.array(z.string()),
+	/** ran with the plugin's skills; files from before plan 5 lack it: false */
+	plugin: z.boolean().default(false),
+	/** pluginSha() when plugin, else null */
+	pluginSha: z.string().nullable().default(null),
 });
 export type RunHeader = z.output<typeof zRunHeader>;
 
@@ -46,6 +50,8 @@ export const zCaseResult = z.object({
 	scores: z.any() /* CaseScores */,
 	judge: z.any().nullable(),
 	answer: z.string(),
+	/** houseview skills the agent loaded (claude with the plugin) */
+	skills: z.array(z.string()).optional(),
 	error: z.string().optional(),
 });
 export type CaseResult = z.output<typeof zCaseResult>;
@@ -55,6 +61,8 @@ export const zRunEnd = z.object({
 	finishedAt: zUtc,
 	stopped: z.enum(["done", "interrupted", "max_total_usd"]),
 	totalCostUsd: z.number(),
+	/** a case that ran out of the total budget and was not recorded */
+	cutCase: z.string().optional(),
 });
 export type RunEnd = z.output<typeof zRunEnd>;
 
@@ -191,6 +199,10 @@ export interface Comparison {
 	snapshotChanged: string[];
 	/** judge prompt or judge model differ (judged vs unjudged included) */
 	judgeChanged: boolean;
+	/** one run had the plugin, the other did not */
+	pluginMismatch: boolean;
+	/** both had the plugin, with different contents (pluginSha) */
+	pluginChanged: boolean;
 	/** either file had an unparseable last line that was skipped */
 	truncated: boolean;
 	/** over the case ids both runs have, so the two are like for like */
@@ -217,6 +229,10 @@ export function compareRuns(aFile: string, bFile: string): Comparison {
 		judgeChanged:
 			a.header.judgeModel !== b.header.judgeModel ||
 			a.header.judgePromptSha !== b.header.judgePromptSha,
+		pluginMismatch: a.header.plugin !== b.header.plugin,
+		pluginChanged:
+			a.header.plugin === b.header.plugin &&
+			a.header.pluginSha !== b.header.pluginSha,
 		truncated: a.truncated || b.truncated,
 		summary: { a: runStats(shared(a, bm)), b: runStats(shared(b, am)) },
 	};
@@ -273,6 +289,8 @@ export function formatComparison(c: Comparison): string {
 		lines.push(`快照不同（结果不可直接比）：${c.snapshotChanged.join("，")}`);
 	if (c.judgeChanged)
 		lines.push("评分模型或提示词不同（含一边没用评分模型）：分数不可直接比");
+	if (c.pluginMismatch) lines.push("一边带插件一边不带，分数差异主要来自插件");
+	if (c.pluginChanged) lines.push("插件内容变了");
 	if (c.truncated) lines.push(TRUNCATED_NOTE);
 	return lines.join("\n");
 }

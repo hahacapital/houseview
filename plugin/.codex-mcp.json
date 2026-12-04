@@ -1,0 +1,11 @@
+{
+	"mcpServers": {
+		"houseview": {
+			"command": "node",
+			"args": ["./server/houseview-mcp.mjs"],
+			"cwd": ".",
+			"env_vars": ["HOUSEVIEW_HOME", "HOUSEVIEW_TOKEN"],
+			"tool_timeout_sec": 360
+		}
+	}
+}

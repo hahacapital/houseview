@@ -231,6 +231,7 @@ export function registerEval(
 		.option("--tags <list>", "标签，逗号分隔")
 		.option("--model <m>", "模型")
 		.option("--no-judge", "不用评分模型")
+		.option("--no-plugin", "不带插件（只有工具，没有技能）的对照")
 		.option("--max-total-usd <n>", "总费用上限（美元）", "30")
 		.option("--keep", "保留临时目录")
 		.option("--dry-run", "只列出选中的用例和预算")
@@ -242,6 +243,7 @@ export function registerEval(
 				tags?: string;
 				model?: string;
 				judge: boolean;
+				plugin: boolean;
 				maxTotalUsd: string;
 				keep?: boolean;
 				dryRun?: boolean;
@@ -286,6 +288,7 @@ export function registerEval(
 						...(filter.tags ? { tags: filter.tags } : {}),
 						...(o.model ? { model: o.model } : {}),
 						judge: o.judge,
+						plugin: o.plugin,
 						...(env.HOUSEVIEW_EVAL_JUDGE_BIN
 							? { judgeBin: env.HOUSEVIEW_EVAL_JUDGE_BIN }
 							: {}),
@@ -305,6 +308,10 @@ export function registerEval(
 				if (prev) out(E.formatComparison(E.compareRuns(prev, res.file)));
 				if (res.end.stopped === "max_total_usd")
 					out("已达到费用上限，提前结束");
+				if (res.end.cutCase)
+					out(
+						`最后一个用例 ${res.end.cutCase} 因为总预算用完没跑完，结果里没有它`,
+					);
 				if (res.end.stopped === "interrupted") {
 					out("已中断");
 					process.exitCode = STOP_SIGNALS[stoppedBy];

@@ -281,3 +281,28 @@ test("eval show prints the judge verdict, or that the judge failed", () => {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("eval run --no-plugin records a run without the plugin", () => {
+	const before = new Set(resultFiles());
+	const r = hv(
+		"eval",
+		"run",
+		"--harness",
+		"claude",
+		"--no-judge",
+		"--no-plugin",
+		"--cases",
+		"t-case-a",
+	);
+	expect(r.code, r.err).toBe(0);
+	const file = resultFiles().find((f) => !before.has(f)) as string;
+	const head = JSON.parse(
+		readFileSync(join(evalsDir, "results", file), "utf8").split(
+			"\n",
+		)[0] as string,
+	);
+	expect(head.plugin).toBe(false);
+	expect(head.pluginSha).toBeNull();
+	// the previous run had the plugin: the comparison says so
+	expect(r.out).toContain("一边带插件一边不带");
+}, 120_000);

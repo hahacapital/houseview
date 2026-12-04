@@ -6,7 +6,8 @@ import {
 	openSync,
 	readFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { userInfo } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	AlreadyRunning,
@@ -53,6 +54,7 @@ import { Command, CommanderError, Option } from "commander";
 import { DateTime } from "luxon";
 import { parse as parseYaml } from "yaml";
 import { registerEval } from "./eval.js";
+import { installService, realRunner, uninstallService } from "./service.js";
 
 type Env = Record<string, string | undefined>;
 type Out = (text: string) => void;
@@ -386,6 +388,31 @@ export async function run(
 		throw e;
 	};
 
+	/** RPC-stops the daemon and waits for its process and socket to go away. */
+	const stopDaemon = async (): Promise<void> => {
+		let pid: number | undefined;
+		const r = (await rpc(home, "daemon.stop")) as { pid?: unknown };
+		if (typeof r.pid === "number" && r.pid > 0) pid = r.pid;
+		const alive = (p: number): boolean => {
+			try {
+				process.kill(p, 0);
+				return true;
+			} catch (e) {
+				// EPERM: the process exists but belongs to someone else.
+				return (e as NodeJS.ErrnoException).code === "EPERM";
+			}
+		};
+		// Wait for the process itself to exit, not just its socket, so an
+		// immediate `daemon start` never meets the old lock holder.
+		const deadline = Date.now() + 10_000;
+		const sock = join(home, "run", "houseviewd.sock");
+		while (existsSync(sock) || (pid !== undefined && alive(pid))) {
+			if (Date.now() > deadline)
+				throw new Error("daemon did not stop within 10s");
+			await sleep(100);
+		}
+	};
+
 	const daemon = program.command("daemon").description("houseviewd");
 	daemon
 		.command("run")
@@ -459,32 +486,52 @@ export async function run(
 		.command("stop")
 		.description("stop the daemon")
 		.action(async () => {
-			let pid: number | undefined;
 			try {
-				const r = (await rpc(home, "daemon.stop")) as { pid?: unknown };
-				if (typeof r.pid === "number" && r.pid > 0) pid = r.pid;
+				await stopDaemon();
 			} catch (e) {
 				fail(e);
 			}
-			const alive = (p: number): boolean => {
-				try {
-					process.kill(p, 0);
-					return true;
-				} catch (e) {
-					// EPERM: the process exists but belongs to someone else.
-					return (e as NodeJS.ErrnoException).code === "EPERM";
-				}
-			};
-			// Wait for the process itself to exit, not just its socket, so an
-			// immediate `daemon start` never meets the old lock holder.
-			const deadline = Date.now() + 10_000;
-			const sock = join(home, "run", "houseviewd.sock");
-			while (existsSync(sock) || (pid !== undefined && alive(pid))) {
-				if (Date.now() > deadline)
-					throw new Error("daemon did not stop within 10s");
-				await sleep(100);
-			}
 			out("stopped");
+		});
+	const serviceOpts = (o: { force?: boolean; dryRun?: boolean }) => ({
+		platform: process.platform,
+		userHome: env.HOME ?? userInfo().homedir,
+		hvHome: resolve(home),
+		node: process.execPath,
+		// tsx's CLI is resolved by installService only (uninstall works without it).
+		repo: resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."),
+		user: userInfo().username,
+		uid: userInfo().uid,
+		envPath: env.PATH ?? process.env.PATH,
+		run: realRunner,
+		...o,
+	});
+	daemon
+		.command("install")
+		.description("install houseviewd as a systemd user unit / launchd agent")
+		.option("--force", "overwrite a service pointing at another HOUSEVIEW_HOME")
+		.option("--dry-run", "print the files and commands only")
+		.action(async (o: { force?: boolean; dryRun?: boolean }) => {
+			for (const l of await installService({
+				...serviceOpts(o),
+				stopUnmanaged: async () => {
+					try {
+						await stopDaemon();
+						return true;
+					} catch (e) {
+						if (e instanceof DaemonNotRunning) return false;
+						throw e;
+					}
+				},
+			}))
+				out(l);
+		});
+	daemon
+		.command("uninstall")
+		.description("remove the systemd user unit / launchd agent")
+		.option("--dry-run", "print the commands only")
+		.action(async (o: { dryRun?: boolean }) => {
+			for (const l of await uninstallService(serviceOpts(o))) out(l);
 		});
 	daemon
 		.command("status")

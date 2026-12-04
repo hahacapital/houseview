@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -81,4 +81,44 @@ test("daemon lifecycle, tool call and token scoping", {
 	const stop2 = hv("daemon", "stop");
 	expect(stop2.code, stop2.err).toBe(0);
 	expect(() => process.kill(Number(restart.out.trim()), 0)).toThrow();
+});
+
+test("a foreground daemon exits 0 on daemon stop (no service-manager restart)", {
+	timeout: 60_000,
+}, async () => {
+	// The unit restarts only on failure (Restart=on-failure, launchd
+	// KeepAlive SuccessfulExit=false), so a stopped daemon must exit 0.
+	const h = mkdtempSync(join(tmpdir(), "hv-c-"));
+	const child = spawn(
+		process.execPath,
+		[...process.execArgv, "--import", "tsx", main, "daemon", "run"],
+		{ env: { ...process.env, HOUSEVIEW_HOME: h }, stdio: "ignore" },
+	);
+	const exited = new Promise<number | null>((r) => child.on("exit", r));
+	const prev = home;
+	home = h;
+	try {
+		const deadline = Date.now() + 25_000;
+		while (hv("daemon", "status").code !== 0) {
+			if (Date.now() > deadline) throw new Error("daemon did not start");
+			await new Promise((r) => setTimeout(r, 200));
+		}
+		// Async, so this process reaps the exiting child (spawnSync would
+		// block the loop and leave a zombie that still answers kill(pid, 0)).
+		const stop = spawn(
+			process.execPath,
+			[...process.execArgv, "--import", "tsx", main, "daemon", "stop"],
+			{ env: { ...process.env, HOUSEVIEW_HOME: h }, stdio: "ignore" },
+		);
+		const [code, stopCode] = await Promise.all([
+			exited,
+			new Promise<number | null>((r) => stop.on("exit", r)),
+		]);
+		expect(stopCode).toBe(0);
+		expect(code).toBe(0);
+	} finally {
+		home = prev;
+		child.kill("SIGKILL");
+		rmSync(h, { recursive: true, force: true });
+	}
 });

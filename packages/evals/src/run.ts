@@ -23,7 +23,8 @@ import {
 import { JUDGE_MODEL, judgePreflight, runJudge } from "./grade/judge.js";
 import { type CaseScores, gradeCase } from "./grade/score.js";
 import type { Harness, Transcript } from "./harness/types.js";
-import { repoRoot, shimCommand } from "./paths.js";
+import { bundleCommand, pluginDir, repoRoot } from "./paths.js";
+import { checkHouseviewMcp, pluginSha } from "./plugin.js";
 import {
 	type CaseResult,
 	ResultWriter,
@@ -31,6 +32,7 @@ import {
 	type RunHeader,
 } from "./results.js";
 import { SnapshotError, verifySnapshot } from "./snapshots.js";
+import { harnessEnv } from "./spawn.js";
 
 export interface EvalOptions {
 	harness: Harness;
@@ -41,6 +43,11 @@ export interface EvalOptions {
 	judge: boolean;
 	judgeBin?: string;
 	maxTotalUsd: number;
+	/**
+	 * Run with the plugin's skills (default true); false is the tools-only
+	 * control (CLI --no-plugin). The MCP server is the plugin's bundle either way.
+	 */
+	plugin?: boolean;
 	keep: boolean;
 	signal?: AbortSignal;
 	evalsDir: string;
@@ -52,7 +59,11 @@ export interface EvalOptions {
 	caseTimeoutMs?: number;
 	/** Test seam: extra env names for harness and judge children (harnessEnv). */
 	passEnv?: string[];
+	/** Test seam: the houseview MCP server instead of bundleCommand(). */
+	mcpServer?: { command: string; args: string[] };
 }
+
+const usePlugin = (o: EvalOptions) => o.plugin !== false;
 
 /** Judge prompt and schema ship with the code, not with an evals dir. */
 const graderDir = () => join(repoRoot(), "evals", "graders");
@@ -171,6 +182,7 @@ export async function runCase(
 			scores,
 			judge,
 			answer: t.answer,
+			...(t.skills ? { skills: t.skills } : {}),
 			...(error ? { error } : {}),
 		};
 	};
@@ -201,7 +213,8 @@ export async function runCase(
 			maxTurns: c.max_turns,
 			timeoutMs: o.caseTimeoutMs ?? c.timeout_sec * 1000,
 			signal: o.signal,
-			shim: shimCommand(),
+			shim: o.mcpServer ?? bundleCommand(),
+			...(usePlugin(o) ? { pluginDir: pluginDir() } : {}),
 			rawOut: join(o.dataDir, "transcripts", o.runId, `${c.id}.jsonl`),
 			...(o.passEnv ? { passEnv: o.passEnv } : {}),
 		});
@@ -272,13 +285,33 @@ function progress(i: number, n: number, r: CaseResult): string {
 }
 
 /**
+ * Starts the houseview MCP server once, the way the cases will (same command,
+ * allowlisted env, an empty throwaway home), and lists its tools. codex gives
+ * no sign of a server that fails to start (PROBE.md 计划 5 F8), so without
+ * this every case would just run without houseview.
+ */
+async function mcpPreflight(o: EvalOptions): Promise<void> {
+	const home = mkdtempSync(join(tmpdir(), "hv-eval-mcp-"));
+	try {
+		await checkHouseviewMcp(
+			o.mcpServer ?? bundleCommand(),
+			harnessEnv(process.env, home, o.passEnv),
+		);
+	} finally {
+		rmSync(home, { recursive: true, force: true });
+	}
+}
+
+/**
  * Runs the selected cases one by one and writes <evalsDir>/results/<runId>.jsonl.
  * Everything that would make the whole run useless (bad definitions, stale
  * snapshots, a harness or judge that cannot start or is not logged in, a
- * codex model without a price) throws before any harness runs and
- * before the results file exists. An abort ends the run with an
+ * codex model without a price, a houseview MCP server that does not start,
+ * codex seeing skills other than the plugin's) throws before any harness
+ * runs and before the results file exists. An abort ends the run with an
  * "interrupted" end line instead of throwing; a case cut short by the abort
- * is not recorded.
+ * is not recorded, and neither is one that ran out of what was left of
+ * maxTotalUsd (end line: stopped "max_total_usd", cutCase).
  */
 export async function runEval(o: EvalOptions): Promise<{
 	file: string;
@@ -286,6 +319,8 @@ export async function runEval(o: EvalOptions): Promise<{
 	results: CaseResult[];
 	end: RunEnd;
 }> {
+	if (!(Number.isFinite(o.maxTotalUsd) && o.maxTotalUsd > 0))
+		throw new Error(`maxTotalUsd 必须是正数，收到 ${o.maxTotalUsd}`);
 	const now = o.now ?? (() => new Date());
 	const scenarios = loadScenarios(o.evalsDir);
 	const cases = selectCases(loadCases(o.evalsDir, scenarios), {
@@ -299,7 +334,14 @@ export async function runEval(o: EvalOptions): Promise<{
 		checkSnapshot(scenarios.get(name) as ScenarioDef, o);
 	}
 	const harnessVersion = await o.harness.version();
-	await o.harness.preflight(o.model);
+	const plugin = usePlugin(o);
+	await o.harness.preflight(o.model, {
+		...(plugin ? { pluginDir: pluginDir() } : {}),
+		...(o.passEnv ? { passEnv: o.passEnv } : {}),
+	});
+	await mcpPreflight(o);
+	if (plugin && o.harness.name === "codex")
+		o.log("codex 评测没有 shell，技能正文通过工作目录的 AGENTS.md 预先提供");
 	if (o.judge) await judgePreflight(o.judgeBin);
 
 	const startedAt = now();
@@ -325,6 +367,8 @@ export async function runEval(o: EvalOptions): Promise<{
 			: null,
 		...gitInfo(o.evalsDir),
 		cases: cases.map((c) => c.id),
+		plugin,
+		pluginSha: plugin ? pluginSha() : null,
 	};
 	const writer = new ResultWriter(file);
 	writer.header(header);
@@ -332,20 +376,26 @@ export async function runEval(o: EvalOptions): Promise<{
 	const results: CaseResult[] = [];
 	let total = 0;
 	let stopped: RunEnd["stopped"] = "done";
+	let cutCase: string | undefined;
 	for (const [i, c] of cases.entries()) {
 		if (o.signal?.aborted) {
 			stopped = "interrupted";
 			break;
 		}
-		const r = await runCase(c, defOf(c), {
-			...o,
-			runId,
-			remainingUsd: o.maxTotalUsd - total,
-		});
+		const remainingUsd = o.maxTotalUsd - total;
+		const r = await runCase(c, defOf(c), { ...o, runId, remainingUsd });
 		total += (r.costUsd ?? 0) + (r.judgeCostUsd ?? 0);
 		if (o.signal?.aborted) {
 			// cut short by the abort: not a result
 			stopped = "interrupted";
+			break;
+		}
+		if (r.status === "over_budget" && remainingUsd < c.budget_usd) {
+			// ran out of what was left of the total, not of its own budget:
+			// says nothing about the case, so it is not a result
+			stopped = "max_total_usd";
+			cutCase = c.id;
+			o.log(`${c.id} 因为总预算用完没跑完，没有记录`);
 			break;
 		}
 		writer.caseResult(r);
@@ -361,6 +411,7 @@ export async function runEval(o: EvalOptions): Promise<{
 		finishedAt: utc(now()),
 		stopped,
 		totalCostUsd: total,
+		...(cutCase ? { cutCase } : {}),
 	};
 	writer.end(end);
 	return { file, header, results, end };

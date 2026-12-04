@@ -9,7 +9,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { claudeHarness, codexHarness, judgePreflight } from "../src/index.js";
+import { preflightRun } from "../src/harness/common.js";
+import {
+	claudeHarness,
+	codexHarness,
+	judgePreflight,
+	PROMPT_INPUT_TIMEOUT_MS,
+	pluginDir,
+} from "../src/index.js";
 
 let dir: string;
 const saved = process.env.SEC_USER_AGENT;
@@ -134,6 +141,110 @@ describe("codex preflight", () => {
 		await expect(h.preflight("gpt-unknown")).rejects.toThrow(
 			/gpt-unknown.*prices\.yaml/,
 		);
+	});
+});
+
+describe("codex skills preflight (codex debug prompt-input)", () => {
+	const prices = () => {
+		const f = join(dir, "prices.yaml");
+		writeFileSync(
+			f,
+			[
+				"default_model: m-default",
+				"codex:",
+				"  m-default: { input_per_mtok: 1, cached_input_per_mtok: 0.1, output_per_mtok: 2 }",
+				"",
+			].join("\n"),
+		);
+		return f;
+	};
+	/** A codex stand-in whose prompt-input lists the workdir skills (+ `extra`). */
+	function promptInput(extra: string[]): string {
+		const bin = join(dir, "codex-pi.cjs");
+		const rec = join(dir, "rec.json");
+		writeFileSync(
+			bin,
+			`#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const a = process.argv.slice(2);
+if (a[0] === "--version") { console.log("stub 1.0"); process.exit(0); }
+if (a[0] === "login") { console.log("Logged in using ChatGPT"); process.exit(0); }
+fs.writeFileSync(${JSON.stringify(rec)}, JSON.stringify({ args: a, env: process.env, cwd: process.cwd() }));
+const root = path.join(process.cwd(), ".agents", "skills");
+const names = fs.existsSync(root) ? fs.readdirSync(root) : [];
+const lines = ["<skills_instructions>", "### Skill roots", "- \`r0\` = \`" + root + "\`", "- \`r1\` = \`/u/me/.agents/skills\`", "### Available skills"];
+for (const n of names) lines.push("- " + n + ": d (file: r0/" + n + "/SKILL.md)");
+for (const n of ${JSON.stringify(extra)}) lines.push("- " + n + ": d (file: r1/" + n + "/SKILL.md)");
+lines.push("</skills_instructions>");
+console.log(JSON.stringify([{ type: "message", role: "developer", content: [{ type: "input_text", text: lines.join("\\n") }] }]));
+`,
+		);
+		chmodSync(bin, 0o755);
+		return bin;
+	}
+
+	it("passes when only the houseview skills are listed", async () => {
+		const h = codexHarness(promptInput([]), prices(), { skillRoots: [] });
+		await h.preflight(undefined, { pluginDir: pluginDir() });
+		const r = JSON.parse(readFileSync(join(dir, "rec.json"), "utf8")) as {
+			args: string[];
+			cwd: string;
+			env: Record<string, string>;
+		};
+		expect(r.args.slice(0, 2)).toEqual(["debug", "prompt-input"]);
+		expect(r.args).toContain("skills.bundled.enabled=false");
+		expect(r.args).not.toContain("skills.include_instructions=false");
+		expect(r.env.SEC_USER_AGENT).toBeUndefined();
+		expect(existsSync(r.cwd)).toBe(false); // temp workdir removed
+	});
+
+	it("aborts when another skill shows up", async () => {
+		const h = codexHarness(promptInput(["share"]), prices(), {
+			skillRoots: [],
+		});
+		await expect(
+			h.preflight(undefined, { pluginDir: pluginDir() }),
+		).rejects.toThrow(/share/);
+	});
+
+	it("prompt-input gets a generous timeout of its own (it starts the user's MCP servers)", async () => {
+		// PROBE.md 计划 5: prompt-input reads the real ~/.codex/config.toml and
+		// starts/connects its MCP servers, so it can take far longer than --version
+		expect(PROMPT_INPUT_TIMEOUT_MS).toBeGreaterThanOrEqual(120_000);
+		const slow = join(dir, "slow.cjs");
+		writeFileSync(
+			slow,
+			`#!/usr/bin/env node
+if (process.argv[2] === "login") { console.log("Logged in"); process.exit(0); }
+setTimeout(() => {}, 5000);
+`,
+		);
+		chmodSync(slow, 0o755);
+		const h = codexHarness(slow, prices(), {
+			skillRoots: [],
+			promptInputTimeoutMs: 300,
+		});
+		await expect(
+			h.preflight(undefined, { pluginDir: pluginDir() }),
+		).rejects.toThrow(/prompt-input 失败.*超时/);
+	});
+
+	it("preflightRun honours timeoutMs", async () => {
+		const cap = await preflightRun(
+			process.execPath,
+			["-e", "setTimeout(() => {}, 5000)"],
+			{ timeoutMs: 200 },
+		);
+		expect(cap.timedOut).toBe(true);
+	});
+
+	it("is skipped without the plugin", async () => {
+		const h = codexHarness(promptInput(["share"]), prices(), {
+			skillRoots: [],
+		});
+		await h.preflight();
+		expect(existsSync(join(dir, "rec.json"))).toBe(false);
 	});
 });
 
