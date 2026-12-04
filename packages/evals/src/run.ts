@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Daemon, scenarioPath, startDaemon } from "@houseview/core";
 import { rpc } from "@houseview/core/daemon/client";
+import { harnessEnv } from "@houseview/core/harness";
 import { DateTime } from "luxon";
 import {
 	type Case,
@@ -32,7 +33,6 @@ import {
 	type RunHeader,
 } from "./results.js";
 import { SnapshotError, verifySnapshot } from "./snapshots.js";
-import { harnessEnv } from "./spawn.js";
 
 export interface EvalOptions {
 	harness: Harness;

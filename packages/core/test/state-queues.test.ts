@@ -223,7 +223,7 @@ describe("OutboxDispatcher", () => {
 });
 
 describe("recover", () => {
-	test("stales only dead attempts, revokes token, requeues/fails jobs, resets queues", () => {
+	test("stales every running attempt, revokes token, requeues/fails jobs, resets queues", () => {
 		const { store, path } = mk();
 		const ja = store.enqueueJob({ kind: "x", key: "a", payload: {} });
 		const jb = store.enqueueJob({ kind: "x", key: "b", payload: {} });
@@ -239,7 +239,9 @@ describe("recover", () => {
 		const c = store.startAttempt(jc.id, { scopes: ["series"], ttlSec: 600 });
 		const d = store.startAttempt(jd.id, { scopes: ["series"], ttlSec: 600 });
 		store.setAttemptPid(a.attempt.id, 111); // dead
-		store.setAttemptPid(b.attempt.id, 222); // alive
+		// alive, but no recorded start time: never killed (could be a reused
+		// pid), still stale since its daemon is gone (plan 6 〔我定〕10)
+		store.setAttemptPid(b.attempt.id, 222);
 		store.setAttemptPid(d.attempt.id, 333); // dead, but job cancelled
 		// c has null pid -> stale
 		const raw = new Database(path);
@@ -250,24 +252,30 @@ describe("recover", () => {
 		store.inboxPut("s", "e", {});
 		store.inboxClaim(1);
 
-		const rep = recover(store, (pid) => pid === 222);
+		const killed: number[] = [];
+		const ops = {
+			startTime: () => "1",
+			kill: (pid: number) => killed.push(pid),
+		};
+		const rep = recover(store, (pid) => pid === 222, ops);
 		expect(rep.staleAttempts.sort()).toEqual(
-			[a.attempt.id, c.attempt.id, d.attempt.id].sort(),
+			[a.attempt.id, b.attempt.id, c.attempt.id, d.attempt.id].sort(),
 		);
+		expect(killed).toEqual([]);
 		expect(store.getAttempt(a.attempt.id)?.status).toBe("stale");
-		expect(store.getAttempt(b.attempt.id)?.status).toBe("running");
+		expect(store.getAttempt(b.attempt.id)?.status).toBe("stale");
 		expect(store.verifyToken(a.token)).toBeNull();
-		expect(store.verifyToken(b.token)).not.toBeNull();
+		expect(store.verifyToken(b.token)).toBeNull();
 		expect(store.getJob(ja.id)?.status).toBe("queued");
-		expect(store.getJob(jb.id)?.status).toBe("running");
+		expect(store.getJob(jb.id)?.status).toBe("queued");
 		expect(store.getJob(jc.id)?.status).toBe("failed");
 		expect(store.getJob(jd.id)?.status).toBe("cancelled");
-		expect(rep.requeuedJobs).toEqual([ja.id]);
+		expect(rep.requeuedJobs).toEqual([ja.id, jb.id]);
 		expect(rep.failedJobs).toEqual([jc.id]);
 		expect(rep.resetOutbox).toBe(1);
 		expect(rep.resetInbox).toBe(1);
 
-		const again = recover(store, (pid) => pid === 222);
+		const again = recover(store, (pid) => pid === 222, ops);
 		expect(again).toEqual({
 			staleAttempts: [],
 			requeuedJobs: [],

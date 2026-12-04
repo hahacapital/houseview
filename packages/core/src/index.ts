@@ -34,6 +34,23 @@ export * from "./provenance/check.js";
 export * from "./provenance/formula.js";
 export { type NumToken, scanNumbers } from "./provenance/numbers.js";
 export * from "./rng.js";
+export {
+	binVersion,
+	type Captured,
+	checkLogin,
+	claudeLogin,
+	codexLogin,
+	defaultPricesFile,
+	type HarnessName,
+	harnessEnv,
+	loadPrices,
+	type PriceTable,
+	parseClaudeStream,
+	parseCodexEvents,
+	spawnCapture,
+	type ToolCall,
+	type Transcript,
+} from "./runner/harness/index.js";
 export * from "./scheduler/events.js";
 export * from "./scheduler/push.js";
 export * from "./scheduler/rules.js";
