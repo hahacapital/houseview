@@ -7,10 +7,15 @@ import {
 } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
-import { RPC_ERR, zRpcRequest } from "@houseview/protocol";
+import { RPC_ERR, type ToolSpec, zRpcRequest } from "@houseview/protocol";
 import { DateTime } from "luxon";
 import { DataEngine } from "../dataengine/supervisor.js";
 import { ensureLayout } from "../paths.js";
+import {
+	reportSelfCheck,
+	runSelfCheck,
+	type SelfCheckOptions,
+} from "../selfcheck.js";
 import { OutboxDispatcher, type OutboxHandler } from "../state/dispatch.js";
 import { type RecoverReport, recover } from "../state/recover.js";
 import { StateStore } from "../state/store.js";
@@ -70,6 +75,16 @@ export interface StartOptions {
 	 * A key given here, even as undefined, replaces DEFAULT_MODULES' entry.
 	 */
 	services?: ModuleOptions;
+	/**
+	 * The startup security self-check (plan 6 J1), run once modules are up
+	 * and before the scheduler starts; a failure keeps the scheduler off.
+	 * false skips it (and starts the scheduler); options are test seams.
+	 */
+	selfcheck?: false | SelfCheckOptions;
+	/**
+	 * @internal Test seam: the tool table the daemon serves (ToolContext.toolSpecs).
+	 */
+	toolSpecs?: readonly ToolSpec[];
 	/** How long close() waits for each module's close() (default 5 s). */
 	moduleCloseTimeoutMs?: number;
 	/**
@@ -232,6 +247,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 			clock,
 			dataengine,
 			home,
+			...(o.toolSpecs ? { toolSpecs: o.toolSpecs } : {}),
 		};
 		const recovered = recover(state, isAlive);
 		const svc: DaemonServices = {
@@ -451,7 +467,21 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 		renameSync(tmpPath, socketPath);
 		renamed = true;
 
-		for (const m of modules) await m.start?.();
+		// The scheduler (the producer of unattended work) starts only after
+		// the self-check passed (plan 6 J1); every other module starts first.
+		const scheduler = svc.scheduler as DaemonModule | undefined;
+		for (const m of modules) if (m !== scheduler) await m.start?.();
+		if (o.selfcheck !== false) {
+			const r = await runSelfCheck(svc, o.selfcheck || {});
+			svc.runtime.selfcheck = r;
+			reportSelfCheck(svc, r);
+		}
+		if (
+			scheduler !== undefined &&
+			closePromise === undefined &&
+			svc.runtime.selfcheck?.ok !== false
+		)
+			await scheduler.start?.();
 
 		const allHandlers: Record<string, OutboxHandler> = { ...handlers };
 		for (const m of modules) Object.assign(allHandlers, m.outboxHandlers);

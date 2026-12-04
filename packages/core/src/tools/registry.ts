@@ -56,8 +56,11 @@ export class ToolError extends Error {
 }
 
 /** Tools offered to a caller: placeholders never, main-only tools only to the main agent. */
-export function listTools(scopes: Scope[] | "all"): ToolSpec[] {
-	return TOOL_SPECS.filter(
+export function listTools(
+	scopes: Scope[] | "all",
+	specs: readonly ToolSpec[] = TOOL_SPECS,
+): ToolSpec[] {
+	return specs.filter(
 		(t) => scopes === "all" || (scopes.includes(t.scope) && !t.mainOnly),
 	);
 }
@@ -92,7 +95,9 @@ export async function callTool(
 	scopes: Scope[] | "all",
 	caller: Omit<ToolCaller, "scopes"> = {},
 ): Promise<unknown> {
-	const spec = findToolSpec(name);
+	const spec = ctx.toolSpecs
+		? ctx.toolSpecs.find((t) => t.name === name)
+		: findToolSpec(name);
 	const handler = Object.hasOwn(HANDLERS, name) ? HANDLERS[name] : undefined;
 	if (spec === undefined || handler === undefined)
 		throw new ToolError("unknown_tool", `未知工具 ${name.slice(0, 100)}`);

@@ -63,6 +63,8 @@ export * from "./scheduler/rules.js";
 export * from "./scheduler/scheduler.js";
 export * from "./scheduler/system.js";
 export * from "./secrets.js";
+export * from "./selfcheck.js";
+export * from "./selfcheck-live.js";
 export * from "./snapshot.js";
 export * from "./state/dispatch.js";
 export * from "./state/migrate.js";

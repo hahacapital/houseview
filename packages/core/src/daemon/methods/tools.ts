@@ -6,9 +6,9 @@ export const toolsList = defineMethod({
 	name: "tools.list",
 	params: zRpcParams["tools.list"],
 	mainOnly: false,
-	handler: (_svc, _p, caller) => ({
+	handler: (svc, _p, caller) => ({
 		result: {
-			tools: listTools(caller.scopes).map((t) => ({
+			tools: listTools(caller.scopes, svc.ctx.toolSpecs).map((t) => ({
 				name: t.name,
 				description: t.description,
 				inputSchema: toolJsonSchema(t),

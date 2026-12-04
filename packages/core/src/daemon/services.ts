@@ -4,6 +4,7 @@ import { PushService } from "../push/service.js";
 import { Runner } from "../runner/runner.js";
 import { AgentConnectors } from "../sandbox/agent.js";
 import { Scheduler } from "../scheduler/scheduler.js";
+import type { SelfCheckResult } from "../selfcheck.js";
 import type { OutboxHandler } from "../state/dispatch.js";
 import type { RecoverReport } from "../state/recover.js";
 import type { StateStore } from "../state/store.js";
@@ -48,6 +49,8 @@ export interface DaemonRuntime {
 	version: string;
 	startedAt: string;
 	recovered: RecoverReport;
+	/** The startup self-check (plan 6 J1); absent while it runs or when skipped. */
+	selfcheck?: SelfCheckResult;
 	clock: Clock;
 	/** Idempotent shutdown, as Daemon.close. */
 	close(): Promise<void>;

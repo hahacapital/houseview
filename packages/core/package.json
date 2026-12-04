@@ -12,6 +12,7 @@
 	},
 	"dependencies": {
 		"@houseview/protocol": "workspace:*",
+		"@modelcontextprotocol/sdk": "1.32.2",
 		"better-sqlite3": "^13.2.0",
 		"croner": "11.0.1",
 		"decimal.js": "^10.6.0",

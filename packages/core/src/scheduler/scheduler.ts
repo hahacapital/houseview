@@ -10,6 +10,7 @@ import type { DateTime } from "luxon";
 import { COST_JOB_KIND, scheduleZone } from "../config/cost.js";
 import { checkCron, firesBetween } from "../config/schedule.js";
 import { defaultsFor } from "../config/store.js";
+import { crashPoint } from "../daemon/crash.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
 import {
 	DEFAULT_MAX_ATTEMPTS,
@@ -380,6 +381,7 @@ export class Scheduler implements DaemonModule {
 			st.kvSet(LAST_TICK, nowIso);
 			this.noteTasks(now, cfg);
 		});
+		if (n > 0) crashPoint("after_schedule_inbox");
 		return n;
 	}
 

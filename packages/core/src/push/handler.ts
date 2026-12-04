@@ -1,3 +1,4 @@
+import { crashPoint } from "../daemon/crash.js";
 import { MissingSecret } from "../secrets.js";
 import type { OutboxHandler } from "../state/dispatch.js";
 import { OutboxGiveUp, OutboxRetryAt } from "../state/dispatch.js";
@@ -62,12 +63,14 @@ export function pushHandler(svc: PushService): OutboxHandler {
 		} finally {
 			signal.removeEventListener("abort", onAbort);
 		}
+		crashPoint("after_push_http");
 		try {
 			svc.state.outboxAnnotate(row.id, { ...stored, remote_id: remoteId });
 			svc.afterDelivered();
 		} catch {
 			/* closed under us; the row stays sending and is resent marked */
 		}
+		crashPoint("after_push_recorded");
 	};
 }
 

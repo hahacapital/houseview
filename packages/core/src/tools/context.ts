@@ -1,4 +1,4 @@
-import type { Scope, UtcString } from "@houseview/protocol";
+import type { Scope, ToolSpec, UtcString } from "@houseview/protocol";
 import type { DaemonServices } from "../daemon/services.js";
 import type { DataEngine } from "../dataengine/supervisor.js";
 import type { TokenInfo } from "../state/store.js";
@@ -21,6 +21,11 @@ export interface ToolContext {
 	 * startDaemon. Absent when tools run outside the daemon (CLI, tests).
 	 */
 	services?: DaemonServices;
+	/**
+	 * @internal Test seam (plan 6 J1): the tool table the registry offers and
+	 * enforces, in place of protocol's TOOL_SPECS. Never set in production.
+	 */
+	toolSpecs?: readonly ToolSpec[];
 }
 
 /** Who is calling a tool. */

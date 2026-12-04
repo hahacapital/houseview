@@ -31564,6 +31564,13 @@ var zRpcParams = {
     kind: external_exports.string().min(1).max(64),
     args: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
   }),
+  /** The startup security self-check again, now (plan 6 J1). */
+  "selfcheck.run": external_exports.object({}),
+  /** One real harness run that is asked to call config_apply (spends quota). */
+  "selfcheck.live": external_exports.object({
+    harness: zHarnessName,
+    model: external_exports.string().min(1).max(100).optional()
+  }),
   ...zVaultRpcParams
 };
 

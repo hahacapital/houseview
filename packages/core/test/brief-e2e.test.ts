@@ -10,8 +10,9 @@ import {
 import type { DateTime } from "luxon";
 import { describe, expect, test } from "vitest";
 import { checkBriefOutput, renderOutput } from "../src/jobs/brief.js";
-import { Runner } from "../src/runner/runner.js";
+import { RESTART_ERROR, Runner } from "../src/runner/runner.js";
 import { OutboxDispatcher } from "../src/state/dispatch.js";
+import { RECOVERED_FAILED, recover } from "../src/state/recover.js";
 import type { Job } from "../src/state/store.js";
 import { FakePush, schedulerEnv } from "./support/scheduler-env.js";
 import { FAKE_SECRET, filesContaining } from "./support/secret-grep.js";
@@ -312,6 +313,58 @@ describe("scheduled brief end to end (plan 6 H2)", () => {
 		expect(p?.message.body).toContain(
 			"⚠ 有 1 个数字未核实（重写没有完成，发的是第一次的结果）。",
 		);
+	});
+
+	test("a restart during the rewrite sends the first output, unverified, exactly once", async () => {
+		const t = setup([brief("150.25"), brief()]);
+		const job = t.briefJob();
+		// The first run ends; its rewrite attempt opens but never spawns: the
+		// daemon dies while it runs.
+		t.runner.startJob(job);
+		await new OutboxDispatcher(t.e.state, t.runner.outboxHandlers).tick();
+		await t.runner.idle();
+		expect(t.e.state.listAttempts(job.id).map((a) => a.status)).toEqual([
+			"succeeded",
+			"running",
+		]);
+		expect(t.push.sent).toHaveLength(0);
+		const rep = recover(t.e.state, () => false);
+		expect(rep.failedJobs).toEqual([job.id]);
+		// The next daemon's runner reports it once, however often it restarts.
+		const next = () => new Runner(t.e.svc, { pluginDir: PLUGIN });
+		next().start();
+		next().start();
+		expect(t.push.sent).toHaveLength(1);
+		const [p] = t.push.sent;
+		expect(p?.message.kind).toBe("brief");
+		expect(p?.message.body).toContain("NVDA 昨天收盘 150.25 美元");
+		expect(p?.message.body).toContain(
+			"⚠ 有 1 个数字未核实（重写没有完成，发的是第一次的结果）。",
+		);
+		const meta = zRunMeta.parse(
+			JSON.parse(
+				readFileSync(join(t.e.home, "runs", job.id, "meta.json"), "utf8"),
+			),
+		);
+		expect(meta.provenance).toMatchObject({
+			status: "unverified",
+			attempt: 1,
+			rewritten: false,
+			rewrite_error: RESTART_ERROR,
+		});
+		expect(t.e.state.kvList(RECOVERED_FAILED)).toEqual([]);
+	});
+
+	test("a restart during a first run pushes the failure notice once", async () => {
+		const t = setup([brief()]);
+		const job = t.briefJob();
+		t.runner.startJob(job); // spawn row queued, never delivered
+		recover(t.e.state, () => false);
+		new Runner(t.e.svc, { pluginDir: PLUGIN }).start();
+		new Runner(t.e.svc, { pluginDir: PLUGIN }).start();
+		expect(t.push.sent.map((s) => s.message.kind)).toEqual(["system"]);
+		expect(t.push.sent[0]?.message.title).toBe("简报没有完成");
+		expect(t.push.sent[0]?.message.body).toContain(RESTART_ERROR);
 	});
 
 	test("a first attempt that fails pushes the failure notice, as before", async () => {
