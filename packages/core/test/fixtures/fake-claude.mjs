@@ -10,8 +10,17 @@
 //   FAKE_OUTPUT     structured output as JSON (default: a valid brief)
 //   FAKE_SECRET     printed on stdout and stderr (redaction tests)
 //   FAKE_COST       total_cost_usd (default 0.0123)
+//   FAKE_OUTPUTS    JSON array, one entry per run (round), counted in FAKE_ROUND_FILE:
+//                   an output object, or "fail" (exit 1) for that round; past the
+//                   end the last entry repeats
+//   FAKE_ROUND_FILE run counter for FAKE_OUTPUTS
 import { spawn } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 
 const args = process.argv.slice(2);
 const flag = (name) => {
@@ -31,7 +40,15 @@ if (process.env.FAKE_CHILD_PID) {
 	const c = spawn("sleep", ["60"], { stdio: "ignore" });
 	writeFileSync(process.env.FAKE_CHILD_PID, String(c.pid));
 }
-const mode = process.env.FAKE_MODE ?? "";
+let round;
+if (process.env.FAKE_OUTPUTS) {
+	const list = JSON.parse(process.env.FAKE_OUTPUTS);
+	const f = process.env.FAKE_ROUND_FILE;
+	const n = f && existsSync(f) ? Number(readFileSync(f, "utf8")) : 0;
+	if (f) writeFileSync(f, String(n + 1));
+	round = list[Math.min(n, list.length - 1)];
+}
+const mode = round === "fail" ? "fail" : (process.env.FAKE_MODE ?? "");
 if (mode === "fail") {
 	process.stderr.write("fake claude: boom\n");
 	process.exit(1);
@@ -61,21 +78,23 @@ emit({
 const output =
 	mode === "bad_output"
 		? { headline: "" }
-		: process.env.FAKE_OUTPUT
-			? JSON.parse(process.env.FAKE_OUTPUT)
-			: {
-					headline: "今天没有大事",
-					items: [
-						{
-							title: "持仓平稳",
-							body: process.env.FAKE_SECRET
-								? `密钥 ${process.env.FAKE_SECRET}`
-								: "没有需要关注的变化。",
-							importance: 2,
-							claims: [],
-						},
-					],
-				};
+		: round !== undefined
+			? round
+			: process.env.FAKE_OUTPUT
+				? JSON.parse(process.env.FAKE_OUTPUT)
+				: {
+						headline: "今天没有大事",
+						items: [
+							{
+								title: "持仓平稳",
+								body: process.env.FAKE_SECRET
+									? `密钥 ${process.env.FAKE_SECRET}`
+									: "没有需要关注的变化。",
+								importance: 2,
+								claims: [],
+							},
+						],
+					};
 const text = JSON.stringify(output);
 emit({
 	type: "assistant",

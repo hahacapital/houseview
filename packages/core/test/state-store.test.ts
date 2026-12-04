@@ -287,6 +287,56 @@ describe("StateStore", () => {
 		expect(store.getJob(j.id)?.status).toBe("cancelled");
 	});
 
+	test("followUpAttempt settles one attempt and opens the next past maxAttempts, the job running throughout", () => {
+		const { store } = mk();
+		const j = store.enqueueJob({ ...job, maxAttempts: 1 });
+		const first = store.startAttempt(j.id, { scopes: ["news"], ttlSec: 60 });
+		const r = store.followUpAttempt(
+			first.attempt.id,
+			{ status: "succeeded", costUsd: "0.010000" },
+			{ scopes: ["news"], ttlSec: 60, spawn: { spec: "x" } },
+		);
+		expect(r.settled).toBe(true);
+		expect(r.next?.attempt.n).toBe(2);
+		expect(store.getAttempt(first.attempt.id)?.status).toBe("succeeded");
+		expect(store.verifyToken(first.token)).toBeNull();
+		expect(store.verifyToken(r.next?.token as string)).not.toBeNull();
+		expect(store.getJob(j.id)?.status).toBe("running");
+		expect(store.outboxByIdem(`spawn:${r.next?.attempt.id}`)?.payload).toEqual({
+			spec: "x",
+		});
+		// an attempt no longer running: nothing changes
+		expect(
+			store.followUpAttempt(
+				first.attempt.id,
+				{ status: "succeeded" },
+				{ scopes: ["news"], ttlSec: 60 },
+			),
+		).toEqual({ settled: false, next: null });
+		expect(store.listAttempts(j.id)).toHaveLength(2);
+	});
+
+	test("followUpAttempt on a cancelled job settles without a next attempt", () => {
+		const { store, path } = mk();
+		const j = store.enqueueJob(job);
+		const { attempt } = store.startAttempt(j.id, {
+			scopes: ["news"],
+			ttlSec: 60,
+		});
+		const db = new Database(path);
+		db.prepare("UPDATE jobs SET status='cancelled' WHERE id=?").run(j.id);
+		db.close();
+		expect(
+			store.followUpAttempt(
+				attempt.id,
+				{ status: "succeeded" },
+				{ scopes: ["news"], ttlSec: 60 },
+			),
+		).toEqual({ settled: true, next: null });
+		expect(store.getJob(j.id)?.status).toBe("cancelled");
+		expect(store.listAttempts(j.id)).toHaveLength(1);
+	});
+
 	test("child token expiry is capped at parent's", () => {
 		const { store, path } = mk();
 		const p = store.issueToken({ scopes: ["series"], ttlSec: 10 });

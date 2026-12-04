@@ -15,13 +15,14 @@ import {
 import { z } from "zod";
 import { COST_JOB_KIND } from "../config/cost.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
+import { RunReview, type Verdict } from "../jobs/brief.js";
 import type { EventHit } from "../scheduler/events.js";
 import { type AlertMessage, pushSink } from "../scheduler/push.js";
 import type { UnattendedRunner } from "../scheduler/scheduler.js";
 import type { OutboxHandler } from "../state/dispatch.js";
 import type { OutboxRow } from "../state/queues.js";
 import type { Attempt, Job } from "../state/store.js";
-import { isoUtc } from "../time.js";
+import { etDate, isoUtc } from "../time.js";
 import { redactJson, redactText } from "../vault/redact.js";
 import { type ArgsContext, claudeRunArgs, codexRunArgs } from "./args.js";
 import { parseClaude } from "./harness/claude.js";
@@ -151,6 +152,8 @@ export class Runner implements DaemonModule, UnattendedRunner {
 	private readonly tokens = new Map<string, string>();
 	private readonly live = new Map<string, Live>();
 	private readonly o: RunnerOptions;
+	/** H2: provenance check, rewrite and push of brief / event_wake outputs. */
+	private readonly review: RunReview;
 	private closed = false;
 
 	constructor(
@@ -158,6 +161,7 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		o: RunnerOptions = {},
 	) {
 		this.o = o;
+		this.review = new RunReview(svc);
 		this.outboxHandlers = { spawn: (row) => this.onSpawn(row) };
 	}
 
@@ -215,6 +219,7 @@ export class Runner implements DaemonModule, UnattendedRunner {
 				harness: this.o.harness ?? "claude",
 				...(this.o.model ? { model: this.o.model } : {}),
 				limits: runLimits(this.svc.config?.config()),
+				today: etDate(this.svc.runtime.clock()),
 			});
 		} catch (e) {
 			this.failUnstarted(job.id, (e as Error).message, true);
@@ -262,14 +267,10 @@ export class Runner implements DaemonModule, UnattendedRunner {
 				return null;
 			}
 		}
-		const { attempt, token } = this.svc.state.startAttempt(jobId, {
-			scopes: spec.scopes,
-			ttlSec: Math.min(
-				spec.wall_clock_sec + TOKEN_SLACK_SEC,
-				TOKEN_TTL_MAX_SEC,
-			),
-			spawn: { spec },
-		});
+		const { attempt, token } = this.svc.state.startAttempt(
+			jobId,
+			attemptOpts(spec),
+		);
 		this.tokens.set(attempt.id, token);
 		return attempt;
 	}
@@ -578,7 +579,7 @@ export class Runner implements DaemonModule, UnattendedRunner {
 				.filter(Boolean)
 				.join("；");
 
-		let outputRel: string | null = null;
+		let valid: unknown;
 		if (error === null) {
 			const schema = RUN_OUTPUT_SCHEMAS[spec.output_schema];
 			const r = schema.safeParse(output);
@@ -588,26 +589,39 @@ export class Runner implements DaemonModule, UnattendedRunner {
 					.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
 					.join("; ")}`;
 			else {
-				outputRel = outputFile(live.n);
+				// What is checked and pushed is the redacted output, as stored.
+				valid = redactJson(this.svc, r.data);
 				writeAtomic(
-					join(runDir(this.home, live.jobId), outputRel),
-					`${JSON.stringify(redactJson(this.svc, r.data), null, 2)}\n`,
+					join(runDir(this.home, live.jobId), outputFile(live.n)),
+					`${JSON.stringify(valid, null, 2)}\n`,
 				);
 			}
 		}
 		const msg = error === null ? undefined : redactText(this.svc, error);
+		const post = this.postRun(live, valid, sessionId);
+		const finish = {
+			status: msg === undefined ? ("succeeded" as const) : ("failed" as const),
+			...(cost !== null ? { costUsd: cost.toFixed(6) } : {}),
+			...(msg !== undefined ? { error: msg } : {}),
+			harness: spec.harness,
+			model,
+			tokensIn,
+			tokensOut,
+			costEstimated: true,
+		};
+		let settled = false;
+		let next: { attempt: Attempt; token: string } | null = null;
 		st.transaction(() => {
 			if (sessionId) st.setAttemptSession(live.attemptId, sessionId);
-			st.finishAttempt(live.attemptId, {
-				status: msg === undefined ? "succeeded" : "failed",
-				...(cost !== null ? { costUsd: cost.toFixed(6) } : {}),
-				...(msg !== undefined ? { error: msg } : {}),
-				harness: spec.harness,
-				model,
-				tokensIn,
-				tokensOut,
-				costEstimated: true,
-			});
+			if (post?.rewrite) {
+				const r = st.followUpAttempt(
+					live.attemptId,
+					finish,
+					attemptOpts(post.rewrite),
+				);
+				settled = r.settled;
+				next = r.next;
+			} else settled = st.finishAttempt(live.attemptId, finish);
 		});
 		writeRunMeta(this.home, st, live.jobId, {
 			harness: spec.harness,
@@ -619,14 +633,86 @@ export class Runner implements DaemonModule, UnattendedRunner {
 			attempt: live.n,
 			status: msg === undefined ? "succeeded" : "failed",
 			...(msg ? { error: msg } : {}),
+			...(post && !post.verdict.ok
+				? { provenance_failures: post.verdict.failures.length }
+				: {}),
 		});
-		if (msg !== undefined) this.notifyFailure(live.jobId, msg);
+		if (msg !== undefined) {
+			this.notifyFailure(live.jobId, msg);
+			return;
+		}
+		if (!settled || post === null) return;
+		const job = st.getJob(live.jobId);
+		if (job === null) return;
+		if (post.rewrite) {
+			const n = next as { attempt: Attempt; token: string } | null;
+			if (n === null) return; // cancelled meanwhile
+			this.tokens.set(n.attempt.id, n.token);
+			this.review.markRewriting(job, live.n, post.verdict);
+			this.log({ job: live.jobId, attempt: n.attempt.n, rewrite: live.n });
+			return;
+		}
+		try {
+			this.review.deliver(job, live.n, valid, post.verdict);
+		} catch (e) {
+			this.log({ job: live.jobId, error: `推送没有发出：${String(e)}` });
+		}
+	}
+
+	/**
+	 * Plan 6 H2, the seam after a run: a brief or event_wake output that
+	 * passed its schema goes through the provenance check. A failure on a job
+	 * not rewritten yet asks for one rewrite: the same spec with the rewrite
+	 * prompt, resuming this attempt's session (none: no rewrite, the output is
+	 * sent unverified). Null for any other job or output.
+	 */
+	private postRun(
+		live: Live,
+		valid: unknown,
+		sessionId: string | null,
+	): { verdict: Verdict; rewrite: RunSpec | null } | null {
+		if (valid === undefined) return null;
+		const job = this.svc.state.getJob(live.jobId);
+		if (job === null || !this.review.handles(job)) return null;
+		try {
+			const r = this.review.review(job, live.n, valid);
+			return {
+				verdict: r.verdict,
+				rewrite:
+					r.rewrite !== null && sessionId !== null && !this.closed
+						? { ...live.spec, prompt: r.rewrite, resume_session: sessionId }
+						: null,
+			};
+		} catch (e) {
+			this.log({ job: live.jobId, error: `出处核对没有完成：${String(e)}` });
+			return {
+				verdict: {
+					ok: false,
+					checked: 0,
+					failures: [
+						{
+							where: "核对",
+							status: "check_error",
+							detail: String(e).slice(0, 500),
+						},
+					],
+				},
+				rewrite: null,
+			};
+		}
 	}
 
 	/** A failed unattended run is pushed as a system message (〔我定〕23: no automatic re-run). */
 	private notifyFailure(jobId: string, error: string): void {
 		const job = this.svc.state.getJob(jobId);
 		if (job === null || job.status === "queued") return;
+		// H2: a failed rewrite still sends the first output, marked unverified.
+		const last = this.svc.state.listAttempts(jobId).at(-1);
+		try {
+			if (last && this.review.deliverEarlier(job, last.n, error)) return;
+		} catch (e) {
+			this.log({ job: jobId, error: `第一次的结果没有发出：${String(e)}` });
+		}
 		const label = KIND_LABEL[job.kind] ?? job.kind;
 		const how = { schedule: "定时", event: "事件触发", manual: "手动" }[
 			jobTrigger(job.payload)
@@ -686,6 +772,15 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		for (const l of runs) this.killRun(l, "stopped");
 		await Promise.all(runs.map((l) => l.done));
 	}
+}
+
+/** startAttempt options of a run: its scopes, a token for the wall clock plus slack, its spawn row. */
+function attemptOpts(spec: RunSpec) {
+	return {
+		scopes: spec.scopes,
+		ttlSec: Math.min(spec.wall_clock_sec + TOKEN_SLACK_SEC, TOKEN_TTL_MAX_SEC),
+		spawn: { spec },
+	};
 }
 
 function parseJson(s: string): unknown {

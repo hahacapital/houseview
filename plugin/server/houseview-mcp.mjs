@@ -31426,6 +31426,28 @@ var zRunAttemptMeta = external_exports.object({
   /** The structured output, relative to runs/<job>/, when it passed the schema. */
   output: external_exports.string().nullable().optional()
 });
+var zProvenanceFailure = external_exports.object({
+  /** Where in the output, in Chinese, e.g. "第 2 条「英伟达财报」". */
+  where: external_exports.string(),
+  /** core/src/provenance CheckStatus, e.g. "mismatch", "missing_ref". */
+  status: external_exports.string(),
+  /** The number as the output wrote it. */
+  value: external_exports.string().optional(),
+  /** The recomputed value. */
+  expected: external_exports.string().optional(),
+  detail: external_exports.string()
+});
+var zRunProvenance = external_exports.object({
+  status: external_exports.enum(["ok", "rewriting", "unverified"]),
+  attempt: external_exports.int().min(1),
+  /** Listed numbers checked in that output. */
+  checked: external_exports.int().min(0),
+  failures: external_exports.array(zProvenanceFailure),
+  rewritten: external_exports.boolean(),
+  first_failures: external_exports.array(zProvenanceFailure).optional(),
+  /** Why the rewrite produced nothing usable (the first output was sent). */
+  rewrite_error: external_exports.string().optional()
+});
 var zRunMeta = external_exports.object({
   job_id: external_exports.string(),
   kind: external_exports.string(),
@@ -31437,7 +31459,7 @@ var zRunMeta = external_exports.object({
   ),
   attempts: external_exports.array(zRunAttemptMeta),
   status: external_exports.enum(["queued", "running", "succeeded", "failed", "cancelled"]),
-  provenance: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+  provenance: zRunProvenance.optional()
 });
 
 // packages/protocol/src/series.ts
