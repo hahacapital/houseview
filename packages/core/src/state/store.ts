@@ -323,6 +323,10 @@ export class StateStore {
 	kvDelete(key: string): void {
 		q.kvDelete(this.db, key);
 	}
+	/** Every key starting with `prefix`, with its value, in key order. */
+	kvList(prefix: string): { key: string; value: string }[] {
+		return q.kvList(this.db, prefix);
+	}
 	/** Adds `by` to an integer value (missing = 0) and returns the new value. */
 	kvIncr(key: string, by = 1): number {
 		return this.transaction(() => {

@@ -281,6 +281,18 @@ export function kvSet(
 export function kvDelete(db: Database.Database, key: string): void {
 	db.prepare("DELETE FROM kv WHERE key=?").run(key);
 }
+
+/** Every key starting with `prefix`, with its value, in key order. */
+export function kvList(
+	db: Database.Database,
+	prefix: string,
+): { key: string; value: string }[] {
+	return db
+		.prepare(
+			"SELECT key, value FROM kv WHERE substr(key, 1, length(?)) = ? ORDER BY key",
+		)
+		.all(prefix, prefix) as { key: string; value: string }[];
+}
 export function inboxResetProcessing(db: Database.Database): number {
 	return db
 		.prepare("UPDATE inbox SET status='pending' WHERE status='processing'")

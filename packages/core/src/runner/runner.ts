@@ -24,6 +24,7 @@ import type { UnattendedRunner } from "../scheduler/scheduler.js";
 import { SELFCHECK_LIVE_JOB_KIND } from "../selfcheck-live.js";
 import type { OutboxHandler } from "../state/dispatch.js";
 import type { OutboxRow } from "../state/queues.js";
+import { RECOVERED_FAILED } from "../state/recover.js";
 import type { Attempt, Job } from "../state/store.js";
 import { etDate, isoUtc } from "../time.js";
 import { redactJson, redactText } from "../vault/redact.js";
@@ -46,6 +47,9 @@ import { KILL_GRACE_MS, processStartTime, signalGroup } from "./orphans.js";
 import { defaultPluginDir, type LoadedSkills, loadSkills } from "./skills.js";
 import { harnessFor, runLimits, specForJob } from "./spec.js";
 import { capOf, monthOf, spendZone, spentThisMonth, usd2 } from "./spend.js";
+
+/** Why a run a daemon restart cut off is reported as failed. */
+export const RESTART_ERROR = "daemon 重启，运行被中断（进程已终止）";
 
 /** How the error of a job the monthly cap kept from starting begins. */
 export const MONTHLY_CAP_ERROR = "本月花费已到上限";
@@ -1085,6 +1089,26 @@ export class Runner implements DaemonModule, UnattendedRunner {
 	}
 
 	// ---- module lifecycle ----
+
+	/**
+	 * Reports the unattended runs a restart ended (recover() left a
+	 * RECOVERED_FAILED marker for each job it failed), once: an interrupted
+	 * provenance rewrite still sends the first output, marked unverified
+	 * (RunReview.deliverEarlier); any other interrupted brief, event wake or
+	 * workflow gets the usual failure push (〔我定〕23, no re-run). The marker
+	 * goes after the push is queued; a crash in between queues the same push
+	 * again, which the outbox key drops.
+	 */
+	start(): void {
+		const st = this.svc.state;
+		for (const { key } of st.kvList(RECOVERED_FAILED)) {
+			const jobId = key.slice(RECOVERED_FAILED.length);
+			const job = st.getJob(jobId);
+			if (job !== null && job.status === "failed" && job.kind in KIND_LABEL)
+				this.notifyFailure(jobId, RESTART_ERROR);
+			st.kvDelete(key);
+		}
+	}
 
 	/** Running attempts' process ids (tests, selfcheck). */
 	running(): { attemptId: string; pid: number | undefined }[] {

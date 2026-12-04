@@ -15,6 +15,14 @@ export interface RecoverReport {
 	resetInbox: number;
 }
 
+/**
+ * kv prefix of a job a restart failed (its last attempt went stale, no
+ * attempts left), value = that attempt's id. Written in the recovery
+ * transaction, removed by whoever reports the job (the runner, for
+ * unattended runs), so the report survives a crash right after recovery.
+ */
+export const RECOVERED_FAILED = "recover:failed:";
+
 /** Outbox kinds whose interrupted rows are resent marked as possible duplicates. */
 export const UNCERTAIN_ON_RESTART = ["push"];
 
@@ -45,7 +53,10 @@ export function recover(
 			const next = store.settleAttempt(a.id, "stale");
 			rep.staleAttempts.push(a.id);
 			if (next === "queued") rep.requeuedJobs.push(a.jobId);
-			else if (next === "failed") rep.failedJobs.push(a.jobId);
+			else if (next === "failed") {
+				rep.failedJobs.push(a.jobId);
+				store.kvSet(`${RECOVERED_FAILED}${a.jobId}`, a.id);
+			}
 		}
 		// A push cut off mid-send may have gone out: resend it marked (〔我定〕7).
 		rep.resetOutbox = store.outboxResetSending(UNCERTAIN_ON_RESTART);
