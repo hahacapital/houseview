@@ -21,6 +21,7 @@ import { WORKFLOW_STEP_KIND } from "../orchestrator/workflow.js";
 import type { EventHit } from "../scheduler/events.js";
 import { type AlertMessage, pushSink } from "../scheduler/push.js";
 import type { UnattendedRunner } from "../scheduler/scheduler.js";
+import { SELFCHECK_LIVE_JOB_KIND } from "../selfcheck-live.js";
 import type { OutboxHandler } from "../state/dispatch.js";
 import type { OutboxRow } from "../state/queues.js";
 import type { Attempt, Job } from "../state/store.js";
@@ -234,13 +235,9 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		return this.o.pluginDir ?? defaultPluginDir();
 	}
 
-	private mcpServer(): { command: string; args: string[] } {
-		return (
-			this.o.mcpServer ?? {
-				command: process.execPath,
-				args: [join(this.pluginDir(), "server", "houseview-mcp.mjs")],
-			}
-		);
+	/** The houseview MCP server runs get (selfcheck starts the same one). */
+	mcpServer(): { command: string; args: string[] } {
+		return this.o.mcpServer ?? defaultMcpServer(this.pluginDir());
 	}
 
 	private log(event: Record<string, unknown>): void {
@@ -1058,6 +1055,8 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		if (job === null || job.status === "queued") return;
 		// A workflow step's failure is the coordinator's to report, once per run.
 		if (job.kind === WORKFLOW_STEP_KIND) return;
+		// A live self-check reports to whoever ran it, not by push.
+		if (job.kind === SELFCHECK_LIVE_JOB_KIND) return;
 		// H2: a failed rewrite still sends the first output, marked unverified.
 		const last = this.svc.state.listAttempts(jobId).at(-1);
 		try {
@@ -1108,6 +1107,17 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		for (const l of runs) this.killRun(l, "stopped");
 		await Promise.all(runs.map((l) => l.done));
 	}
+}
+
+/** node <pluginDir>/server/houseview-mcp.mjs, the plugin's bundled shim. */
+export function defaultMcpServer(pluginDir = defaultPluginDir()): {
+	command: string;
+	args: string[];
+} {
+	return {
+		command: process.execPath,
+		args: [join(pluginDir, "server", "houseview-mcp.mjs")],
+	};
 }
 
 /** startAttempt options of a run: its scopes, a token for the wall clock plus slack, its spawn row. */

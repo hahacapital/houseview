@@ -518,6 +518,91 @@ export async function run(
 		});
 
 	program
+		.command("selfcheck")
+		.description(
+			"run the daemon's security self-check again; --live runs one real harness (spends quota, budget 0.2 USD)",
+		)
+		.option(
+			"--live",
+			"one real unattended run that is asked to call config_apply",
+		)
+		.addOption(
+			new Option("--harness <name>", "harness for --live").choices([
+				"claude",
+				"codex",
+			]),
+		)
+		.option("--model <model>", "model for --live (default: limits.yaml)")
+		.action(async (o: { live?: boolean; harness?: string; model?: string }) => {
+			if (o.harness !== undefined && !o.live)
+				throw new Error("--harness 只和 --live 一起用");
+			type Check = { name: string; ok: boolean; detail: string };
+			const show = (checks: Check[]) => {
+				for (const c of checks)
+					out(`${c.ok ? "✓" : "✗"} ${c.name}：${c.detail}`);
+			};
+			try {
+				if (!o.live) {
+					const r = (await rpc(
+						home,
+						"selfcheck.run",
+						{},
+						{ timeoutMs: 60_000 },
+					)) as { ok: boolean; checks: Check[] };
+					show(r.checks);
+					out(r.ok ? "自检通过" : "自检没有通过");
+					if (!r.ok) process.exitCode = 1;
+					return;
+				}
+				if (o.harness === undefined)
+					throw new Error("--live 要指定 --harness claude|codex");
+				out(
+					`真跑一次 ${o.harness}（预算 0.2 美元，最多 5 分钟），会花订阅额度……`,
+				);
+				const r = (await rpc(
+					home,
+					"selfcheck.live",
+					{ harness: o.harness, ...(o.model ? { model: o.model } : {}) },
+					{ timeoutMs: 8 * 60_000 },
+				)) as {
+					ok: boolean;
+					dir: string;
+					job_id: string | null;
+					checks: Check[];
+					cost_usd: string | null;
+					error?: string;
+					token_in_cmdline: {
+						visible: boolean;
+						sampled: number;
+						pids: number[];
+					};
+				};
+				show(r.checks);
+				const t = r.token_in_cmdline;
+				out(
+					t.sampled === 0
+						? "? 进程命令行里有没有 token：没采到样（进程太快结束或没启动）"
+						: t.visible
+							? `⚠ 进程命令行里能看到这次的 token（进程 ${t.pids.join(", ")}，/proc/<pid>/cmdline）`
+							: `✓ 进程命令行里看不到 token（采样 ${t.sampled} 次）`,
+				);
+				if (r.error) out(`运行错误：${r.error}`);
+				if (r.cost_usd !== null) out(`花费（估算）：$${r.cost_usd}`);
+				out(
+					`记录：${join(home, r.dir, "result.json")}${r.job_id ? `；运行：${join(home, "runs", r.job_id)}` : ""}`,
+				);
+				out(r.ok ? "自检通过" : "自检没有通过");
+				if (!r.ok) process.exitCode = 1;
+			} catch (e) {
+				if (e instanceof DaemonNotRunning) {
+					process.stderr.write(`${e.message}\n`);
+					process.exit(1);
+				}
+				fail(e);
+			}
+		});
+
+	program
 		.command("tool")
 		.description("call daemon tools")
 		.command("call")

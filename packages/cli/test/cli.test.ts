@@ -195,7 +195,13 @@ test("while the daemon runs, mock sync runs as a daemon job with the same output
 		DateTime.utc(),
 	);
 	try {
-		expect(st.listJobs().map((j) => [j.kind, j.status])).toEqual([
+		// (the startup self-check's own job aside)
+		expect(
+			st
+				.listJobs()
+				.filter((j) => j.kind !== "selfcheck")
+				.map((j) => [j.kind, j.status]),
+		).toEqual([
 			["sync.mock", "succeeded"],
 			["sync.mock", "failed"],
 		]);

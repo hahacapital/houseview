@@ -1,6 +1,7 @@
 import { jobsRun } from "./jobs.js";
 import type { RpcMethod } from "./method.js";
 import { refResolve } from "./ref.js";
+import { selfcheckLive, selfcheckRun } from "./selfcheck.js";
 import { daemonStatus } from "./status.js";
 import { daemonStop } from "./stop.js";
 import { tokenIssue } from "./token.js";
@@ -21,4 +22,6 @@ export const METHODS: readonly RpcMethod[] = [
 	tokenIssue,
 	...VAULT_METHODS,
 	jobsRun,
+	selfcheckRun,
+	selfcheckLive,
 ];

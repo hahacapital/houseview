@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { zHarnessName } from "./runs.js";
 import { zScope } from "./scopes.js";
 import { zVaultRpcParams } from "./vault.js";
 
@@ -51,6 +52,13 @@ export const zRpcParams = {
 	"jobs.run": z.object({
 		kind: z.string().min(1).max(64),
 		args: z.record(z.string(), z.unknown()).optional(),
+	}),
+	/** The startup security self-check again, now (plan 6 J1). */
+	"selfcheck.run": z.object({}),
+	/** One real harness run that is asked to call config_apply (spends quota). */
+	"selfcheck.live": z.object({
+		harness: zHarnessName,
+		model: z.string().min(1).max(100).optional(),
 	}),
 	...zVaultRpcParams,
 } as const;

@@ -847,6 +847,8 @@ describe("main-only groups and services", () => {
 			"daemon.stop",
 			"jobs.run",
 			"ref.resolve",
+			"selfcheck.live",
+			"selfcheck.run",
 			"token.issue",
 			...Object.keys(zVaultRpcParams).sort(),
 		]);

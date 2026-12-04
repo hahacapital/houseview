@@ -12,6 +12,7 @@ export const daemonStatus = defineMethod({
 			startedAt: r.startedAt,
 			home: r.home,
 			recovered: r.recovered,
+			...(r.selfcheck ? { selfcheck: r.selfcheck } : {}),
 			...(vault ? { vault: vault.status() } : {}),
 		},
 	}),
