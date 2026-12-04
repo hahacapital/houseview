@@ -15,6 +15,7 @@ import {
 import { z } from "zod";
 import { COST_JOB_KIND } from "../config/cost.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
+import { WORKFLOW_STEP_KIND } from "../orchestrator/workflow.js";
 import type { EventHit } from "../scheduler/events.js";
 import { type AlertMessage, pushSink } from "../scheduler/push.js";
 import type { UnattendedRunner } from "../scheduler/scheduler.js";
@@ -84,6 +85,24 @@ export interface RunnerOptions {
 
 type KillReason = "timeout" | "tokens" | "stopped";
 
+/**
+ * How an attempt ended, as told to onAttemptEnd listeners. Only the current
+ * attempt's end is told: a run whose attempt was already ended elsewhere
+ * (stopped, recovered as stale) is dropped, its output never adopted.
+ */
+export interface AttemptEnd {
+	jobId: string;
+	attemptId: string;
+	n: number;
+	status: "succeeded" | "failed";
+	/** The schema-checked structured output (succeeded only). */
+	output?: unknown;
+	error?: string;
+	sessionId: string | null;
+	costUsd: string | null;
+}
+export type AttemptEndListener = (e: AttemptEnd) => void;
+
 interface Live {
 	attemptId: string;
 	jobId: string;
@@ -150,6 +169,7 @@ export class Runner implements DaemonModule, UnattendedRunner {
 	readonly outboxHandlers: Record<string, OutboxHandler>;
 	private readonly tokens = new Map<string, string>();
 	private readonly live = new Map<string, Live>();
+	private readonly listeners = new Set<AttemptEndListener>();
 	private readonly o: RunnerOptions;
 	private closed = false;
 
@@ -197,16 +217,31 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		}
 	}
 
+	/** The harness and model of runs the daemon builds a spec for (briefs, workflow steps). */
+	defaultHarness(): { harness: HarnessName; model?: string } {
+		return {
+			harness: this.o.harness ?? "claude",
+			...(this.o.model ? { model: this.o.model } : {}),
+		};
+	}
+
 	// ---- scheduler entry ----
 
 	/**
 	 * UnattendedRunner: brief and event_wake get a RunSpec and start; workflow
-	 * jobs belong to part G and fail at once. Never throws, never waits for
-	 * the harness.
+	 * jobs go to the coordinator (part G), which starts one run per step.
+	 * Never throws, never waits for the harness.
 	 */
 	startJob(job: Job): void {
 		if (job.kind === COST_JOB_KIND.workflow) {
-			this.failUnstarted(job.id, "流程未启用");
+			const wf = this.svc.workflows;
+			if (wf === undefined) this.failUnstarted(job.id, "流程未启用", true);
+			else
+				try {
+					wf.startJob(job);
+				} catch (e) {
+					this.log({ job: job.id, error: String(e) });
+				}
 			return;
 		}
 		let spec: RunSpec;
@@ -325,9 +360,19 @@ export class Runner implements DaemonModule, UnattendedRunner {
 
 	private finishFailed(a: Attempt, error: string): void {
 		const msg = redactText(this.svc, error);
-		this.svc.state.finishAttempt(a.id, { status: "failed", error: msg });
+		if (!this.svc.state.finishAttempt(a.id, { status: "failed", error: msg }))
+			return;
 		this.log({ job: a.jobId, attempt: a.n, error: msg });
 		this.notifyFailure(a.jobId, msg);
+		this.emit({
+			jobId: a.jobId,
+			attemptId: a.id,
+			n: a.n,
+			status: "failed",
+			error: msg,
+			sessionId: null,
+			costUsd: null,
+		});
 	}
 
 	/** The cwd of a resumed run: the work dir of the attempt that owns the session. */
@@ -578,7 +623,7 @@ export class Runner implements DaemonModule, UnattendedRunner {
 				.filter(Boolean)
 				.join("；");
 
-		let outputRel: string | null = null;
+		let adoptedOutput: unknown;
 		if (error === null) {
 			const schema = RUN_OUTPUT_SCHEMAS[spec.output_schema];
 			const r = schema.safeParse(output);
@@ -588,19 +633,21 @@ export class Runner implements DaemonModule, UnattendedRunner {
 					.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
 					.join("; ")}`;
 			else {
-				outputRel = outputFile(live.n);
+				adoptedOutput = redactJson(this.svc, r.data);
 				writeAtomic(
-					join(runDir(this.home, live.jobId), outputRel),
-					`${JSON.stringify(redactJson(this.svc, r.data), null, 2)}\n`,
+					join(runDir(this.home, live.jobId), outputFile(live.n)),
+					`${JSON.stringify(adoptedOutput, null, 2)}\n`,
 				);
 			}
 		}
 		const msg = error === null ? undefined : redactText(this.svc, error);
-		st.transaction(() => {
+		const costUsd = cost !== null ? cost.toFixed(6) : null;
+		const adopted = st.transaction(() => {
+			if (st.getAttempt(live.attemptId)?.status !== "running") return false;
 			if (sessionId) st.setAttemptSession(live.attemptId, sessionId);
-			st.finishAttempt(live.attemptId, {
+			return st.finishAttempt(live.attemptId, {
 				status: msg === undefined ? "succeeded" : "failed",
-				...(cost !== null ? { costUsd: cost.toFixed(6) } : {}),
+				...(costUsd !== null ? { costUsd } : {}),
 				...(msg !== undefined ? { error: msg } : {}),
 				harness: spec.harness,
 				model,
@@ -620,13 +667,81 @@ export class Runner implements DaemonModule, UnattendedRunner {
 			status: msg === undefined ? "succeeded" : "failed",
 			...(msg ? { error: msg } : {}),
 		});
+		// Ended elsewhere meanwhile (stop(), recovery): the output is not adopted.
+		if (!adopted) return;
 		if (msg !== undefined) this.notifyFailure(live.jobId, msg);
+		this.emit({
+			jobId: live.jobId,
+			attemptId: live.attemptId,
+			n: live.n,
+			status: msg === undefined ? "succeeded" : "failed",
+			...(msg === undefined ? { output: adoptedOutput } : { error: msg }),
+			sessionId,
+			costUsd,
+		});
+	}
+
+	/** Tell listeners an attempt ended; a listener's throw is logged, never raised. */
+	private emit(e: AttemptEnd): void {
+		for (const fn of this.listeners)
+			try {
+				fn(e);
+			} catch (err) {
+				this.log({ job: e.jobId, error: `onAttemptEnd: ${String(err)}` });
+			}
+	}
+
+	/**
+	 * Called after each attempt this runner started ends (the workflow
+	 * coordinator's step results). Returns the unsubscribe function.
+	 */
+	onAttemptEnd(fn: AttemptEndListener): () => void {
+		this.listeners.add(fn);
+		return () => this.listeners.delete(fn);
+	}
+
+	/**
+	 * Ends a running attempt now (failed, `error`) and kills its process group
+	 * if it has one; whatever the process writes afterwards is dropped. A run
+	 * killed before its result is charged its whole budget, as a timeout is.
+	 * Listeners are not told: the caller decided. False when it was not running.
+	 */
+	stop(attemptId: string, error: string): boolean {
+		const live = this.live.get(attemptId);
+		const spawn = this.svc.state
+			.outboxList("spawn")
+			.find((r) => r.attemptId === attemptId);
+		const specBudget =
+			live?.spec.budget_usd ??
+			zRunSpec.safeParse((spawn?.payload as { spec?: unknown })?.spec).data
+				?.budget_usd;
+		const started = live !== undefined;
+		const ok = this.svc.state.finishAttempt(attemptId, {
+			status: "failed",
+			error: redactText(this.svc, error),
+			...(started && specBudget !== undefined
+				? { costUsd: specBudget.toFixed(6), costEstimated: true }
+				: {}),
+		});
+		this.tokens.delete(attemptId);
+		if (live) {
+			this.killRun(live, "stopped");
+			if (ok)
+				writeRunMeta(this.home, this.svc.state, live.jobId, {
+					harness: live.spec.harness,
+					model: live.spec.model ?? null,
+					skills: live.skills,
+				});
+		}
+		return ok;
 	}
 
 	/** A failed unattended run is pushed as a system message (〔我定〕23: no automatic re-run). */
 	private notifyFailure(jobId: string, error: string): void {
 		const job = this.svc.state.getJob(jobId);
 		if (job === null || job.status === "queued") return;
+		// A workflow step's failure is the coordinator's to report, once per run.
+		if (job.kind === WORKFLOW_STEP_KIND) return;
 		const label = KIND_LABEL[job.kind] ?? job.kind;
 		const how = { schedule: "定时", event: "事件触发", manual: "手动" }[
 			jobTrigger(job.payload)

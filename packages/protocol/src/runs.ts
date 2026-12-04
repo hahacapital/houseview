@@ -47,9 +47,133 @@ export const zBriefOutput = z.object({
 });
 export type BriefOutput = z.output<typeof zBriefOutput>;
 
+// ---- S10 event_impact steps (plan 6 G1) ----
+
+/** A question a step asks when it cannot go on without the user (needs_input). */
+export const zStepQuestion = z.object({
+	id: z.string().min(1).max(40),
+	text: z.string().min(1).max(500),
+	why: z.string().max(500),
+});
+export type StepQuestion = z.output<typeof zStepQuestion>;
+
+const STEP_STATUSES = ["ok", "needs_input", "failed"] as const;
+
+/**
+ * What one workflow step returns, as the coordinator reads it:
+ * - ok: the step's data (its own schema) and the claims behind its numbers;
+ * - needs_input: questions only the user can answer;
+ * - failed: why the step could not be done.
+ */
+export const zStepOutput = z.discriminatedUnion("status", [
+	z.object({
+		status: z.literal("ok"),
+		data: z.unknown(),
+		claims: z.array(zClaim).max(30),
+	}),
+	z.object({
+		status: z.literal("needs_input"),
+		questions: z.array(zStepQuestion).min(1).max(5),
+	}),
+	z.object({
+		status: z.literal("failed"),
+		reason: z.string().min(1).max(1000),
+	}),
+]);
+export type StepOutput = z.output<typeof zStepOutput>;
+
+/**
+ * The schema a step's harness run is held to: one flat object (codex's
+ * --output-schema wants an object at the root, not anyOf) whose fields must
+ * match `status` as zStepOutput says; the refinement enforces that.
+ */
+function stepEnvelope<T extends z.ZodType>(data: T) {
+	return z
+		.object({
+			status: z.enum(STEP_STATUSES),
+			data: data.optional(),
+			claims: z.array(zClaim).max(30).optional(),
+			questions: z.array(zStepQuestion).min(1).max(5).optional(),
+			reason: z.string().min(1).max(1000).optional(),
+		})
+		.superRefine((v, ctx) => {
+			const need = (field: keyof typeof v, when: string) => {
+				if (v[field] === undefined)
+					ctx.addIssue({
+						code: "custom",
+						path: [field],
+						message: `status 为 ${when} 时必须有 ${field}`,
+					});
+			};
+			if (v.status === "ok") {
+				need("data", "ok");
+				need("claims", "ok");
+			} else if (v.status === "needs_input") need("questions", "needs_input");
+			else need("reason", "failed");
+		});
+}
+
+const zText = (max: number) => z.string().min(1).max(max);
+const zStepSymbol = z.string().min(1).max(32);
+
+/** macro: the macro backdrop of the event. */
+export const zMacroStepData = z.object({
+	summary: zText(2000),
+	factors: z
+		.array(
+			z.object({
+				name: zText(100),
+				direction: z.enum(["positive", "negative", "neutral", "unclear"]),
+				note: z.string().max(500),
+			}),
+		)
+		.max(10),
+});
+
+/** stock: what the event did to each symbol (price around it, earnings dates). */
+export const zStockStepData = z.object({
+	summary: zText(2000),
+	symbols: z
+		.array(z.object({ symbol: zStepSymbol, summary: zText(2000) }))
+		.max(10),
+});
+
+/** news: the reports about the event, each with its news ref. */
+export const zNewsStepData = z.object({
+	summary: zText(2000),
+	items: z
+		.array(
+			z.object({
+				title: zText(300),
+				ref: zText(500),
+				symbols: z.array(zStepSymbol).max(10),
+				point: z.string().max(500),
+			}),
+		)
+		.max(20),
+});
+
+/** book: what it means for the portfolio (weights, market values, impact). */
+export const zBookStepData = z.object({
+	summary: zText(4000),
+	positions: z
+		.array(
+			z.object({
+				symbol: zStepSymbol,
+				held: z.boolean(),
+				note: z.string().max(1000),
+			}),
+		)
+		.max(20),
+});
+
 /** Output schemas an unattended run may be held to, by the name a RunSpec uses. */
 export const RUN_OUTPUT_SCHEMAS = {
 	brief_output: zBriefOutput,
+	macro_step: stepEnvelope(zMacroStepData),
+	stock_step: stepEnvelope(zStockStepData),
+	news_step: stepEnvelope(zNewsStepData),
+	book_step: stepEnvelope(zBookStepData),
 } as const;
 export type RunOutputSchema = keyof typeof RUN_OUTPUT_SCHEMAS;
 

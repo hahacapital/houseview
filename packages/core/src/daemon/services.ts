@@ -1,4 +1,5 @@
 import { ConfigService } from "../config/service.js";
+import { Coordinator } from "../orchestrator/coordinator.js";
 import { PushService } from "../push/service.js";
 import { Runner } from "../runner/runner.js";
 import { AgentConnectors } from "../sandbox/agent.js";
@@ -36,7 +37,8 @@ export type { VaultService, WebServer };
 /** Push channels, binding, caps and confirm buttons (plan 6 part D). */
 /** Timers, inbox processing and in-process jobs (plan 6 part E). */
 /** Unattended harness runs (plan 6 part F). */
-export { ConfigService, PushService, Runner, Scheduler };
+/** Fixed workflows over unattended runs (plan 6 part G). */
+export { ConfigService, Coordinator, PushService, Runner, Scheduler };
 
 /** Facts about this daemon process, for daemon.status and modules. */
 export interface DaemonRuntime {
@@ -61,6 +63,7 @@ export interface DaemonServices {
 	web?: WebServer;
 	push?: PushService;
 	runner?: Runner;
+	workflows?: Coordinator;
 	scheduler?: Scheduler;
 }
 
@@ -72,6 +75,7 @@ export const MODULE_KEYS = [
 	"web",
 	"push",
 	"runner",
+	"workflows",
 	"scheduler",
 ] as const;
 export type ModuleKey = (typeof MODULE_KEYS)[number];
@@ -107,5 +111,6 @@ export const DEFAULT_MODULES: ModuleOptions = {
 				})
 			: undefined,
 	runner: (svc) => Runner.fromServices(svc),
+	workflows: (svc) => Coordinator.fromServices(svc),
 	scheduler: (svc) => Scheduler.fromServices(svc),
 };

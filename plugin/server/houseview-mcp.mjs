@@ -31392,8 +31392,93 @@ var zBriefOutput = external_exports.object({
   ).max(20),
   skipped_alerts_note: external_exports.string().max(500).optional()
 });
+var zStepQuestion = external_exports.object({
+  id: external_exports.string().min(1).max(40),
+  text: external_exports.string().min(1).max(500),
+  why: external_exports.string().max(500)
+});
+var STEP_STATUSES = ["ok", "needs_input", "failed"];
+var zStepOutput = external_exports.discriminatedUnion("status", [
+  external_exports.object({
+    status: external_exports.literal("ok"),
+    data: external_exports.unknown(),
+    claims: external_exports.array(zClaim).max(30)
+  }),
+  external_exports.object({
+    status: external_exports.literal("needs_input"),
+    questions: external_exports.array(zStepQuestion).min(1).max(5)
+  }),
+  external_exports.object({
+    status: external_exports.literal("failed"),
+    reason: external_exports.string().min(1).max(1e3)
+  })
+]);
+function stepEnvelope(data) {
+  return external_exports.object({
+    status: external_exports.enum(STEP_STATUSES),
+    data: data.optional(),
+    claims: external_exports.array(zClaim).max(30).optional(),
+    questions: external_exports.array(zStepQuestion).min(1).max(5).optional(),
+    reason: external_exports.string().min(1).max(1e3).optional()
+  }).superRefine((v, ctx) => {
+    const need = (field, when) => {
+      if (v[field] === void 0)
+        ctx.addIssue({
+          code: "custom",
+          path: [field],
+          message: `status \u4E3A ${when} \u65F6\u5FC5\u987B\u6709 ${field}`
+        });
+    };
+    if (v.status === "ok") {
+      need("data", "ok");
+      need("claims", "ok");
+    } else if (v.status === "needs_input") need("questions", "needs_input");
+    else need("reason", "failed");
+  });
+}
+var zText = (max2) => external_exports.string().min(1).max(max2);
+var zStepSymbol = external_exports.string().min(1).max(32);
+var zMacroStepData = external_exports.object({
+  summary: zText(2e3),
+  factors: external_exports.array(
+    external_exports.object({
+      name: zText(100),
+      direction: external_exports.enum(["positive", "negative", "neutral", "unclear"]),
+      note: external_exports.string().max(500)
+    })
+  ).max(10)
+});
+var zStockStepData = external_exports.object({
+  summary: zText(2e3),
+  symbols: external_exports.array(external_exports.object({ symbol: zStepSymbol, summary: zText(2e3) })).max(10)
+});
+var zNewsStepData = external_exports.object({
+  summary: zText(2e3),
+  items: external_exports.array(
+    external_exports.object({
+      title: zText(300),
+      ref: zText(500),
+      symbols: external_exports.array(zStepSymbol).max(10),
+      point: external_exports.string().max(500)
+    })
+  ).max(20)
+});
+var zBookStepData = external_exports.object({
+  summary: zText(4e3),
+  positions: external_exports.array(
+    external_exports.object({
+      symbol: zStepSymbol,
+      held: external_exports.boolean(),
+      note: external_exports.string().max(1e3)
+    })
+  ).max(20)
+});
 var RUN_OUTPUT_SCHEMAS = {
-  brief_output: zBriefOutput
+  brief_output: zBriefOutput,
+  macro_step: stepEnvelope(zMacroStepData),
+  stock_step: stepEnvelope(zStockStepData),
+  news_step: stepEnvelope(zNewsStepData),
+  book_step: stepEnvelope(zBookStepData)
 };
 var zHarnessName = external_exports.enum(["claude", "codex"]);
 var zSkillName = external_exports.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]*$/);

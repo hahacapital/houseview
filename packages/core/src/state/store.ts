@@ -815,4 +815,34 @@ export class StateStore {
 				.all(jobId) as Row[]
 		).map(toAttempt);
 	}
+
+	// ---- workflows (plan 6 part G) ----
+
+	/** Jobs whose parent_id is `parentId`, oldest first. */
+	listChildJobs(parentId: string): Job[] {
+		return (
+			this.db
+				.prepare(
+					"SELECT * FROM jobs WHERE parent_id=? ORDER BY created_at, rowid",
+				)
+				.all(parentId) as Row[]
+		).map(toJob);
+	}
+
+	/**
+	 * Move a job from one of `from` to `to` without touching its attempts;
+	 * false when it was not in `from`. The workflow coordinator uses it where
+	 * a run that ended well still decides the step: a step that answered
+	 * "failed" or asked a question (needs_input) the user must answer first.
+	 */
+	jobTransition(id: string, from: JobStatus[], to: JobStatus): boolean {
+		if (from.length === 0) return false;
+		return (
+			this.db
+				.prepare(
+					`UPDATE jobs SET status=?, updated_at=? WHERE id=? AND status IN (${from.map(() => "?").join(",")})`,
+				)
+				.run(to, this.now(), id, ...from).changes === 1
+		);
+	}
 }

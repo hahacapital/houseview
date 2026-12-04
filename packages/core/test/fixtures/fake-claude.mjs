@@ -10,8 +10,20 @@
 //   FAKE_OUTPUT     structured output as JSON (default: a valid brief)
 //   FAKE_SECRET     printed on stdout and stderr (redaction tests)
 //   FAKE_COST       total_cost_usd (default 0.0123)
+//   FAKE_SCRIPT     JSON file {"<step>": [round, ...]} for workflow steps: the
+//                   step is the "步骤：<id>" line of the prompt, the round
+//                   counts runs of that step (state in FAKE_STATE_DIR); a
+//                   round is {output, cost?, sleep_ms?, trap_term?, text?}.
+//                   trap_term: on SIGTERM print the output anyway, exit 0
+//                   (a late answer from a run that was already ended).
 import { spawn } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
 
 const args = process.argv.slice(2);
 const flag = (name) => {
@@ -27,6 +39,21 @@ if (process.env.FAKE_MARKER)
 		process.env.FAKE_MARKER,
 		`${JSON.stringify({ args, env: process.env, cwd: process.cwd(), mcp: server })}\n`,
 	);
+// Workflow steps: pick this step's next scripted round.
+let round = null;
+let stepId = null;
+let roundNo = 0;
+if (process.env.FAKE_SCRIPT) {
+	const script = JSON.parse(readFileSync(process.env.FAKE_SCRIPT, "utf8"));
+	stepId = /步骤：([a-z_]+)/.exec(flag("-p") ?? "")?.[1] ?? null;
+	if (stepId && script[stepId]) {
+		const counter = join(process.env.FAKE_STATE_DIR ?? ".", `${stepId}.count`);
+		roundNo = existsSync(counter) ? Number(readFileSync(counter, "utf8")) : 0;
+		writeFileSync(counter, String(roundNo + 1));
+		const rounds = script[stepId];
+		round = rounds[Math.min(roundNo, rounds.length - 1)];
+	}
+}
 if (process.env.FAKE_CHILD_PID) {
 	const c = spawn("sleep", ["60"], { stdio: "ignore" });
 	writeFileSync(process.env.FAKE_CHILD_PID, String(c.pid));
@@ -39,12 +66,23 @@ if (mode === "fail") {
 if (process.env.FAKE_SECRET) {
 	process.stderr.write(`stderr ${process.env.FAKE_SECRET}\n`);
 }
-const sleep = Number(process.env.FAKE_SLEEP_MS ?? 0);
-if (sleep > 0) await new Promise((r) => setTimeout(r, sleep));
-
 const emit = (ev) => process.stdout.write(`${JSON.stringify(ev)}\n`);
 const model = flag("--model") ?? "fake-model";
-const session = flag("--resume") ?? "11111111-1111-1111-1111-111111111111";
+const session =
+	flag("--resume") ??
+	(round
+		? `sess-${stepId}-${roundNo + 1}`
+		: "11111111-1111-1111-1111-111111111111");
+let answered = false;
+if (round?.trap_term)
+	process.on("SIGTERM", () => {
+		if (answered) return;
+		answered = true;
+		finish();
+		process.exit(0);
+	});
+const sleep = Number(round?.sleep_ms ?? process.env.FAKE_SLEEP_MS ?? 0);
+if (sleep > 0) await new Promise((r) => setTimeout(r, sleep));
 const allowed = (flag("--allowedTools") ?? "").split(",").filter(Boolean);
 emit({
 	type: "system",
@@ -58,46 +96,63 @@ emit({
 	plugins: [],
 	apiKeySource: "none",
 });
-const output =
-	mode === "bad_output"
-		? { headline: "" }
-		: process.env.FAKE_OUTPUT
-			? JSON.parse(process.env.FAKE_OUTPUT)
-			: {
-					headline: "今天没有大事",
-					items: [
-						{
-							title: "持仓平稳",
-							body: process.env.FAKE_SECRET
-								? `密钥 ${process.env.FAKE_SECRET}`
-								: "没有需要关注的变化。",
-							importance: 2,
-							claims: [],
-						},
-					],
-				};
-const text = JSON.stringify(output);
-emit({
-	type: "assistant",
-	session_id: session,
-	message: { model, role: "assistant", content: [{ type: "text", text }] },
-});
-emit({
-	type: "result",
-	subtype: "success",
-	is_error: false,
-	num_turns: 2,
-	duration_ms: 10,
-	session_id: session,
-	total_cost_usd: Number(process.env.FAKE_COST ?? 0.0123),
-	usage: {
-		input_tokens: 100,
-		cache_creation_input_tokens: 10,
-		cache_read_input_tokens: 5,
-		output_tokens: 20,
-	},
-	permission_denials: [],
-	result: text,
-	structured_output: output,
-});
+function finish() {
+	const output = round
+		? round.output
+		: mode === "bad_output"
+			? { headline: "" }
+			: process.env.FAKE_OUTPUT
+				? JSON.parse(process.env.FAKE_OUTPUT)
+				: {
+						headline: "今天没有大事",
+						items: [
+							{
+								title: "持仓平稳",
+								body: process.env.FAKE_SECRET
+									? `密钥 ${process.env.FAKE_SECRET}`
+									: "没有需要关注的变化。",
+								importance: 2,
+								claims: [],
+							},
+						],
+					};
+	const text = JSON.stringify(output);
+	if (round?.text)
+		emit({
+			type: "assistant",
+			session_id: session,
+			message: {
+				model,
+				role: "assistant",
+				content: [{ type: "text", text: round.text }],
+			},
+		});
+	emit({
+		type: "assistant",
+		session_id: session,
+		message: { model, role: "assistant", content: [{ type: "text", text }] },
+	});
+	emit({
+		type: "result",
+		subtype: "success",
+		is_error: false,
+		num_turns: 2,
+		duration_ms: 10,
+		session_id: session,
+		total_cost_usd: Number(round?.cost ?? process.env.FAKE_COST ?? 0.0123),
+		usage: {
+			input_tokens: 100,
+			cache_creation_input_tokens: 10,
+			cache_read_input_tokens: 5,
+			output_tokens: 20,
+		},
+		permission_denials: [],
+		result: text,
+		structured_output: output,
+	});
+}
+if (!answered) {
+	answered = true;
+	finish();
+}
 process.exit(0);
