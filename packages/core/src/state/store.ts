@@ -815,4 +815,48 @@ export class StateStore {
 				.all(jobId) as Row[]
 		).map(toAttempt);
 	}
+
+	// ---- spend (plan 6 F3) ----
+
+	/**
+	 * Every attempt with a cost that ended in [from, to), and not after
+	 * `asOf` when given: its job's kind, its harness and cost_usd. Failed and
+	 * timed-out attempts count too.
+	 */
+	attemptCostsEnded(
+		from: UtcString,
+		to: UtcString,
+		asOf?: UtcString,
+	): { kind: string; harness: string | null; costUsd: string }[] {
+		return (
+			this.db
+				.prepare(
+					"SELECT j.kind kind, a.harness harness, a.cost_usd c FROM attempts a JOIN jobs j ON a.job_id=j.id WHERE a.cost_usd IS NOT NULL AND a.ended_at IS NOT NULL AND a.ended_at>=? AND a.ended_at<? AND (? IS NULL OR a.ended_at<=?) ORDER BY a.ended_at, a.rowid",
+				)
+				.all(from, to, asOf ?? null, asOf ?? null) as {
+				kind: string;
+				harness: string | null;
+				c: string;
+			}[]
+		).map((r) => ({ kind: r.kind, harness: r.harness, costUsd: r.c }));
+	}
+
+	/**
+	 * Unattended runs, newest first: jobs of `kinds`, or with an attempt that
+	 * ran a harness; `kind` narrows to one job kind.
+	 */
+	recentRuns(o: {
+		kinds: readonly string[];
+		kind?: string;
+		limit: number;
+	}): Job[] {
+		const inKinds = o.kinds.map(() => "?").join(",") || "NULL";
+		return (
+			this.db
+				.prepare(
+					`SELECT * FROM jobs j WHERE (j.kind IN (${inKinds}) OR EXISTS (SELECT 1 FROM attempts a WHERE a.job_id=j.id AND a.harness IS NOT NULL)) AND (? IS NULL OR j.kind=?) ORDER BY j.created_at DESC, j.rowid DESC LIMIT ?`,
+				)
+				.all(...o.kinds, o.kind ?? null, o.kind ?? null, o.limit) as Row[]
+		).map(toJob);
+	}
 }

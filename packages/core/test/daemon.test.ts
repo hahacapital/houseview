@@ -129,7 +129,7 @@ describe("daemon", () => {
 	test("tools.list is scope filtered", async () => {
 		const d = await start();
 		const all = await rpc(d, "tools.list", {});
-		expect(all.result.tools).toHaveLength(24);
+		expect(all.result.tools).toHaveLength(26);
 		expect(all.result.tools[0].inputSchema).toBeTypeOf("object");
 		const store = openStore();
 		const tok = store.issueToken({ scopes: ["series"], ttlSec: 600 });

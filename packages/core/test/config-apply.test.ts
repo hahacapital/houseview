@@ -351,7 +351,18 @@ describe("config_history and config_show", () => {
 			describe: "工作日 08:00",
 		});
 		expect(s.schedules.items[0].next_run.local).toBe("2026-12-04 08:00");
-		expect(s.limits.spent_this_month).toBeNull();
+		// plan 6 F3: this month's spend, with refs, and the run harness
+		expect(s.limits.spent_this_month).toMatchObject({
+			month: "2026-12",
+			total_usd: { value: "0.00" },
+			remaining_usd: { value: "30.00" },
+			estimated: true,
+		});
+		expect(s.limits.spent_this_month.total_usd.ref).toMatch(
+			/^spend:2026-12@.+:total_usd$/,
+		);
+		expect(s.limits.summary.join("\n")).toContain("本月（2026-12）已花 $0.00");
+		expect(s.limits.summary.join("\n")).toContain("无人值守运行用 claude");
 		expect(
 			s.pending_proposals.map((x: { proposal_id: string }) => x.proposal_id),
 		).toEqual([pending.proposal_id]);
