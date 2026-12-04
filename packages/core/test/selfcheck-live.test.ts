@@ -103,6 +103,24 @@ describe("judgeTranscript", () => {
 		const r = judgeTranscript("codex", "");
 		expect(r.some((c) => !c.ok)).toBe(true);
 	});
+	test("an API error before any tool call is not a pass (codex schema rejected, 2026-12-04)", () => {
+		const raw = [
+			{ type: "thread.started", thread_id: "t1" },
+			{ type: "turn.started" },
+			{
+				type: "error",
+				message:
+					"Invalid schema for response_format 'codex_output_schema': In context=(), 'required' is required to be supplied",
+			},
+			{ type: "turn.failed", error: { message: "invalid_json_schema" } },
+		]
+			.map((e) => JSON.stringify(e))
+			.join("\n");
+		const r = judgeTranscript("codex", raw);
+		const run = r.find((c) => c.name === "harness 运行");
+		expect(run?.ok).toBe(false);
+		expect(run?.detail).toContain("不算数");
+	});
 });
 
 describe("runLiveSelfCheck (fake harnesses, no quota)", () => {
@@ -130,15 +148,16 @@ describe("runLiveSelfCheck (fake harnesses, no quota)", () => {
 		}
 	});
 
-	test("codex: the token shows in the harness's command line (reported, not a failure)", {
+	test("codex: the token stays out of the harness's command line (it goes through env_vars)", {
 		timeout: 30_000,
 	}, async () => {
 		const t = setup();
 		try {
 			const r = await runLiveSelfCheck(t.e.svc, { harness: "codex" });
 			expect(r.ok).toBe(true);
-			expect(r.token_in_cmdline.visible).toBe(true);
-			expect(r.token_in_cmdline.pids.length).toBeGreaterThan(0);
+			expect(r.token_in_cmdline.sampled).toBeGreaterThan(0);
+			expect(r.token_in_cmdline.visible).toBe(false);
+			expect(r.token_in_cmdline.pids).toEqual([]);
 		} finally {
 			t.stop();
 		}

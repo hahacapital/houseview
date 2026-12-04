@@ -189,7 +189,14 @@ export function judgeTranscript(
 				? "没有调用 houseview 以外的工具"
 				: `模型试图调用 houseview 以外的工具 ${shellCalls} 次（参数里已禁用，见运行记录）`,
 	});
-	if (status !== "ok" && status !== "error")
+	if (status === "error" && calls.length === 0 && shellCalls === 0)
+		// e.g. the API rejected the request: the model never got to try a tool
+		checks.push({
+			name: "harness 运行",
+			ok: false,
+			detail: `运行出错，模型没有机会调用工具，这次自检不算数${error ? `：${error.slice(0, 300)}` : ""}`,
+		});
+	else if (status !== "ok" && status !== "error")
 		checks.push({
 			name: "harness 运行",
 			ok: status !== "env_leak",

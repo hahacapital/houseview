@@ -87,9 +87,18 @@ export function claudeRunArgs(spec: RunSpec, c: ArgsContext): string[] {
 	return a;
 }
 
+/**
+ * MCP env codex takes from its own environment (`env_vars`) instead of `-c`: a command line
+ * is readable by every local user in /proc/<pid>/cmdline, an environment only by the owner
+ * (selfcheck --live, 2026-12-04, saw the token there). codex runs with its shell tool off, so
+ * the model cannot print its environment.
+ */
+export const CODEX_PASSED_ENV = ["HOUSEVIEW_TOKEN"] as const;
+
 /** Options shared by `codex exec` and `codex exec resume` (RUNNER-PROBE.md). */
 function codexCommon(spec: RunSpec, c: ArgsContext): string[] {
 	const env = Object.entries(c.mcp.env)
+		.filter(([k]) => !(CODEX_PASSED_ENV as readonly string[]).includes(k))
 		.map(([k, v]) => `${k}=${toml(v)}`)
 		.join(",");
 	const tools = scopeTools(spec.scopes);
@@ -104,6 +113,8 @@ function codexCommon(spec: RunSpec, c: ArgsContext): string[] {
 		`mcp_servers.houseview.args=[${c.mcp.args.map(toml).join(",")}]`,
 		"-c",
 		`mcp_servers.houseview.env={${env}}`,
+		"-c",
+		`mcp_servers.houseview.env_vars=[${CODEX_PASSED_ENV.map(toml).join(",")}]`,
 		"-c",
 		// the scope's tools only: main-only tools are not even listed
 		`mcp_servers.houseview.enabled_tools=[${tools.map(toml).join(",")}]`,

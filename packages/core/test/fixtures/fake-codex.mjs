@@ -39,6 +39,63 @@ if (mode === "fail") {
 	process.exit(1);
 }
 const emit = (ev) => process.stdout.write(`${JSON.stringify(ev)}\n`);
+
+// Like OpenAI strict structured outputs (selfcheck --live, 2026-12-04): a schema object
+// must list every property in `required` and be closed, else the API returns 400; the
+// model then fills every property, writing null for the ones it leaves out.
+const schemaAt = args.indexOf("--output-schema");
+const schema =
+	schemaAt >= 0 ? JSON.parse(readFileSync(args[schemaAt + 1], "utf8")) : null;
+function strictProblem(node, path) {
+	if (Array.isArray(node)) {
+		for (const x of node) {
+			const p = strictProblem(x, path);
+			if (p) return p;
+		}
+		return null;
+	}
+	if (typeof node !== "object" || node === null) return null;
+	if (node.properties) {
+		const keys = Object.keys(node.properties);
+		const req = node.required ?? [];
+		const missing = keys.find((k) => !req.includes(k));
+		if (missing !== undefined)
+			return `In context=(${path}), 'required' is required to be supplied and to be an array including every key in properties. Missing '${missing}'.`;
+		if (node.additionalProperties !== false)
+			return `In context=(${path}), 'additionalProperties' is required to be supplied and to be false.`;
+	}
+	for (const [k, v] of Object.entries(node)) {
+		const p = strictProblem(v, k === "properties" ? path : `${path}${k},`);
+		if (p) return p;
+	}
+	return null;
+}
+const branch = (s) =>
+	s?.anyOf ? (s.anyOf.find((b) => b.type !== "null") ?? s) : s;
+function fillNulls(value, s) {
+	s = branch(s);
+	if (Array.isArray(value)) return value.map((v) => fillNulls(v, s?.items));
+	if (typeof value !== "object" || value === null || !s?.properties)
+		return value;
+	const out = {};
+	for (const [k, sub] of Object.entries(s.properties))
+		out[k] = k in value ? fillNulls(value[k], sub) : null;
+	return out;
+}
+const problem = schema ? strictProblem(schema, "") : null;
+if (problem) {
+	emit({
+		type: "error",
+		error: {
+			message: `Invalid schema for response_format 'codex_output_schema': ${problem}`,
+			type: "invalid_request_error",
+			code: "invalid_json_schema",
+		},
+		status: 400,
+	});
+	process.stderr.write("Reading additional input from stdin...\n");
+	process.exit(1);
+}
 const resume = args[1] === "resume";
 const dashes = args.indexOf("--");
 const thread = resume
@@ -68,7 +125,11 @@ if (mode === "tokens") {
 					: { headline: "codex 简报", items: [] };
 	emit({
 		type: "item.completed",
-		item: { id: "item_1", type: "agent_message", text: JSON.stringify(output) },
+		item: {
+			id: "item_1",
+			type: "agent_message",
+			text: JSON.stringify(schema ? fillNulls(output, schema) : output),
+		},
 	});
 	emit({ type: "turn.completed", usage: { ...usage, output_tokens: 50 } });
 	process.exit(0);

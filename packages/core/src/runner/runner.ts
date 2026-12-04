@@ -29,7 +29,12 @@ import { RECOVERED_FAILED } from "../state/recover.js";
 import type { Attempt, Job } from "../state/store.js";
 import { etDate, isoUtc } from "../time.js";
 import { redactJson, redactText } from "../vault/redact.js";
-import { type ArgsContext, claudeRunArgs, codexRunArgs } from "./args.js";
+import {
+	type ArgsContext,
+	CODEX_PASSED_ENV,
+	claudeRunArgs,
+	codexRunArgs,
+} from "./args.js";
 import { parseClaude } from "./harness/claude.js";
 import { parseCodex } from "./harness/codex.js";
 import { jsonLines, num, rec } from "./harness/common.js";
@@ -48,6 +53,7 @@ import { KILL_GRACE_MS, processStartTime, signalGroup } from "./orphans.js";
 import { defaultPluginDir, type LoadedSkills, loadSkills } from "./skills.js";
 import { harnessFor, runLimits, specForJob } from "./spec.js";
 import { capOf, monthOf, spendZone, spentThisMonth, usd2 } from "./spend.js";
+import { dropNulls, strictOutputSchema } from "./strict-schema.js";
 
 /** Why a run a daemon restart cut off is reported as failed. */
 export const RESTART_ERROR = "daemon 重启，运行被中断（进程已终止）";
@@ -577,9 +583,12 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		);
 		const outputSchema = RUN_OUTPUT_SCHEMAS[spec.output_schema];
 		const schemaPath = join(work, "output-schema.json");
+		// codex's --output-schema goes to OpenAI strict structured outputs (strict-schema.ts)
 		writeFileSync(
 			schemaPath,
-			JSON.stringify(z.toJSONSchema(outputSchema, { io: "output" })),
+			JSON.stringify(
+				strictOutputSchema(z.toJSONSchema(outputSchema, { io: "output" })),
+			),
 			{ mode: 0o600 },
 		);
 		// claude validates --json-schema with a draft-07 validator and rejects a schema that
@@ -607,6 +616,9 @@ export class Runner implements DaemonModule, UnattendedRunner {
 				? claudeRunArgs(spec, ctx)
 				: codexRunArgs(spec, ctx);
 		const env = this.childEnv(spec);
+		// codex forwards these to the MCP server (env_vars); see CODEX_PASSED_ENV
+		if (spec.harness === "codex")
+			for (const k of CODEX_PASSED_ENV) env[k] = mcpEnv[k];
 		const bin = this.o.bins?.[spec.harness] ?? spec.harness;
 		const runSpec: RunSpec = codexModel ? { ...spec, model: codexModel } : spec;
 		writeRunMeta(home, this.svc.state, a.jobId, {
@@ -766,7 +778,7 @@ export class Runner implements DaemonModule, UnattendedRunner {
 				if (ev.type === "thread.started" && typeof ev.thread_id === "string")
 					sessionId ??= ev.thread_id;
 			if (t.status !== "ok") error = `codex ${t.status}：${t.error ?? ""}`;
-			else output = parseJson(t.answer);
+			else output = dropNulls(parseJson(t.answer));
 		}
 
 		// The runner's own verdicts outrank what the stream says.

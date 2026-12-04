@@ -275,8 +275,16 @@ describe("Runner (plan 6 F2)", () => {
 			costEstimated: true,
 		});
 		expect(a?.model).toBeTruthy();
-		const args: string[] = t.markers()[0].args;
+		const m = t.markers()[0];
+		const args: string[] = m.args;
 		expect(args.slice(0, 2)).toEqual(["exec", "--sandbox"]);
+		// the token reaches the MCP server through codex's env, never its command line
+		const token: string = m.env.HOUSEVIEW_TOKEN;
+		expect(token).toMatch(/\S{16,}/);
+		expect(args.join(" ")).not.toContain(token);
+		expect(args).toContain(
+			'mcp_servers.houseview.env_vars=["HOUSEVIEW_TOKEN"]',
+		);
 		expect(args).toContain("--output-schema");
 		expect(args).toContain("--ignore-user-config");
 		for (const f of ["shell_tool", "apps", "plugins"])
