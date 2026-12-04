@@ -7,7 +7,8 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./daemon/client": "./src/daemon/client.ts",
-		"./paths": "./src/paths.ts"
+		"./paths": "./src/paths.ts",
+		"./harness": "./src/runner/harness/index.ts"
 	},
 	"dependencies": {
 		"@houseview/protocol": "workspace:*",

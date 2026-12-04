@@ -2,16 +2,16 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { z } from "zod";
-import type { Case } from "../cases.js";
-import { claudeLogin } from "../harness/claude.js";
-import { binVersion } from "../harness/common.js";
 import {
 	type Captured,
 	harnessEnv,
 	spawnCapture,
 	tailLines,
-} from "../spawn.js";
+} from "@houseview/core/harness";
+import { z } from "zod";
+import type { Case } from "../cases.js";
+import { claudeLogin } from "../harness/claude.js";
+import { binVersion } from "../harness/common.js";
 import type { JudgeVerdict } from "./score.js";
 
 export const JUDGE_MODEL = "claude-haiku-5-5";
