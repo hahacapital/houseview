@@ -20,6 +20,14 @@
 //                   round is {output, cost?, sleep_ms?, trap_term?, text?}.
 //                   trap_term: on SIGTERM print the output anyway, exit 0
 //                   (a late answer from a run that was already ended).
+//   FAKE_SLEEPS     JSON array of sleeps in ms, one per FAKE_OUTPUTS round
+//                   (past the end the last repeats); overrides FAKE_SLEEP_MS
+//   FAKE_LATE_RPC   file: a late write (research_append with this run's token,
+//                   straight at the daemon socket) records its reply here;
+//                   connection failures are retried for 30 s (crash drill)
+//   FAKE_LATE_ON    when to make that write: "start" (after
+//                   FAKE_LATE_DELAY_MS, then answer as usual) or "term" (on
+//                   SIGTERM, then exit 0)
 import { spawn } from "node:child_process";
 import {
 	appendFileSync,
@@ -27,6 +35,7 @@ import {
 	readFileSync,
 	writeFileSync,
 } from "node:fs";
+import net from "node:net";
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
@@ -64,12 +73,73 @@ if (process.env.FAKE_CHILD_PID) {
 }
 // Briefs: FAKE_OUTPUTS gives each run (round) its own output.
 let perRun;
+let perRunSleep;
 if (process.env.FAKE_OUTPUTS) {
 	const list = JSON.parse(process.env.FAKE_OUTPUTS);
 	const f = process.env.FAKE_ROUND_FILE;
 	const n = f && existsSync(f) ? Number(readFileSync(f, "utf8")) : 0;
 	if (f) writeFileSync(f, String(n + 1));
 	perRun = list[Math.min(n, list.length - 1)];
+	if (process.env.FAKE_SLEEPS) {
+		const sleeps = JSON.parse(process.env.FAKE_SLEEPS);
+		perRunSleep = sleeps[Math.min(n, sleeps.length - 1)];
+	}
+}
+
+/** One JSON-RPC request on the daemon socket; rejects if no reply line comes. */
+function rpcOnce(sock, req) {
+	return new Promise((resolve, reject) => {
+		const c = net.createConnection(sock);
+		let buf = "";
+		c.setEncoding("utf8");
+		c.on("connect", () => c.write(`${JSON.stringify(req)}\n`));
+		c.on("data", (d) => {
+			buf += d;
+			const nl = buf.indexOf("\n");
+			if (nl < 0) return;
+			c.destroy();
+			resolve(JSON.parse(buf.slice(0, nl)));
+		});
+		c.on("error", reject);
+		c.on("close", () => reject(new Error("closed")));
+	});
+}
+
+/** The crash drill's late write: research_append with this run's (old) token. */
+async function lateWrite() {
+	const out = process.env.FAKE_LATE_RPC;
+	const env = server?.env ?? {};
+	const sock = join(env.HOUSEVIEW_HOME ?? ".", "run", "houseviewd.sock");
+	const deadline = Date.now() + 30_000;
+	let reply = { timeout: true };
+	while (Date.now() < deadline) {
+		try {
+			reply = await rpcOnce(sock, {
+				jsonrpc: "2.0",
+				id: 1,
+				method: "tools.call",
+				params: {
+					token: env.HOUSEVIEW_TOKEN,
+					name: "research_append",
+					arguments: { text: "迟到的写入" },
+				},
+			});
+			break;
+		} catch {
+			await new Promise((r) => setTimeout(r, 200));
+		}
+	}
+	writeFileSync(out, JSON.stringify(reply));
+}
+if (process.env.FAKE_LATE_RPC && process.env.FAKE_LATE_ON === "term")
+	process.on("SIGTERM", () => {
+		void lateWrite().finally(() => process.exit(0));
+	});
+if (process.env.FAKE_LATE_RPC && process.env.FAKE_LATE_ON === "start") {
+	await new Promise((r) =>
+		setTimeout(r, Number(process.env.FAKE_LATE_DELAY_MS ?? 0)),
+	);
+	await lateWrite();
 }
 const mode = perRun === "fail" ? "fail" : (process.env.FAKE_MODE ?? "");
 if (mode === "fail") {
@@ -94,7 +164,9 @@ if (round?.trap_term)
 		finish();
 		process.exit(0);
 	});
-const sleep = Number(round?.sleep_ms ?? process.env.FAKE_SLEEP_MS ?? 0);
+const sleep = Number(
+	round?.sleep_ms ?? perRunSleep ?? process.env.FAKE_SLEEP_MS ?? 0,
+);
 if (sleep > 0) await new Promise((r) => setTimeout(r, sleep));
 const allowed = (flag("--allowedTools") ?? "").split(",").filter(Boolean);
 emit({

@@ -15,6 +15,7 @@ import {
 import { Decimal } from "decimal.js";
 import { z } from "zod";
 import { COST_JOB_KIND } from "../config/cost.js";
+import { crashPoint } from "../daemon/crash.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
 import { RunReview, type Verdict } from "../jobs/brief.js";
 import { WORKFLOW_STEP_KIND } from "../orchestrator/workflow.js";
@@ -668,6 +669,7 @@ export class Runner implements DaemonModule, UnattendedRunner {
 					resolveDone();
 				});
 		});
+		crashPoint("after_spawn_before_pid");
 		if (child.pid !== undefined) {
 			this.svc.state.setAttemptPid(
 				a.id,
