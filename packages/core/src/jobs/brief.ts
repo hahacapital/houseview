@@ -43,7 +43,7 @@ const STATUS_LABEL: Record<string, string> = {
 const itemLabel = (out: BriefOutput, i: number) =>
 	i < 0 ? "headline" : `第 ${i + 1} 条「${out.items[i]?.title ?? ""}」`;
 
-function failure(
+export function failure(
 	where: string,
 	r: CheckResult | { status: string; detail: string; got?: string },
 ): ProvenanceFailure {
@@ -113,6 +113,35 @@ export function checkBriefOutput(ctx: ToolContext, out: BriefOutput): Verdict {
 	return { ok: failures.length === 0, checked, failures };
 }
 
+/**
+ * The provenance check of a list of claims (a workflow step's, plan 6 H2
+ * for part G): every listed number is recomputed and every number in a
+ * claim's text must be listed; `where` names claim i in a failure. Never
+ * throws: a checker error is itself a failure.
+ */
+export function checkClaimList(
+	ctx: ToolContext,
+	claims: readonly Claim[],
+	where: (claimIndex: number) => string,
+): Verdict {
+	const failures: ProvenanceFailure[] = [];
+	let checked = 0;
+	try {
+		for (const r of checkClaims(ctx, claims).results) {
+			if (r.numberIndex !== null) checked += 1;
+			if (r.status !== "ok") failures.push(failure(where(r.claimIndex), r));
+		}
+	} catch (e) {
+		failures.push(
+			failure("核对", {
+				status: "check_error",
+				detail: `核对出错：${(e as Error).message}`.slice(0, 500),
+			}),
+		);
+	}
+	return { ok: failures.length === 0, checked, failures };
+}
+
 /** The prompt that resumes the session to fix the numbers that failed. */
 export function rewritePrompt(v: Verdict): string {
 	// At most 20 lines of at most ~300 characters: well inside zRunSpec's prompt limit.
@@ -132,6 +161,11 @@ export function rewritePrompt(v: Verdict): string {
 		"- 没有出处的数字，要么在 claims 里补上 ref（算出来的给 formula 和 inputs），要么从正文里删掉；",
 		"- 查不到的就直说查不到，不要编。",
 	].join("\n");
+}
+
+/** The closing line of a push with unverified numbers (briefs and workflows alike). */
+export function unverifiedLine(n: number, rewriteFailed = false): string {
+	return `⚠ 有 ${n} 个数字未核实${rewriteFailed ? "（重写没有完成，发的是第一次的结果）" : ""}。`;
 }
 
 /** How a push of a checked output is rendered. */
@@ -167,9 +201,7 @@ export function renderOutput(
 	if (items.length === 0)
 		parts.push(kind === "brief" ? "今天没有需要关注的内容。" : "");
 	if ((o.unverified ?? 0) > 0)
-		parts.push(
-			`⚠ 有 ${o.unverified} 个数字未核实${o.rewriteFailed ? "（重写没有完成，发的是第一次的结果）" : ""}。`,
-		);
+		parts.push(unverifiedLine(o.unverified ?? 0, o.rewriteFailed));
 	return {
 		kind,
 		title: out.headline,
@@ -192,8 +224,8 @@ interface CappedCounts {
  * `deliverEarlier` covers a rewrite that itself failed: the first output
  * still goes out, marked unverified.
  *
- * Workflow jobs (part G) do not come through here: the coordinator is to
- * check its step outputs' claims with checkClaims itself (deferred to G).
+ * Workflow steps (part G) do not come through here: the coordinator checks
+ * each step's claims (checkClaimList) through the runner's StepReview hook.
  */
 export class RunReview {
 	constructor(private readonly svc: DaemonServices) {}

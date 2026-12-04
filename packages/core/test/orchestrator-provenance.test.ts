@@ -1,0 +1,314 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { makeRef, zRunMeta } from "@houseview/protocol";
+import { describe, expect, test } from "vitest";
+import {
+	loadWorkflow,
+	type WorkflowDef,
+} from "../src/orchestrator/workflow.js";
+import { callTool } from "../src/tools/registry.js";
+import {
+	DATA,
+	ok,
+	okScript,
+	type Round,
+	workflowEnv,
+} from "./support/workflow-env.js";
+
+type Env = ReturnType<typeof workflowEnv>;
+
+// biome-ignore lint/suspicious/noExplicitAny: tool results are loosely typed JSON
+const tool = (t: Env, name: string, args: unknown): Promise<any> =>
+	callTool(t.ctx, name, args, "all");
+
+const AS_OF = "2026-12-02T00:00:00Z";
+const NVDA = makeRef({
+	kind: "series",
+	seriesId: "yahoo:NVDA:close_raw",
+	obsDate: "2026-12-01",
+	vintage: "",
+	asOf: AS_OF,
+});
+
+/** The stock step answering NVDA's close as `close` (the source says 145.25). */
+function stock(close: string, o: Partial<Round> = {}): Round {
+	return {
+		...ok(
+			{
+				summary: `NVDA 收盘 ${close} 美元`,
+				symbols: [{ symbol: "NVDA", summary: `收盘 ${close} 美元` }],
+			},
+			[
+				{
+					text: `NVDA 收盘 ${close} 美元`,
+					numbers: [{ value: close, ref: NVDA }],
+				},
+			],
+		),
+		...o,
+	};
+}
+
+/** The book step with one claim on NVDA's close. */
+function book(close: string): Round {
+	return ok(DATA.book, [
+		{ text: `NVDA 收盘 ${close}`, numbers: [{ value: close, ref: NVDA }] },
+	]);
+}
+
+/** The macro step with a number in its claim's text that it does not list. */
+const macroUncited = ok(DATA.macro, [
+	{ text: "联邦基金利率在 4.5% 上方", numbers: [] },
+]);
+
+function env(script: Record<string, Round[]>, defs?: WorkflowDef) {
+	const t = workflowEnv(okScript(script), {
+		...(defs ? { defs: { event_impact: defs } } : {}),
+	});
+	t.ctx.series.upsertSeries({
+		id: "yahoo:NVDA:close_raw",
+		name: "NVDA",
+		source: "t",
+		unit: "USD",
+		freq: "D",
+		connectorHash: "",
+		license: "",
+	});
+	t.ctx.series.addObservations([
+		{
+			seriesId: "yahoo:NVDA:close_raw",
+			obsDate: "2026-12-01",
+			availableAt: "2026-12-01T22:00:00Z",
+			value: 145.25,
+			vintage: "",
+			fetchedAt: "2026-12-01T22:00:00Z",
+		},
+	]);
+	return t;
+}
+
+const meta = (t: Env, runId: string) =>
+	zRunMeta.parse(
+		JSON.parse(readFileSync(join(t.home, "runs", runId, "meta.json"), "utf8")),
+	);
+
+const runsOf = (t: Env, step: string) =>
+	t.markers().filter((m) => m.step === step);
+
+const resumeOf = (m: { args: string[] }) =>
+	m.args.includes("--resume")
+		? m.args[m.args.indexOf("--resume") + 1]
+		: undefined;
+
+/** Provenance check of workflow step outputs (plan 6 H2's deferred part, with G). */
+describe("workflow provenance", () => {
+	test("every number right: no rewrite, provenance ok, the scheduled push has no warning", async () => {
+		const t = env({ stock: [stock("145.25")], book: [book("145.25")] });
+		const runId = t.coordinator.startWorkflow(
+			"event_impact",
+			{ event: "NVDA 财报" },
+			"schedule",
+		);
+		expect(await t.drive(runId)).toBe("succeeded");
+		expect(t.markers()).toHaveLength(4);
+		expect(t.markers().some((m) => resumeOf(m) !== undefined)).toBe(false);
+		const m = meta(t, runId);
+		expect(m.status).toBe("succeeded");
+		expect(m.provenance).toMatchObject({
+			status: "ok",
+			checked: 2,
+			failures: [],
+			rewritten: false,
+		});
+		const result = t.coordinator.get(runId)?.result;
+		expect(result?.provenance.status).toBe("ok");
+		expect(result?.steps.every((s) => s.verified)).toBe(true);
+		expect(t.push.sent).toHaveLength(1);
+		expect(t.push.sent[0]?.message.body).toBe(DATA.book.summary);
+		const r = await tool(t, "runs_list", {});
+		expect(r.runs[0]).toMatchObject({
+			job_id: runId,
+			provenance_status: "ok",
+		});
+	});
+
+	test("a step wrong, then fixed: two attempts on the same session; later steps get the fixed data", async () => {
+		const t = env({ stock: [stock("150.10"), stock("145.25")] });
+		const runId = t.coordinator.startWorkflow("event_impact", {}, "schedule");
+		expect(await t.drive(runId)).toBe("succeeded");
+		const job = t.stepJob(runId, "stock");
+		const attempts = t.state.listAttempts(job.id);
+		expect(attempts.map((a) => a.status)).toEqual(["succeeded", "succeeded"]);
+		expect(job.status).toBe("succeeded");
+		const [first, second] = runsOf(t, "stock");
+		expect(resumeOf(first)).toBeUndefined();
+		expect(resumeOf(second)).toBe("sess-stock-1");
+		// the rewrite prompt names the number, why, and what the source says
+		expect(second.prompt).toContain("步骤：stock");
+		expect(second.prompt).toContain("「150.10」");
+		expect(second.prompt).toContain("和出处的值对不上");
+		expect(second.prompt).toContain("按出处应为 145.25");
+		// each step ran once more at most; book waited for the fixed data
+		expect(runsOf(t, "book")).toHaveLength(1);
+		const bookPrompt: string = runsOf(t, "book")[0].prompt;
+		expect(bookPrompt).toContain("NVDA 收盘 145.25 美元");
+		expect(bookPrompt).not.toContain("150.10");
+		const wf = t.coordinator.get(runId);
+		const s = wf?.steps.find((x) => x.def.id === "stock");
+		expect(s?.asked).toBe(0);
+		expect(meta(t, runId).provenance).toMatchObject({
+			status: "ok",
+			rewritten: true,
+			first_failures: [{ status: "mismatch", value: "150.10" }],
+		});
+		expect(t.push.sent).toHaveLength(1);
+		expect(t.push.sent[0]?.message.body).not.toContain("⚠");
+	});
+
+	test("wrong twice: the data is kept, unverified; the warning counts every step's failures", async () => {
+		const t = env({
+			stock: [stock("150.10"), stock("150.20")],
+			macro: [macroUncited, macroUncited],
+		});
+		const runId = t.coordinator.startWorkflow("event_impact", {}, "schedule");
+		expect(await t.drive(runId)).toBe("succeeded");
+		expect(runsOf(t, "stock")).toHaveLength(2);
+		expect(runsOf(t, "macro")).toHaveLength(2);
+		// the kept data went on to book
+		expect(runsOf(t, "book")[0].prompt).toContain("NVDA 收盘 150.20 美元");
+		const p = meta(t, runId).provenance;
+		expect(p?.status).toBe("unverified");
+		expect(p?.failures.map((f) => f.status).sort()).toEqual([
+			"mismatch",
+			"missing_ref",
+		]);
+		expect(p?.failures.find((f) => f.status === "mismatch")?.where).toContain(
+			"stock",
+		);
+		const result = t.coordinator.get(runId)?.result;
+		expect(result?.steps.filter((s) => !s.verified).map((s) => s.id)).toEqual([
+			"macro",
+			"stock",
+		]);
+		expect(t.push.sent[0]?.message.body).toBe(
+			`${DATA.book.summary}\n\n⚠ 有 2 个数字未核实。`,
+		);
+		const r = await tool(t, "runs_list", {});
+		expect(r.runs[0].provenance_status).toBe("unverified");
+	});
+
+	test("a rewrite the monthly cap has no room for is not run: the output is unverified", async () => {
+		// The first three steps (0.4 each) start within 1.2 and cost 0.1 each;
+		// book starts (0.3 + 0.5 <= 1.2), but its rewrite would need another
+		// 0.5 on top of book's own reservation: 0.3 + 0.5 + 0.5 > 1.2.
+		const cheap = (r: Round): Round => ({ ...r, cost: 0.1 });
+		const t = env({
+			macro: [cheap(ok(DATA.macro))],
+			stock: [cheap(stock("145.25"))],
+			news: [cheap(ok(DATA.news))],
+			book: [book("150.10"), book("145.25")],
+		});
+		t.writeConfig("limits", "version: 1\nmonthly_usd: 1.2\n");
+		const runId = t.coordinator.startWorkflow("event_impact", {}, "schedule");
+		expect(await t.drive(runId)).toBe("succeeded");
+		expect(runsOf(t, "book")).toHaveLength(1);
+		expect(t.state.listAttempts(t.stepJob(runId, "book").id)).toHaveLength(1);
+		const p = meta(t, runId).provenance;
+		expect(p).toMatchObject({ status: "unverified", rewritten: false });
+		expect(p?.rewrite_error).toContain("本月花费已到上限");
+		expect(t.push.sent.map((x) => x.message.body)).toContain(
+			`${DATA.book.summary}\n\n⚠ 有 1 个数字未核实。`,
+		);
+	});
+
+	test("the late output of a rewrite that timed out is dropped; the first output stays, unverified", async () => {
+		const d = loadWorkflow("event_impact");
+		const defs: WorkflowDef = {
+			...d,
+			steps: d.steps.map((s) =>
+				s.id === "stock" ? { ...s, wall_clock_sec: 1 } : s,
+			),
+		};
+		const t = env(
+			{
+				stock: [
+					stock("150.10"),
+					// answers right, but only when killed: after its attempt ended
+					stock("145.25", { sleep_ms: 10_000, trap_term: true }),
+				],
+			},
+			defs,
+		);
+		const runId = t.coordinator.startWorkflow(
+			"event_impact",
+			{},
+			"interactive",
+		);
+		expect(await t.drive(runId)).toBe("succeeded");
+		const job = t.stepJob(runId, "stock");
+		const [a1, a2] = t.state.listAttempts(job.id);
+		expect(a1?.status).toBe("succeeded");
+		expect(a2?.status).toBe("failed");
+		expect(a2?.error).toContain("超时");
+		// printed, never adopted
+		expect(
+			readFileSync(join(t.home, "runs", job.id, "attempt-2.jsonl"), "utf8"),
+		).toContain("145.25");
+		expect(existsSync(join(t.home, "runs", job.id, "output-2.json"))).toBe(
+			false,
+		);
+		expect(job.status).toBe("succeeded");
+		expect(runsOf(t, "book")[0].prompt).toContain("NVDA 收盘 150.10 美元");
+		const p = meta(t, runId).provenance;
+		expect(p?.status).toBe("unverified");
+		expect(p?.rewritten).toBe(false);
+		expect(p?.rewrite_error).toContain("超时");
+		const w = await tool(t, "workflow_wait", { run_id: runId, timeout_sec: 1 });
+		expect(w.result.provenance.status).toBe("unverified");
+		expect(
+			w.result.steps.find((s: { id: string }) => s.id === "stock").verified,
+		).toBe(false);
+	});
+
+	test("an answer that returns ok is checked too; its rewrite is not a needs_input round", async () => {
+		const t = env({
+			stock: [
+				{
+					output: {
+						status: "needs_input",
+						questions: [{ id: "q1", text: "哪一天的收盘价？", why: "没写" }],
+					},
+				},
+				stock("150.10"),
+				stock("145.25"),
+			],
+		});
+		const r = await tool(t, "workflow_start", {
+			name: "event_impact",
+			args: { symbols: ["NVDA"] },
+		});
+		const runId: string = r.run_id;
+		expect(await t.drive(runId)).toBe("needs_input");
+		await tool(t, "workflow_answer", {
+			run_id: runId,
+			step: "stock",
+			answers: [{ id: "q1", text: "12 月 1 日" }],
+		});
+		expect(await t.drive(runId)).toBe("succeeded");
+		const runs = runsOf(t, "stock");
+		expect(runs).toHaveLength(3);
+		expect(runs.slice(1).map(resumeOf)).toEqual([
+			"sess-stock-1",
+			"sess-stock-1",
+		]);
+		expect(runs[2].prompt).toContain("「150.10」");
+		const s = t.coordinator.get(runId)?.steps.find((x) => x.def.id === "stock");
+		expect(s?.asked).toBe(1);
+		expect(s?.rewrites).toBe(1);
+		expect(meta(t, runId).provenance).toMatchObject({
+			status: "ok",
+			rewritten: true,
+		});
+		expect(runsOf(t, "book")[0].prompt).toContain("NVDA 收盘 145.25 美元");
+	});
+});

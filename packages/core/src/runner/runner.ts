@@ -112,6 +112,31 @@ export interface AttemptEnd {
 }
 export type AttemptEndListener = (e: AttemptEnd) => void;
 
+/** A workflow step's run that ended with a schema-valid output, before it is settled. */
+export interface StepRunEnd {
+	jobId: string;
+	attemptId: string;
+	n: number;
+	output: unknown;
+	sessionId: string | null;
+	costUsd: string | null;
+	spec: RunSpec;
+}
+
+/**
+ * The provenance seam for workflow steps (plan 6 H2 for part G), set by the
+ * coordinator. `rewriteFor` runs before the attempt is settled: a spec
+ * means "settle this attempt and continue the same job with this run"
+ * (followUpAttempt, as a brief's rewrite does); null adopts the output.
+ * `rewriteStarted` tells which attempt the rewrite is (null: the job was
+ * cancelled meanwhile). The ended attempt is then not reported through
+ * onAttemptEnd: the step goes on.
+ */
+export interface StepReview {
+	rewriteFor(e: StepRunEnd): RunSpec | null;
+	rewriteStarted(jobId: string, from: string, next: Attempt | null): void;
+}
+
 interface Live {
 	attemptId: string;
 	jobId: string;
@@ -181,6 +206,7 @@ export class Runner implements DaemonModule, UnattendedRunner {
 	private readonly budgets = new Map<string, number>();
 	private readonly live = new Map<string, Live>();
 	private readonly listeners = new Set<AttemptEndListener>();
+	private stepReview: StepReview | undefined;
 	private readonly o: RunnerOptions;
 	/** H2: provenance check, rewrite and push of brief / event_wake outputs. */
 	private readonly review: RunReview;
@@ -759,9 +785,13 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		}
 		const msg = error === null ? undefined : redactText(this.svc, error);
 		const post = this.postRun(live, valid, sessionId);
+		const costUsd = cost !== null ? cost.toFixed(6) : null;
+		const stepRewrite =
+			post === null ? this.stepRewrite(live, valid, sessionId, costUsd) : null;
+		const rewrite = post?.rewrite ?? stepRewrite;
 		const finish = {
 			status: msg === undefined ? ("succeeded" as const) : ("failed" as const),
-			...(cost !== null ? { costUsd: cost.toFixed(6) } : {}),
+			...(costUsd !== null ? { costUsd } : {}),
 			...(msg !== undefined ? { error: msg } : {}),
 			harness: spec.harness,
 			model,
@@ -775,11 +805,11 @@ export class Runner implements DaemonModule, UnattendedRunner {
 			// Ended elsewhere meanwhile (stop(), recovery): the output is not adopted.
 			if (st.getAttempt(live.attemptId)?.status !== "running") return;
 			if (sessionId) st.setAttemptSession(live.attemptId, sessionId);
-			if (post?.rewrite) {
+			if (rewrite) {
 				const r = st.followUpAttempt(
 					live.attemptId,
 					finish,
-					attemptOpts(post.rewrite),
+					attemptOpts(rewrite),
 				);
 				settled = r.settled;
 				next = r.next;
@@ -808,11 +838,29 @@ export class Runner implements DaemonModule, UnattendedRunner {
 			status: msg === undefined ? "succeeded" : "failed",
 			...(msg === undefined ? { output: valid } : { error: msg }),
 			sessionId,
-			costUsd: finish.costUsd ?? null,
+			costUsd,
 		};
 		if (msg !== undefined) {
 			this.notifyFailure(live.jobId, msg);
 			this.emit(ended);
+			return;
+		}
+		if (stepRewrite) {
+			const n = next as { attempt: Attempt; token: string } | null;
+			if (n !== null) {
+				this.tokens.set(n.attempt.id, n.token);
+				this.budgets.set(n.attempt.id, stepRewrite.budget_usd);
+				this.log({ job: live.jobId, attempt: n.attempt.n, rewrite: live.n });
+			}
+			try {
+				this.stepReview?.rewriteStarted(
+					live.jobId,
+					live.attemptId,
+					n?.attempt ?? null,
+				);
+			} catch (e) {
+				this.log({ job: live.jobId, error: `rewriteStarted: ${String(e)}` });
+			}
 			return;
 		}
 		const job = post === null ? null : st.getJob(live.jobId);
@@ -835,6 +883,44 @@ export class Runner implements DaemonModule, UnattendedRunner {
 			this.log({ job: live.jobId, error: `推送没有发出：${String(e)}` });
 		}
 		this.emit(ended);
+	}
+
+	/**
+	 * A workflow step's schema-valid output goes to the StepReview hook,
+	 * which may ask for one rewrite on the same session (null: adopt it).
+	 */
+	private stepRewrite(
+		live: Live,
+		valid: unknown,
+		sessionId: string | null,
+		costUsd: string | null,
+	): RunSpec | null {
+		if (valid === undefined || this.closed || this.stepReview === undefined)
+			return null;
+		if (this.svc.state.getJob(live.jobId)?.kind !== WORKFLOW_STEP_KIND)
+			return null;
+		try {
+			return this.stepReview.rewriteFor({
+				jobId: live.jobId,
+				attemptId: live.attemptId,
+				n: live.n,
+				output: valid,
+				sessionId,
+				costUsd,
+				spec: live.spec,
+			});
+		} catch (e) {
+			this.log({ job: live.jobId, error: `步骤核对没有完成：${String(e)}` });
+			return null;
+		}
+	}
+
+	/** Sets the workflow coordinator's StepReview hook; returns the function that unsets it. */
+	reviewSteps(r: StepReview): () => void {
+		this.stepReview = r;
+		return () => {
+			if (this.stepReview === r) this.stepReview = undefined;
+		};
 	}
 
 	/**

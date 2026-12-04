@@ -402,7 +402,8 @@ describe("Coordinator (plan 6 G1)", () => {
 		expect(t.push.sent).toHaveLength(1);
 		expect(t.push.sent[0]?.message).toMatchObject({ kind: "brief" });
 		expect(t.push.sent[0]?.message.body).toContain(DATA.book.summary);
-		expect(t.push.sent[0]?.message.body).toContain("出处核对");
+		// every number checked out (no claims to fail): no warning line
+		expect(t.push.sent[0]?.message.body).not.toContain("⚠");
 	});
 
 	test("restart: queued steps of a workflow no longer running are cancelled", async () => {

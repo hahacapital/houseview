@@ -4,6 +4,8 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type Claim,
+	type ProvenanceFailure,
+	type RunProvenance,
 	type RunSpec,
 	type StepQuestion,
 	zScheduleArgs,
@@ -12,15 +14,27 @@ import {
 import { Decimal } from "decimal.js";
 import { COST_JOB_KIND, perRunCost, usd } from "../config/cost.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
-import { runDir, writeAtomic } from "../runner/meta.js";
+import {
+	checkClaimList,
+	rewritePrompt,
+	unverifiedLine,
+	type Verdict,
+} from "../jobs/brief.js";
+import {
+	runDir,
+	setRunProvenance,
+	writeAtomic,
+	writeRunMeta,
+} from "../runner/meta.js";
 import {
 	type AttemptEnd,
 	MONTHLY_CAP_ERROR,
 	type Runner,
+	type StepRunEnd,
 } from "../runner/runner.js";
 import { runLimits } from "../runner/spec.js";
 import { pushSink } from "../scheduler/push.js";
-import type { Job } from "../state/store.js";
+import type { Attempt, Job } from "../state/store.js";
 import { isoUtc } from "../time.js";
 import { redactJson, redactText } from "../vault/redact.js";
 import {
@@ -76,6 +90,18 @@ interface StepRun {
 	missing?: string;
 	/** Set when the monthly cap kept the step from starting. */
 	capped?: boolean;
+	/** The provenance check of the adopted data (status ok). */
+	verdict?: Verdict;
+	/** The check made of an attempt's output before it was settled (rewriteFor). */
+	checked?: { attemptId: string; verdict: Verdict };
+	/** Provenance rewrites started (at most one); not needs_input rounds. */
+	rewrites: number;
+	/** While a rewrite runs: the output it rewrites, kept if the rewrite gives nothing usable. */
+	earlier?: { data: unknown; claims: Claim[]; verdict: Verdict };
+	/** The rewritten output's failures, once the rewrite was adopted. */
+	firstFailures?: ProvenanceFailure[];
+	/** Why a due rewrite did not run, or why its result was not used. */
+	rewriteNote?: string;
 }
 
 interface WorkflowRun {
@@ -92,14 +118,22 @@ interface WorkflowRun {
 }
 
 /**
- * The parent job's result: every step's data and claims. Assembled in one
- * place (Coordinator.assembleResult) so the provenance check (plan 6 H2) can
- * be added there.
+ * The parent job's result: every step's data and claims, and the
+ * provenance check over them (Coordinator.assembleResult).
  */
 export interface WorkflowResult {
 	workflow: WorkflowName;
 	args: WorkflowArgs;
-	steps: { id: string; title: string; data: unknown; claims: Claim[] }[];
+	steps: {
+		id: string;
+		title: string;
+		data: unknown;
+		claims: Claim[];
+		/** Every number of its claims checked out (plan 6 H2). */
+		verified: boolean;
+	}[];
+	/** The provenance check over all steps, as meta.json records it. */
+	provenance: RunProvenance;
 }
 
 export interface CoordinatorOptions {
@@ -145,6 +179,11 @@ export interface WorkflowWait {
 /** Floating point slack in budget comparisons. */
 const EPS = 1e-9;
 
+/** An attempt end whose output is a step's status "ok". */
+const isOk = (e: AttemptEnd) =>
+	e.status === "succeeded" &&
+	(e.output as { status?: unknown } | undefined)?.status === "ok";
+
 const stepLabel = (s: StepRun) =>
 	s.def.title ? `${s.def.id}（${s.def.title}）` : s.def.id;
 
@@ -158,7 +197,9 @@ const stepLabel = (s: StepRun) =>
  * its running steps may still spend plus this step's budget must fit the
  * workflow's budget, else the run stops. A step's result is adopted only
  * from the attempt the coordinator started last (the runner never reports
- * an attempt that was already ended elsewhere).
+ * an attempt that was already ended elsewhere). An ok output's claims are
+ * checked before later steps see its data (plan 6 H2): a failure gets one
+ * rewrite on the same session, else the data goes on marked unverified.
  */
 export class Coordinator implements DaemonModule {
 	private readonly runs = new Map<string, WorkflowRun>();
@@ -167,6 +208,7 @@ export class Coordinator implements DaemonModule {
 		{ run: WorkflowRun; step: StepRun }
 	>();
 	private readonly unsubscribe: () => void;
+	private readonly unreview: () => void;
 	/** Emits the run id whenever a run's state is saved (workflow_wait). */
 	private readonly changes = new EventEmitter();
 	private closed = false;
@@ -177,6 +219,11 @@ export class Coordinator implements DaemonModule {
 		private readonly o: CoordinatorOptions = {},
 	) {
 		this.unsubscribe = runner.onAttemptEnd((e) => this.onAttemptEnd(e));
+		this.unreview = runner.reviewSteps({
+			rewriteFor: (e) => this.rewriteFor(e),
+			rewriteStarted: (jobId, from, next) =>
+				this.rewriteStarted(jobId, from, next),
+		});
 		this.changes.setMaxListeners(0);
 	}
 
@@ -227,6 +274,7 @@ export class Coordinator implements DaemonModule {
 	close(): void {
 		this.closed = true;
 		this.unsubscribe();
+		this.unreview();
 		// Waiters return what they have now.
 		for (const id of this.runs.keys()) this.changes.emit(id);
 	}
@@ -311,6 +359,7 @@ export class Coordinator implements DaemonModule {
 				status: "pending",
 				attemptId: null,
 				asked: 0,
+				rewrites: 0,
 				budget: Math.min(
 					d.budget_usd ?? limits.per_run_usd,
 					limits.per_run_usd,
@@ -386,11 +435,16 @@ export class Coordinator implements DaemonModule {
 	 * plus, for each attempt still running, the budget the runner reserved
 	 * for it (the same money the monthly cap counts for it).
 	 */
-	private committed(run: WorkflowRun): Decimal {
+	private committed(
+		run: WorkflowRun,
+		ending?: { attemptId: string; costUsd: string | null },
+	): Decimal {
 		let total = new Decimal(0);
 		for (const s of run.steps)
 			for (const a of this.svc.state.listAttempts(s.jobId)) {
-				if (a.status === "running")
+				// An attempt ending now counts at what it cost, not its reservation.
+				if (a.id === ending?.attemptId) total = total.plus(ending.costUsd ?? 0);
+				else if (a.status === "running")
 					total = total.plus(this.runner.reservedFor(a.id) ?? s.budget);
 				else if (a.costUsd !== null) total = total.plus(a.costUsd);
 			}
@@ -497,10 +551,13 @@ export class Coordinator implements DaemonModule {
 		const { run, step } = ref;
 		// Only the attempt this coordinator started last counts.
 		if (step.attemptId !== e.attemptId || step.status !== "running") return;
-		if (e.status === "failed") {
+		if (step.earlier !== undefined && !isOk(e)) {
+			// A rewrite that gave nothing usable: the output it was to fix stays.
+			this.keepEarlier(step, e.error ?? "重写的输出不是 ok");
+		} else if (e.status === "failed") {
 			step.status = "failed";
 			step.error = e.error ?? "运行失败";
-		} else this.adopt(run, step, e.output);
+		} else this.adopt(run, step, e.output, e.attemptId);
 		this.log({
 			workflow: run.id,
 			step: step.def.id,
@@ -511,7 +568,12 @@ export class Coordinator implements DaemonModule {
 	}
 
 	/** A step's schema-checked output. */
-	private adopt(run: WorkflowRun, step: StepRun, output: unknown): void {
+	private adopt(
+		run: WorkflowRun,
+		step: StepRun,
+		output: unknown,
+		attemptId: string,
+	): void {
 		const r = zStepOutput.safeParse(output);
 		if (!r.success) {
 			step.status = "failed";
@@ -524,6 +586,14 @@ export class Coordinator implements DaemonModule {
 			step.status = "ok";
 			step.data = out.data;
 			step.claims = out.claims;
+			step.verdict =
+				step.checked?.attemptId === attemptId
+					? step.checked.verdict
+					: this.checkStep(step, out.claims);
+			if (step.earlier !== undefined)
+				step.firstFailures = step.earlier.verdict.failures;
+			delete step.earlier;
+			delete step.checked;
 			delete step.questions;
 			return;
 		}
@@ -551,6 +621,113 @@ export class Coordinator implements DaemonModule {
 		this.svc.state.jobTransition(step.jobId, ["succeeded"], "failed");
 		step.status = "failed";
 		step.error = out.reason;
+	}
+
+	// ---- provenance (plan 6 H2 for part G) ----
+
+	/** The provenance check of a step's claims. */
+	private checkStep(step: StepRun, claims: readonly Claim[]): Verdict {
+		return checkClaimList(
+			this.svc.ctx,
+			claims,
+			(i) =>
+				`步骤 ${stepLabel(step)} 第 ${i + 1} 条结论「${(claims[i]?.text ?? "").slice(0, 40)}」`,
+		);
+	}
+
+	/**
+	 * The runner's StepReview hook: an ok output of the step's current attempt
+	 * is checked before its data goes to later steps. A failure gets one
+	 * rewrite on the same session (a new attempt, like a brief's), if the
+	 * workflow's budget and the monthly cap both have room for one more run
+	 * of the step; else, or after the rewrite, the data is kept unverified.
+	 * A rewrite is not a needs_input round.
+	 */
+	private rewriteFor(e: StepRunEnd): RunSpec | null {
+		const ref = this.byStepJob.get(e.jobId);
+		if (ref === undefined) return null;
+		const { run, step } = ref;
+		if (step.attemptId !== e.attemptId || step.status !== "running")
+			return null;
+		if (run.status !== "running" && run.status !== "needs_input") return null;
+		const out = zStepOutput.safeParse(e.output);
+		if (!out.success || out.data.status !== "ok") return null;
+		const verdict = this.checkStep(step, out.data.claims);
+		step.checked = { attemptId: e.attemptId, verdict };
+		if (verdict.ok || step.rewrites > 0) return null;
+		const skip = (why: string) => {
+			step.rewriteNote = why;
+			this.log({
+				workflow: run.id,
+				step: step.def.id,
+				rewrite: "skipped",
+				reason: why,
+			});
+			return null;
+		};
+		if (e.sessionId === null) return skip("没有会话编号，没法续接重写");
+		const committed = this.committed(run, e);
+		if (committed.plus(step.budget).toNumber() > run.def.budget_usd + EPS)
+			return skip(
+				`流程预算不够重写：已花和进行中的步骤合计 ${committed.toFixed(2)} 美元，再加 ${step.budget} 美元会超过 ${run.def.budget_usd} 美元`,
+			);
+		// The runner's own cap check (F3), as for a brief's rewrite.
+		if (this.runner.passesCap(step.budget))
+			return skip(`${MONTHLY_CAP_ERROR}，没有重写`);
+		step.rewrites += 1;
+		step.earlier = {
+			data: out.data.data,
+			claims: out.data.claims,
+			verdict,
+		};
+		const spec: RunSpec = {
+			...e.spec,
+			budget_usd: step.budget,
+			prompt: redactText(
+				this.svc,
+				`（流程 ${run.name}，步骤：${step.def.id}）\n${rewritePrompt(verdict)}\nstatus 仍写 "ok"。`,
+			),
+			resume_session: e.sessionId,
+		};
+		step.spec = spec;
+		return spec;
+	}
+
+	/** The rewrite attempt the runner opened for a step (null: its job was cancelled). */
+	private rewriteStarted(jobId: string, from: string, next: Attempt | null) {
+		const ref = this.byStepJob.get(jobId);
+		if (ref === undefined) return;
+		const { run, step } = ref;
+		if (step.attemptId !== from) return;
+		if (next === null) {
+			delete step.earlier;
+			step.status = "failed";
+			step.error = "步骤的任务已被取消";
+			this.pump(run);
+			return;
+		}
+		step.attemptId = next.id;
+		this.log({
+			workflow: run.id,
+			step: step.def.id,
+			attempt: next.n,
+			event: "rewrite",
+		});
+		this.save(run);
+	}
+
+	/** The rewrite of `step` gave nothing usable: its earlier output is adopted, unverified. */
+	private keepEarlier(step: StepRun, why: string): void {
+		const earlier = step.earlier;
+		if (earlier === undefined) return;
+		step.status = "ok";
+		step.data = earlier.data;
+		step.claims = earlier.claims;
+		step.verdict = earlier.verdict;
+		step.rewriteNote = `重写没有完成：${why}`.slice(0, 500);
+		delete step.earlier;
+		delete step.checked;
+		this.svc.state.jobTransition(step.jobId, ["failed"], "succeeded");
 	}
 
 	// ---- questions and answers (plan 6 G2) ----
@@ -791,6 +968,7 @@ export class Coordinator implements DaemonModule {
 			}
 		}
 		st.endJobRun(run.parentAttemptId, { outcome: "failed", error: msg });
+		this.recordMeta(run);
 		this.log({ workflow: run.id, event: "failed", error: msg });
 		this.save(run);
 		if (run.trigger === "schedule")
@@ -813,16 +991,37 @@ export class Coordinator implements DaemonModule {
 		);
 		run.status = "succeeded";
 		this.svc.state.endJobRun(run.parentAttemptId, { outcome: "succeeded" });
+		this.recordMeta(run);
 		this.log({ workflow: run.id, event: "succeeded" });
 		this.save(run);
 		if (run.trigger === "schedule") this.pushResult(run, result);
 	}
 
 	/**
-	 * The parent job's result from its steps' data and claims. The single place
-	 * the result is put together: H2's provenance check of the claims goes here.
+	 * The parent job's result from its steps' data and claims, with the
+	 * provenance check over all steps, also recorded in the run's meta.json
+	 * (zRunProvenance, as a brief's): ok when every step's numbers checked
+	 * out, else unverified with every step's failures.
 	 */
 	assembleResult(run: WorkflowRun): WorkflowResult {
+		const failures = run.steps.flatMap((s) => s.verdict?.failures ?? []);
+		const first = run.steps.flatMap((s) => s.firstFailures ?? []);
+		const rewritten = run.steps.some((s) => s.firstFailures !== undefined);
+		const notes = run.steps
+			.filter((s) => s.rewriteNote !== undefined)
+			.map((s) => `${s.def.id}：${s.rewriteNote}`);
+		const provenance: RunProvenance = {
+			status: failures.length === 0 ? "ok" : "unverified",
+			attempt: 1,
+			checked: run.steps.reduce((n, s) => n + (s.verdict?.checked ?? 0), 0),
+			failures,
+			rewritten,
+			...(rewritten ? { first_failures: first } : {}),
+			...(notes.length > 0
+				? { rewrite_error: notes.join("；").slice(0, 500) }
+				: {}),
+		};
+		this.recordMeta(run, provenance);
 		return {
 			workflow: run.name,
 			args: run.args,
@@ -831,23 +1030,47 @@ export class Coordinator implements DaemonModule {
 				title: s.def.title ?? s.def.id,
 				data: s.data,
 				claims: s.claims ?? [],
+				verified: (s.verdict?.failures.length ?? 0) === 0,
 			})),
+			provenance,
 		};
 	}
 
 	/**
+	 * runs/<run>/meta.json for the workflow job (its steps have their own):
+	 * rebuilt from the state database, with `provenance` when given.
+	 */
+	private recordMeta(run: WorkflowRun, provenance?: RunProvenance): void {
+		try {
+			const spec = run.steps.find((s) => s.spec)?.spec;
+			const h =
+				spec ?? this.runner.harnessFor(this.svc.state.getJob(run.id)?.payload);
+			writeRunMeta(this.home, this.svc.state, run.id, {
+				harness: h.harness,
+				model: h.model ?? null,
+				skills: [],
+			});
+			if (provenance) setRunProvenance(this.home, run.id, provenance);
+		} catch (e) {
+			this.log({ workflow: run.id, error: `meta.json: ${String(e)}` });
+		}
+	}
+
+	/**
 	 * A scheduled run's result as a push: the last step's summary (it sees the
-	 * others' data). Its numbers are not provenance-checked yet (H2), and the
-	 * push says so.
+	 * others' data); unverified numbers close it with the same warning a
+	 * brief carries.
 	 */
 	private pushResult(run: WorkflowRun, result: WorkflowResult): void {
 		const last = result.steps.at(-1);
 		const summary =
 			(last?.data as { summary?: unknown } | undefined)?.summary ?? "";
 		const event = run.args.event ? `：${run.args.event}` : "";
+		const n = result.provenance.failures.length;
 		this.push(run, {
 			title: `${run.def.title}${event}`.slice(0, 200),
-			body: `${String(summary)}\n\n⚠ 本条的数字还没有经过出处核对。`,
+			body:
+				n > 0 ? `${String(summary)}\n\n${unverifiedLine(n)}` : String(summary),
 			kind: "brief",
 			key: `workflow:${run.id}`,
 		});
