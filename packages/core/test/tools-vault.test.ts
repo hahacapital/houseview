@@ -233,7 +233,13 @@ describe("vault_input_link", () => {
 			for_connector: "fred",
 		});
 		expect(
-			(await post(link.url, { secret: FAKE_SECRET, grant: true })).status,
+			(
+				await post(link.url, {
+					secret: FAKE_SECRET,
+					grant: true,
+					passphrase: PASS,
+				})
+			).status,
 		).toBe(200);
 		expect(t.vault.secrets.get("fred", "fred")).toBe(FAKE_SECRET);
 		const ch = readChanges(t.home);

@@ -227,7 +227,9 @@ test("authorization checkbox: unticked leaves connectors empty, ticked grants fo
 		kind: "connector_key",
 		for_connector: "telegram",
 	});
-	await req(b.url, { body: { secret: FAKE_SECRET, grant: true } });
+	await req(b.url, {
+		body: { secret: FAKE_SECRET, grant: true, passphrase: PASS },
+	});
 	expect(vault.store().meta("tg_b").connectors).toEqual(["telegram"]);
 
 	// Without for_connector a grant flag in the body does nothing.
@@ -261,12 +263,65 @@ test("login fields; replacing keeps username and grants unless given", async () 
 	expect(again).toContain("替换");
 	// The username is not shown back on a page anyone holding the link can GET.
 	expect(again).not.toContain("someone-xyz");
-	await req(b.url, { body: { secret: "replacement-pass-1" } });
+	await req(b.url, {
+		body: { secret: "replacement-pass-1", passphrase: PASS },
+	});
 	expect(vault.store().meta("gmail")).toMatchObject({
 		username: "someone-xyz",
 		url: "https://mail.google.com",
 		connectors: ["x"],
 	});
+});
+
+test("replacing or granting needs the passphrase; 3 wrong tries kill the link", async () => {
+	const a = await web.createLink("input", {
+		name: "tg",
+		kind: "connector_key",
+		for_connector: "telegram",
+	});
+	const page = (await req(a.url)).body;
+	expect(page).toContain('name="passphrase"');
+	expect(page).not.toMatch(/name="passphrase"[^>]*required/);
+	// Ticking the grant box on a new entry: no passphrase is 401, link stays.
+	expect(
+		(await req(a.url, { body: { secret: FAKE_SECRET, grant: true } })).status,
+	).toBe(401);
+	expect(vault.store().has("tg")).toBe(false);
+	expect(
+		(
+			await req(a.url, {
+				body: { secret: FAKE_SECRET, grant: true, passphrase: PASS },
+			})
+		).status,
+	).toBe(200);
+	expect(vault.store().meta("tg").connectors).toEqual(["telegram"]);
+
+	// Replacing: the field is required; wrong passphrases leave the old secret.
+	const b = await web.createLink("input", {
+		name: "tg",
+		kind: "connector_key",
+	});
+	expect((await req(b.url)).body).toMatch(/name="passphrase"[^>]*required/);
+	expect((await req(b.url, { body: { secret: "new-1" } })).status).toBe(401);
+	for (const n of [1, 2, 3]) {
+		const r = await req(b.url, {
+			body: { secret: "new-1", passphrase: `wrong-${n}` },
+		});
+		expect(r.status).toBe(401);
+		expect(r.body).toContain(n < 3 ? "口令不对" : "已作废");
+	}
+	const dead = await req(b.url, {
+		body: { secret: "new-1", passphrase: PASS },
+	});
+	expect(dead.status).toBe(410);
+	expect(vault.secrets.get("tg", "telegram")).toBe(FAKE_SECRET);
+
+	// A brand-new entry without a grant needs no passphrase.
+	const c = await web.createLink("input", { name: "fresh", kind: "note" });
+	expect((await req(c.url)).body).not.toContain('name="passphrase"');
+	expect((await req(c.url, { body: { secret: FAKE_SECRET } })).status).toBe(
+		200,
+	);
 });
 
 test("bad bodies are 400 and keep the link", async () => {

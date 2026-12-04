@@ -58,6 +58,8 @@ const zInputBody = z.object({
 	url: z.string().max(2000).optional(),
 	username: z.string().max(500).optional(),
 	grant: z.boolean().optional(),
+	/** Needed to replace an entry or grant it to a connector (decision 5, amended 2026-12-04). */
+	passphrase: z.string().min(1).max(1024).optional(),
 });
 const zViewBody = z.object({ passphrase: z.string().min(1).max(1024) });
 const zCopyBody = z.object({ copy_token: z.string().max(100) });
@@ -303,7 +305,7 @@ export class WebServer implements DaemonModule {
 					410,
 					"链接已用过或已过期，请回到对话里重新要一个",
 				);
-			if (kind === "input") return this.saveInput(res, l, body);
+			if (kind === "input") return await this.saveInput(res, l, body);
 			return await this.reveal(res, l, body);
 		} catch (e) {
 			if (e instanceof HttpFail)
@@ -323,23 +325,40 @@ export class WebServer implements DaemonModule {
 		else this.json(res, status, { error: text });
 	}
 
-	private saveInput(res: http.ServerResponse, l: Link, raw: unknown): void {
+	private async saveInput(
+		res: http.ServerResponse,
+		l: Link,
+		raw: unknown,
+	): Promise<void> {
 		const b = zInputBody.safeParse(raw);
 		if (!b.success) throw new HttpFail(400, "内容不完整");
 		const p = l.params as InputLinkParams;
-		if (this.o.vault.locked)
-			throw new HttpFail(
-				423,
-				"Vault 锁着，请先在终端执行 houseview unlock，再刷新本页提交",
-			);
-		const store = this.o.vault.store();
-		const old = store.has(p.name) ? store.meta(p.name) : undefined;
 		// `old` set means this replaces a secret; newGrant means it also grants
-		// the entry to a connector (decision 5).
-		const newGrant =
-			b.data.grant === true &&
-			p.for_connector !== undefined &&
-			!(old?.connectors ?? []).includes(p.for_connector);
+		// the entry to a connector (decision 5). Either needs the passphrase.
+		const plan = () => {
+			if (this.o.vault.locked)
+				throw new HttpFail(
+					423,
+					"Vault 锁着，请先在终端执行 houseview unlock，再刷新本页提交",
+				);
+			const store = this.o.vault.store();
+			const old = store.has(p.name) ? store.meta(p.name) : undefined;
+			const newGrant =
+				b.data.grant === true &&
+				p.for_connector !== undefined &&
+				!(old?.connectors ?? []).includes(p.for_connector);
+			return { store, old, newGrant, guarded: old !== undefined || newGrant };
+		};
+		let checked = false;
+		if (plan().guarded) {
+			await this.checkPassphrase(l, b.data.passphrase);
+			checked = true;
+			if (!this.links.isLive(l))
+				throw new HttpFail(410, "链接已用过或已过期，请回到对话里重新要一个");
+		}
+		const { store, old, newGrant, guarded } = plan();
+		if (guarded && !checked)
+			throw new HttpFail(409, "这个条目刚被改过，请刷新本页再提交");
 		const connectors = [...(old?.connectors ?? [])];
 		if (newGrant && p.for_connector) connectors.push(p.for_connector);
 		const url = b.data.url || p.url || old?.url;
@@ -391,6 +410,35 @@ export class WebServer implements DaemonModule {
 				action: "grant",
 			});
 		this.json(res, 200, { ok: true });
+	}
+
+	/** Checks the passphrase against the file; a wrong one counts toward killing the link. */
+	private async checkPassphrase(
+		l: Link,
+		passphrase: string | undefined,
+	): Promise<void> {
+		if (!passphrase)
+			throw new HttpFail(
+				401,
+				"替换已有条目或授权给连接器，需要输入 Vault 口令",
+			);
+		if (l.busy) throw new HttpFail(429, "正在验证上一次输入");
+		const pass = Buffer.from(passphrase, "utf8");
+		l.busy = true;
+		let ok: boolean;
+		try {
+			ok = await this.o.vault.verifyPassphrase(pass);
+		} finally {
+			l.busy = false;
+			wipe(pass);
+		}
+		if (!ok) {
+			l.failures++;
+			throw new HttpFail(
+				401,
+				this.links.isLive(l) ? "口令不对" : "口令不对，这个链接已作废",
+			);
+		}
 	}
 
 	/** Re-derives the key from the passphrase against the file; the daemon's lock state is untouched. */

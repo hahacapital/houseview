@@ -65,6 +65,11 @@ export function inputPage(p: InputLinkParams, replacing: boolean): string {
 		p.for_connector !== undefined
 			? `<label class="inline grant"><input name="grant" type="checkbox">允许 ${esc(p.for_connector)} 使用这个条目</label>`
 			: "";
+	// Replacing or granting re-asks the passphrase (decision 5, amended 2026-12-04).
+	const pass =
+		replacing || p.for_connector !== undefined
+			? `<label>Vault 口令${replacing ? "" : "（勾选授权时需要）"}<input name="passphrase" type="password" autocomplete="current-password"${replacing ? " required" : ""}></label>`
+			: "";
 	return shell(
 		"Houseview Vault",
 		`<h1>保存到 Vault：<code>${esc(p.name)}</code></h1>
@@ -75,6 +80,7 @@ ${login}
 ${secretField}
 ${gen}
 ${grant}
+${pass}
 <button type="submit">保存</button>
 </form>
 <p id="msg" role="status"></p>
@@ -198,8 +204,11 @@ export const APP_JS = `"use strict";
       });
       var g = form.elements.namedItem("grant");
       if (g && g.checked) body.grant = true;
+      var pw = form.elements.namedItem("passphrase");
+      if (pw && pw.value) { body.passphrase = pw.value; pw.value = ""; }
       say("保存中…");
       post(path, body).then(function (r) {
+        body = null;
         if (r.ok) { form.reset(); form.hidden = true; say("已保存。可以关掉这个页面了。"); }
         else errorOf(r).then(say);
       }, function () { say("连不上 Houseview"); });

@@ -146,7 +146,8 @@ describe.skipIf(!availability.ok && !required)("bubblewrap sandbox", () => {
 
 	it("sees only HTTPS_PROXY, PATH and LANG in its environment", async () => {
 		const r = await run(
-			"import json, os\nprint(json.dumps(sorted(os.environ)))",
+			// bwrap always sets PWD to the --chdir target; only "/tmp" is allowed.
+			'import json, os\nprint(json.dumps(sorted(k for k in os.environ if not (k == "PWD" and os.environ[k] == "/tmp"))))',
 		);
 		// LC_CTYPE may be added by Python's UTF-8 mode coercion.
 		expect((r.rows[0] as string[]).filter((k) => k !== "LC_CTYPE")).toEqual([
