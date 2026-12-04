@@ -46,6 +46,9 @@ import { defaultPluginDir, type LoadedSkills, loadSkills } from "./skills.js";
 import { harnessFor, runLimits, specForJob } from "./spec.js";
 import { capOf, monthOf, spendZone, spentThisMonth, usd2 } from "./spend.js";
 
+/** How the error of a job the monthly cap kept from starting begins. */
+export const MONTHLY_CAP_ERROR = "本月花费已到上限";
+
 /** stdout kept in memory for parsing, at most. */
 const MAX_CAPTURE = 32 * 1024 * 1024;
 /** Token lifetime past the wall clock, so a slow exit still finishes its last call. */
@@ -325,7 +328,7 @@ export class Runner implements DaemonModule, UnattendedRunner {
 				lim.codex_tokens_per_run,
 			),
 		};
-		if (this.overMonthlyCap(jobId, spec, capOf(cfg))) return null;
+		if (this.overMonthlyCap(jobId, spec)) return null;
 		if (spec.harness === "codex") {
 			const why = this.codexPriceProblem(spec);
 			if (why) {
@@ -353,36 +356,55 @@ export class Runner implements DaemonModule, UnattendedRunner {
 		return sum;
 	}
 
+	/**
+	 * The monthly cap's arithmetic (plan 6 F3), the one place it is done:
+	 * what this month's attempts cost (spentThisMonth), the budgets of the
+	 * attempts this runner started that are still running, and the cap.
+	 */
+	monthlyRoom(): { spent: Decimal; reserved: Decimal; cap: number } {
+		return {
+			spent: spentThisMonth(
+				this.svc.state,
+				spendZone(this.svc),
+				this.svc.runtime.clock(),
+			),
+			reserved: this.reserved(),
+			cap: capOf(this.svc.config?.config()),
+		};
+	}
+
 	/** True when this month's spend, the running budgets and `budget` together pass `monthly_usd`. */
-	private passesCap(budget: number): boolean {
-		const spent = spentThisMonth(
-			this.svc.state,
-			spendZone(this.svc),
-			this.svc.runtime.clock(),
-		);
-		return spent
-			.plus(this.reserved())
-			.plus(budget)
-			.greaterThan(capOf(this.svc.config?.config()));
+	passesCap(budget: number): boolean {
+		const r = this.monthlyRoom();
+		return r.spent.plus(r.reserved).plus(budget).greaterThan(r.cap);
+	}
+
+	/**
+	 * The budget reserved for a running attempt this runner started (what the
+	 * monthly cap counts for it until it ends), else undefined.
+	 */
+	reservedFor(attemptId: string): number | undefined {
+		return this.svc.state.getAttempt(attemptId)?.status === "running"
+			? this.budgets.get(attemptId)
+			: undefined;
 	}
 
 	/**
 	 * True (and the job failed, the user told once a day) when starting a run
 	 * with this budget could take the month past `monthly_usd`.
 	 */
-	private overMonthlyCap(jobId: string, spec: RunSpec, cap: number): boolean {
+	private overMonthlyCap(jobId: string, spec: RunSpec): boolean {
 		// a job not queued is startAttempt's error to report, as before
 		if (this.svc.state.getJob(jobId)?.status !== "queued") return false;
 		const now = this.svc.runtime.clock();
 		const tz = spendZone(this.svc);
-		const spent = spentThisMonth(this.svc.state, tz, now);
-		const reserved = this.reserved();
+		const { spent, reserved, cap } = this.monthlyRoom();
 		if (!spent.plus(reserved).plus(spec.budget_usd).greaterThan(cap))
 			return false;
 		const month = monthOf(now, tz);
 		this.failUnstarted(
 			jobId,
-			`本月花费已到上限：${month} 已花 $${usd2(spent)}（估算）${reserved.isZero() ? "" : `，运行中的预留 $${usd2(reserved)}`}，这次预算 $${spec.budget_usd}，每月上限 $${cap}，没有启动`,
+			`${MONTHLY_CAP_ERROR}：${month} 已花 $${usd2(spent)}（估算）${reserved.isZero() ? "" : `，运行中的预留 $${usd2(reserved)}`}，这次预算 $${spec.budget_usd}，每月上限 $${cap}，没有启动`,
 		);
 		const job = this.svc.state.getJob(jobId);
 		if (job !== null) this.deliverEvent(job);

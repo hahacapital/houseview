@@ -14,7 +14,6 @@ import {
 	TOKEN_TTL_MIN_SEC,
 } from "@houseview/protocol";
 import Database from "better-sqlite3";
-import { Decimal } from "decimal.js";
 import type { DateTime } from "luxon";
 import { type Clock, isoUtc } from "../time.js";
 import { migrate } from "./migrate.js";
@@ -854,7 +853,8 @@ export class StateStore {
 	/**
 	 * Every attempt with a cost that ended in [from, to), and not after
 	 * `asOf` when given: its job's kind, its harness and cost_usd. Failed and
-	 * timed-out attempts count too.
+	 * timed-out attempts count too. A workflow step's attempt counts under its
+	 * workflow's kind (the workflow job itself never records a cost).
 	 */
 	attemptCostsEnded(
 		from: UtcString,
@@ -864,7 +864,7 @@ export class StateStore {
 		return (
 			this.db
 				.prepare(
-					"SELECT j.kind kind, a.harness harness, a.cost_usd c FROM attempts a JOIN jobs j ON a.job_id=j.id WHERE a.cost_usd IS NOT NULL AND a.ended_at IS NOT NULL AND a.ended_at>=? AND a.ended_at<? AND (? IS NULL OR a.ended_at<=?) ORDER BY a.ended_at, a.rowid",
+					"SELECT COALESCE(p.kind, j.kind) kind, a.harness harness, a.cost_usd c FROM attempts a JOIN jobs j ON a.job_id=j.id LEFT JOIN jobs p ON p.id=j.parent_id WHERE a.cost_usd IS NOT NULL AND a.ended_at IS NOT NULL AND a.ended_at>=? AND a.ended_at<? AND (? IS NULL OR a.ended_at<=?) ORDER BY a.ended_at, a.rowid",
 				)
 				.all(from, to, asOf ?? null, asOf ?? null) as {
 				kind: string;
@@ -876,7 +876,8 @@ export class StateStore {
 
 	/**
 	 * Unattended runs, newest first: jobs of `kinds`, or with an attempt that
-	 * ran a harness; `kind` narrows to one job kind.
+	 * ran a harness; `kind` narrows to one job kind. A workflow's steps (jobs
+	 * with a parent) are part of their workflow's run, not runs of their own.
 	 */
 	recentRuns(o: {
 		kinds: readonly string[];
@@ -887,7 +888,7 @@ export class StateStore {
 		return (
 			this.db
 				.prepare(
-					`SELECT * FROM jobs j WHERE (j.kind IN (${inKinds}) OR EXISTS (SELECT 1 FROM attempts a WHERE a.job_id=j.id AND a.harness IS NOT NULL)) AND (? IS NULL OR j.kind=?) ORDER BY j.created_at DESC, j.rowid DESC LIMIT ?`,
+					`SELECT * FROM jobs j WHERE j.parent_id IS NULL AND (j.kind IN (${inKinds}) OR EXISTS (SELECT 1 FROM attempts a WHERE a.job_id=j.id AND a.harness IS NOT NULL)) AND (? IS NULL OR j.kind=?) ORDER BY j.created_at DESC, j.rowid DESC LIMIT ?`,
 				)
 				.all(...o.kinds, o.kind ?? null, o.kind ?? null, o.limit) as Row[]
 		).map(toJob);
@@ -903,16 +904,6 @@ export class StateStore {
 				)
 				.all(parentId) as Row[]
 		).map(toJob);
-	}
-
-	/** Sum of cost_usd (decimal text) over attempts started at or after `since`. */
-	attemptCostSince(since: UtcString): string {
-		const rows = this.db
-			.prepare(
-				"SELECT cost_usd c FROM attempts WHERE started_at >= ? AND cost_usd IS NOT NULL",
-			)
-			.all(since) as { c: string }[];
-		return rows.reduce((sum, r) => sum.plus(r.c), new Decimal(0)).toString();
 	}
 
 	/**

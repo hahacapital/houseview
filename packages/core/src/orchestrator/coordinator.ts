@@ -10,16 +10,14 @@ import {
 	zStepOutput,
 } from "@houseview/protocol";
 import { Decimal } from "decimal.js";
-import { DateTime } from "luxon";
-import {
-	COST_JOB_KIND,
-	perRunCost,
-	scheduleZone,
-	usd,
-} from "../config/cost.js";
+import { COST_JOB_KIND, perRunCost, usd } from "../config/cost.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
 import { runDir, writeAtomic } from "../runner/meta.js";
-import type { AttemptEnd, Runner } from "../runner/runner.js";
+import {
+	type AttemptEnd,
+	MONTHLY_CAP_ERROR,
+	type Runner,
+} from "../runner/runner.js";
 import { runLimits } from "../runner/spec.js";
 import { pushSink } from "../scheduler/push.js";
 import type { Job } from "../state/store.js";
@@ -76,6 +74,8 @@ interface StepRun {
 	error?: string;
 	/** Set when a scheduled run's step asked a question: what it was missing. */
 	missing?: string;
+	/** Set when the monthly cap kept the step from starting. */
+	capped?: boolean;
 }
 
 interface WorkflowRun {
@@ -344,12 +344,17 @@ export class Coordinator implements DaemonModule {
 			this.fail(
 				run,
 				`步骤 ${stepLabel(failed)} 失败：${failed.error ?? ""}`,
-				failed.missing === undefined
-					? undefined
-					: {
+				failed.missing !== undefined
+					? {
 							title: `${run.def.title}流程缺少信息`,
 							body: `${run.def.title}（${run.name}）缺少信息：${failed.missing}，已停止。`,
-						},
+						}
+					: failed.capped
+						? {
+								title: `${run.def.title}流程因本月花费上限停止`,
+								body: `定时的${run.def.title}流程在步骤 ${stepLabel(failed)} 停止：${failed.error ?? MONTHLY_CAP_ERROR}。已完成的步骤花费照算，其余步骤没有启动。不会自动重跑；要继续，可以在对话里提高每月上限后手动再跑。`,
+							}
+						: undefined,
 			);
 			return;
 		}
@@ -378,13 +383,15 @@ export class Coordinator implements DaemonModule {
 
 	/**
 	 * USD the run is committed to: what finished attempts of its steps cost,
-	 * plus the budget of each step still running.
+	 * plus, for each attempt still running, the budget the runner reserved
+	 * for it (the same money the monthly cap counts for it).
 	 */
 	private committed(run: WorkflowRun): Decimal {
 		let total = new Decimal(0);
 		for (const s of run.steps)
 			for (const a of this.svc.state.listAttempts(s.jobId)) {
-				if (a.status === "running") total = total.plus(s.budget);
+				if (a.status === "running")
+					total = total.plus(this.runner.reservedFor(a.id) ?? s.budget);
 				else if (a.costUsd !== null) total = total.plus(a.costUsd);
 			}
 		return total;
@@ -392,6 +399,11 @@ export class Coordinator implements DaemonModule {
 
 	/** Starts `s` (a first run, or a resumed one); false when the run stopped instead. */
 	private launch(run: WorkflowRun, s: StepRun, resume?: RunSpec): boolean {
+		// The runner lowers a budget to limits.yaml's per-run value; so does this.
+		s.budget = Math.min(
+			s.budget,
+			runLimits(this.svc.config?.config()).per_run_usd,
+		);
 		const committed = this.committed(run);
 		if (committed.plus(s.budget).toNumber() > run.def.budget_usd + EPS) {
 			this.fail(
@@ -400,12 +412,15 @@ export class Coordinator implements DaemonModule {
 			);
 			return false;
 		}
-		const spec = resume ?? this.stepSpec(run, s);
+		const spec = resume ?? { ...this.stepSpec(run, s), budget_usd: s.budget };
+		// The monthly cap is the runner's to check (F3): a step it refuses
+		// fails, and with it the run.
 		const a = this.runner.startRun(s.jobId, spec);
 		if (a === null) {
 			s.status = "failed";
 			s.error =
 				this.svc.state.listAttempts(s.jobId).at(-1)?.error ?? "没有启动";
+			if (s.error.startsWith(MONTHLY_CAP_ERROR)) s.capped = true;
 			this.pump(run);
 			return false;
 		}
@@ -723,21 +738,6 @@ export class Coordinator implements DaemonModule {
 	}
 
 	/**
-	 * USD spent on unattended runs since the start of this month in the
-	 * schedules zone. Part F3's spentThisMonth replaces this when it lands.
-	 */
-	private spentThisMonth(): Decimal {
-		const cfg = this.svc.config?.config();
-		const zone = cfg
-			? scheduleZone(cfg, this.svc.config?.localZone ?? "UTC")
-			: "UTC";
-		const start = DateTime.fromMillis(this.svc.runtime.clock().toMillis(), {
-			zone,
-		}).startOf("month");
-		return new Decimal(this.svc.state.attemptCostSince(isoUtc(start)));
-	}
-
-	/**
 	 * workflow_start: refuses (to ask the user first) when the estimate is
 	 * over the workflow's budget or over what is left of this month's cap.
 	 */
@@ -752,14 +752,14 @@ export class Coordinator implements DaemonModule {
 			throw new WorkflowError(
 				`预估花费 ${usd(est.usd)} 美元（${basis}，估算）超过本次流程预算 ${def.budget_usd} 美元，没有启动。先告诉用户并问要不要继续。`,
 			);
-		const monthly = this.svc.config?.config().limits.monthly_usd;
-		if (monthly !== undefined) {
-			const left = new Decimal(monthly).minus(this.spentThisMonth());
-			if (est.usd.gt(left))
-				throw new WorkflowError(
-					`预估花费 ${usd(est.usd)} 美元（${basis}，估算）超过本月剩余额度 ${usd(Decimal.max(left, 0))} 美元（每月上限 ${monthly} 美元），没有启动。先问用户：要调高每月上限可以用 config_propose 改 limits。`,
-				);
-		}
+		// The runner's monthly arithmetic (F3): spent this month plus what
+		// running attempts have reserved; each step is checked again on start.
+		const room = this.runner.monthlyRoom();
+		const left = new Decimal(room.cap).minus(room.spent).minus(room.reserved);
+		if (est.usd.gt(left))
+			throw new WorkflowError(
+				`预估花费 ${usd(est.usd)} 美元（${basis}，估算）超过本月剩余额度 ${usd(Decimal.max(left, 0))} 美元（每月上限 ${room.cap} 美元${room.reserved.isZero() ? "" : `，其中 ${usd(room.reserved)} 美元预留给运行中的任务`}），没有启动。先问用户：要调高每月上限可以用 config_propose 改 limits。`,
+			);
 		const runId = this.startWorkflow(name, args, "interactive");
 		return {
 			run_id: runId,

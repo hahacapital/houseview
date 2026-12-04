@@ -208,7 +208,10 @@ function provenanceStatus(home: string, jobId: string): string | null {
 	}
 }
 
-/** runs_list (plan 6 F3): recent unattended runs, newest first. */
+/**
+ * runs_list (plan 6 F3): recent unattended runs, newest first. A workflow
+ * is one run: its attempts and cost are its steps'.
+ */
 export function runsList(
 	svc: DaemonServices,
 	o: { limit: number; kind?: string },
@@ -221,14 +224,17 @@ export function runsList(
 		})
 		.map((j) => {
 			const attempts = svc.state.listAttempts(j.id);
-			const costs = attempts.filter((a) => a.costUsd !== null);
+			const steps = svc.state
+				.listChildJobs(j.id)
+				.flatMap((c) => svc.state.listAttempts(c.id));
+			const costs = [...attempts, ...steps].filter((a) => a.costUsd !== null);
 			return {
 				job_id: j.id,
 				kind: j.kind,
 				trigger: jobTrigger(j.payload),
 				status: j.status,
 				started_at: attempts[0]?.startedAt ?? null,
-				attempts: attempts.length,
+				attempts: steps.length > 0 ? steps.length : attempts.length,
 				cost_usd:
 					costs.length === 0
 						? null
