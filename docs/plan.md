@@ -133,7 +133,7 @@ tests/
   - 只读打开 `series.sqlite`，不联网、不碰 Vault、不写数据；常驻进程仍是唯一写入方。账本对账只是十进制加减，留在 TS（decimal.js）。
   - 开发时用 `uv run --project dataengine` 启动；回测结果写进 `runs/backtests/<编号>.json`，只写一次，数字的 ref 指向这份记录；参数扫描超时 300 秒，其他 120 秒；正式安装见下面的"分发"。
   - "当时能看到什么"只在 `sql/as_of.sql` 定义一次，两边共用，加一组两边都要通过的一致性用例。
-  - 分发：安装包带 `uv`，首次启动用 `uv sync --frozen` 把 Python 和依赖装进 `$HOUSEVIEW_HOME/runtime/`，不依赖系统 Python；首次启动要联网。
+  - 分发：安装包带 `uv`，首次启动用 `uv sync --frozen` 把 Python 和依赖装进 `$HOUSEVIEW_HOME/runtime/`，不依赖系统 Python；首次启动要联网。同步成功后记下 `uv.lock` 的指纹（`runtime/.installed`），之后离线启动；升级后锁文件变了，下一次启动自动联网重新同步一次。
   - 挂了：同步、对账、推送照常；回测类工具返回明确错误；规则提醒停了就推送告警，常驻进程自动重启它。
 - **装成服务**：`houseview daemon install` 生成 systemd user unit 或 launchd plist。
 - **daemon 没起时**：薄壳的每个工具都返回"Houseview 没在运行，执行 `houseview daemon start`"。

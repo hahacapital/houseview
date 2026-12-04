@@ -1,8 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
 	DataEngine,
 	DataEngineError,
@@ -10,7 +16,10 @@ import {
 	DEADLINE_MARGIN_MS,
 	defaultCommand,
 	ENGINE_TOOL_MARGIN_MS,
+	installMarkerPath,
+	isInstalled,
 	sanitizedEnv,
+	writeInstallMarker,
 } from "../src/index.js";
 import {
 	offlineEnv,
@@ -246,26 +255,33 @@ describe("DataEngine supervisor", () => {
 
 	describe("default command", () => {
 		let home: string;
-		afterEach(() => rmSync(home, { recursive: true, force: true }));
-		const locate = () => "/repo/dataengine";
+		let de: string;
+		beforeEach(() => {
+			home = mkdtempSync(join(tmpdir(), "hv-de-"));
+			de = mkdtempSync(join(tmpdir(), "hv-de-src-"));
+			writeFileSync(join(de, "uv.lock"), "lock v1\n");
+			writeFileSync(join(de, "pyproject.toml"), "[project]\n");
+		});
+		afterEach(() => {
+			for (const d of [home, de]) rmSync(d, { recursive: true, force: true });
+		});
+		const locate = () => de;
 
 		it("resolves dependencies at run time when there is no install marker", () => {
-			home = mkdtempSync(join(tmpdir(), "hv-de-"));
 			const cmd = defaultCommand("/db", locate, home);
 			expect(cmd).not.toContain("--no-sync");
 			expect(cmd).not.toContain("--offline");
 			expect(defaultCommand("/db", locate)).toEqual(cmd);
 		});
 
-		it("runs offline without syncing once runtime/.installed exists", () => {
-			home = mkdtempSync(join(tmpdir(), "hv-de-"));
-			mkdirSync(join(home, "runtime"));
-			writeFileSync(join(home, "runtime", ".installed"), "");
+		it("runs offline without syncing once the marker matches the lock", () => {
+			writeInstallMarker(home, de);
+			expect(isInstalled(home, de)).toBe(true);
 			expect(defaultCommand("/db", locate, home)).toEqual([
 				"uv",
 				"run",
 				"--project",
-				"/repo/dataengine",
+				de,
 				"--frozen",
 				"--no-sync",
 				"--offline",
@@ -276,6 +292,39 @@ describe("DataEngine supervisor", () => {
 				"--db",
 				"/db",
 			]);
+		});
+
+		it("syncs again when the marker is empty or the lock changed", () => {
+			mkdirSync(join(home, "runtime"));
+			writeFileSync(installMarkerPath(home), "");
+			expect(defaultCommand("/db", locate, home)).not.toContain("--offline");
+			writeInstallMarker(home, de);
+			writeFileSync(join(de, "uv.lock"), "lock v2\n");
+			expect(isInstalled(home, de)).toBe(false);
+			expect(defaultCommand("/db", locate, home)).not.toContain("--offline");
+		});
+
+		it("writes the marker after an online launch answers, then launches offline", async () => {
+			// A fake `uv` on PATH that logs its arguments and runs the fake engine.
+			const bin = join(home, "bin");
+			mkdirSync(bin);
+			const log = join(home, "uv-args.log");
+			writeFileSync(
+				join(bin, "uv"),
+				`#!/bin/sh\necho "$*" >> '${log}'\nexec '${process.execPath}' '${fake}'\n`,
+				{ mode: 0o755 },
+			);
+			const env = { PATH: `${bin}:${process.env.PATH}` };
+			const first = mk({ command: undefined, locateDir: locate, home, env });
+			await first.call("echo", { n: 1 });
+			expect(isInstalled(home, de)).toBe(true);
+			await first.close();
+			const second = mk({ command: undefined, locateDir: locate, home, env });
+			await second.call("echo", { n: 2 });
+			const runs = readFileSync(log, "utf8").trim().split("\n");
+			expect(runs).toHaveLength(2);
+			expect(runs[0]).not.toContain("--offline");
+			expect(runs[1]).toContain("--no-sync --offline");
 		});
 	});
 

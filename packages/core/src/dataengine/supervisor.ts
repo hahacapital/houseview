@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
@@ -94,26 +95,59 @@ export function sanitizedEnv(
 	return out;
 }
 
-/** Written by the install once the engine's environment is synced (plan 5). */
+/**
+ * Holds the stamp of the lock the engine's environment was last synced to. Written by
+ * the install, or by the supervisor after an online launch answers.
+ */
 export function installMarkerPath(home: string): string {
 	return join(home, "runtime", ".installed");
 }
 
+/** Hash of the engine's uv.lock and pyproject.toml; a `git pull` that changes them changes it. */
+export function installStamp(dataengineDir: string): string {
+	const h = createHash("sha256");
+	for (const f of ["uv.lock", "pyproject.toml"]) {
+		h.update(readFileSync(join(dataengineDir, f)));
+		h.update("\0");
+	}
+	return h.digest("hex").slice(0, 16);
+}
+
+/** True when the marker matches the current lock; a missing, empty or stale one is false. */
+export function isInstalled(home: string, dataengineDir: string): boolean {
+	try {
+		return (
+			readFileSync(installMarkerPath(home), "utf8").trim() ===
+			installStamp(dataengineDir)
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** Records that the environment is synced to the current lock. */
+export function writeInstallMarker(home: string, dataengineDir: string): void {
+	const p = installMarkerPath(home);
+	mkdirSync(dirname(p), { recursive: true });
+	writeFileSync(p, `${installStamp(dataengineDir)}\n`);
+}
+
 /**
- * `uv run` for the engine. After the install (marker present) it neither syncs nor
- * touches the network at run time; before it, uv resolves the locked environment.
+ * `uv run` for the engine. Once the marker matches the lock it neither syncs nor
+ * touches the network at run time; otherwise uv syncs the locked environment first.
  */
 export function defaultCommand(
 	dbPath: string,
 	locate: () => string = findDataEngineDir,
 	home?: string,
 ): string[] {
-	const installed = home !== undefined && existsSync(installMarkerPath(home));
+	const dir = locate();
+	const installed = home !== undefined && isInstalled(home, dir);
 	return [
 		"uv",
 		"run",
 		"--project",
-		locate(),
+		dir,
 		"--frozen",
 		...(installed ? ["--no-sync", "--offline"] : []),
 		"--quiet",
@@ -147,10 +181,12 @@ interface Running {
 	decoder: StringDecoder;
 	buf: string;
 	dead: boolean;
+	/** Launched with an online sync: the first answer proves it worked, so write the marker. */
+	markInstalled?: { home: string; dir: string };
 }
 
 export class DataEngine {
-	private command: string[] | undefined;
+	private readonly command: string[] | undefined;
 	private readonly dbPath: string;
 	private readonly locateDir: () => string;
 	private readonly timeoutMs: number;
@@ -273,9 +309,13 @@ export class DataEngine {
 			);
 		}
 		let command: string[];
+		let markInstalled: Running["markInstalled"];
 		try {
-			this.command ??= defaultCommand(this.dbPath, this.locateDir, this.home);
-			command = this.command;
+			// Recomputed per launch: the marker may have been written since the last one.
+			command =
+				this.command ?? defaultCommand(this.dbPath, this.locateDir, this.home);
+			if (!this.command && this.home && !command.includes("--no-sync"))
+				markInstalled = { home: this.home, dir: this.locateDir() };
 		} catch {
 			throw new DataEngineUnavailable("无法启动");
 		}
@@ -297,6 +337,7 @@ export class DataEngine {
 			decoder: new StringDecoder("utf8"),
 			buf: "",
 			dead: false,
+			...(markInstalled ? { markInstalled } : {}),
 		};
 		this.run = run;
 		child.stdout?.on("data", (d: Buffer) => this.onStdout(run, d));
@@ -363,6 +404,15 @@ export class DataEngine {
 		clearTimeout(p.timer);
 		clearTimeout(p.deadline);
 		this.failures = 0;
+		if (run.markInstalled) {
+			const { home, dir } = run.markInstalled;
+			run.markInstalled = undefined;
+			try {
+				writeInstallMarker(home, dir);
+			} catch {
+				// Best effort: without it the next launch just syncs online again.
+			}
+		}
 		this.sendHead(run);
 		if (p.settled) return true;
 		if (m.error) {
