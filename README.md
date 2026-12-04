@@ -214,6 +214,10 @@ Claude Code 里也可以直接输入 `/houseview:backtest` 这样的命令来指
 houseview tool call portfolio_get
 houseview tool call news_query --args '{"symbols":["KO"],"since":"2026-11-01T00:00:00Z","limit":5}'
 
+# 立刻跑一次 daemon 的定时任务并等它结束（brief、workflow、event_wake 会花额度）
+houseview jobs run brief
+houseview jobs run rules.eval
+
 # 回测：规则写成 YAML 文件
 cat > ko-ma120.yaml <<'EOF'
 asset: KO

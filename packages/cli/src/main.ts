@@ -633,6 +633,45 @@ export async function run(
 			}
 		});
 
+	program
+		.command("jobs")
+		.description("daemon jobs")
+		.command("run")
+		.description(
+			"run one job now and wait for it (brief, workflow and event_wake spend quota)",
+		)
+		.argument(
+			"<kind>",
+			"job kind, e.g. brief, sync.series, sync.mock, rules.eval",
+		)
+		.option("--args <json>", "job arguments as JSON", "{}")
+		.action(async (kind: string, o: { args: string }) => {
+			let args: unknown;
+			try {
+				args = JSON.parse(o.args);
+			} catch {
+				throw new Error("--args is not valid JSON");
+			}
+			if (args === null || typeof args !== "object" || Array.isArray(args))
+				throw new Error("--args must be a JSON object");
+			try {
+				const r = (await rpc(
+					home,
+					"jobs.run",
+					{ kind, args },
+					{ timeoutMs: JOBS_RUN_TIMEOUT_MS + 5_000 },
+				)) as { status: string; job_id: string; detail?: string };
+				out(json(r));
+				if (r.status !== "succeeded") process.exitCode = 1;
+			} catch (e) {
+				if (e instanceof DaemonNotRunning) {
+					process.stderr.write(`${e.message}\n`);
+					process.exit(1);
+				}
+				fail(e);
+			}
+		});
+
 	/** Reads a rule file: YAML whose top level is the rule object itself. */
 	const readRule = (file: string): Record<string, unknown> => {
 		let doc: unknown;

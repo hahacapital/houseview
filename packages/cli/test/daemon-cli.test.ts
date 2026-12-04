@@ -57,6 +57,14 @@ test("daemon lifecycle, tool call and token scoping", {
 	expect(call.code, call.err).toBe(0);
 	expect(JSON.parse(call.out).holdings).toEqual([]);
 
+	// jobs run: an in-process job succeeds with no rules; bad input fails cleanly.
+	const job = hv("jobs", "run", "rules.eval");
+	expect(job.code, job.err).toBe(0);
+	expect(JSON.parse(job.out)).toMatchObject({ status: "succeeded" });
+	expect(hv("jobs", "run", "no.such.kind").code).toBe(1);
+	const badArgs = hv("jobs", "run", "rules.eval", "--args", "[1]");
+	expect(badArgs.code).toBe(1);
+
 	const tok = hv("token", "issue", "--scopes", "news");
 	expect(tok.code, tok.err).toBe(0);
 	const token = tok.out.trim();
