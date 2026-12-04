@@ -152,6 +152,15 @@ function toAttempt(r: Row): Attempt {
 		error: (r.error as string | null) ?? null,
 	};
 }
+function toTokenInfo(r: Row): TokenInfo {
+	return {
+		id: r.id as string,
+		scopes: JSON.parse(r.scopes as string) as Scope[],
+		depth: r.depth as number,
+		attemptId: (r.attempt_id as string | null) ?? null,
+		expiresAt: r.expires_at as string,
+	};
+}
 const sha = (s: string) => createHash("sha256").update(s).digest();
 
 export class StateStore {
@@ -552,28 +561,53 @@ export class StateStore {
 		const want = Buffer.from(r.secret_hash as string, "hex");
 		const got = sha(secret);
 		if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
-		// The token and every ancestor must be live: not revoked, not expired,
-		// and any bound attempt still running. Fail closed on a broken chain.
+		return this.tokenChainLive(r) ? toTokenInfo(r) : null;
+	}
+
+	/**
+	 * The token row and every ancestor are live: not revoked, not expired, and
+	 * any bound attempt still running. Fails closed on a broken chain.
+	 */
+	private tokenChainLive(r: Row): boolean {
 		const now = this.now();
 		let cur: Row | undefined = r;
 		for (let hop = 0; ; hop++) {
-			if (!this.tokenRowLive(cur, now)) return null;
+			if (!this.tokenRowLive(cur, now)) return false;
 			const parent = (cur.parent_id as string | null) ?? null;
-			if (parent === null) break;
-			if (hop >= MAX_DEPTH) return null;
+			if (parent === null) return true;
+			if (hop >= MAX_DEPTH) return false;
 			cur = this.db.prepare("SELECT * FROM tokens WHERE id=?").get(parent) as
 				| Row
 				| undefined;
-			if (!cur) return null;
+			if (!cur) return false;
 		}
-		const attemptId = (r.attempt_id as string | null) ?? null;
-		return {
-			id,
-			scopes: JSON.parse(r.scopes as string) as Scope[],
-			depth: r.depth as number,
-			attemptId,
-			expiresAt: r.expires_at as string,
-		};
+	}
+
+	/**
+	 * Runs `write` only while the already-verified token `tokenId` is still
+	 * live, checking again inside one IMMEDIATE transaction: the write lock is
+	 * held from the check until `write` returns, so the attempt cannot be ended
+	 * (here or by another process) between the decision and the write. `write`
+	 * must be synchronous; it gets the token's attempt (null when the token is
+	 * not bound to one). Returns `{live: false}` without calling `write` when
+	 * the token or its attempt has ended since it was verified.
+	 */
+	whileTokenLive<T>(
+		tokenId: string,
+		write: (attempt: Attempt | null) => T,
+	): { live: true; value: T } | { live: false } {
+		return this.db
+			.transaction(() => {
+				const r = this.db
+					.prepare("SELECT * FROM tokens WHERE id=?")
+					.get(tokenId) as Row | undefined;
+				if (r === undefined || !this.tokenChainLive(r))
+					return { live: false as const };
+				const attemptId = (r.attempt_id as string | null) ?? null;
+				const attempt = attemptId === null ? null : this.getAttempt(attemptId);
+				return { live: true as const, value: write(attempt) };
+			})
+			.immediate();
 	}
 
 	private tokenRowLive(r: Row, now: string): boolean {

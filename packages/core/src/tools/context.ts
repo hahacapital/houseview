@@ -1,6 +1,7 @@
 import type { Scope, UtcString } from "@houseview/protocol";
 import type { DaemonServices } from "../daemon/services.js";
 import type { DataEngine } from "../dataengine/supervisor.js";
+import type { TokenInfo } from "../state/store.js";
 import type { EventStore } from "../store/events.js";
 import type { Ledger } from "../store/ledger.js";
 import type { SeriesStore } from "../store/series.js";
@@ -28,6 +29,8 @@ export interface ToolCaller {
 	scopes: Scope[] | "all";
 	/** MCP clientInfo.name forwarded by the shim, e.g. "codex-mcp-client". */
 	client?: string;
+	/** The verified token, when the call carried one. */
+	token?: TokenInfo;
 }
 
 /** A tool implementation; `a` has already been parsed by the tool's zod input. */
@@ -63,5 +66,17 @@ export class ToolFailed extends Error {
 	constructor(message: string) {
 		super(message);
 		this.name = "ToolFailed";
+	}
+}
+
+/**
+ * Thrown by write tools when the caller's token (or the attempt it belongs
+ * to) ended after the request was authenticated; callTool maps it to
+ * unauthorized (-32001), the same answer an already-dead token gets.
+ */
+export class TokenEnded extends Error {
+	constructor() {
+		super("token 无效、过期或已作废");
+		this.name = "TokenEnded";
 	}
 }

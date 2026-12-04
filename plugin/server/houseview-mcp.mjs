@@ -31630,7 +31630,34 @@ var READ_TOOLS = [
 ];
 
 // packages/protocol/src/tools/records.ts
-var RECORDS_TOOLS = [];
+var RECORD_TEXT_MAX = 2e4;
+var zRef = external_exports.string().min(1).max(500);
+var zConclusionSlug = external_exports.string().min(1).max(60).regex(
+  /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
+  "slug \u53EA\u80FD\u662F\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u548C\u8FDE\u5B57\u7B26\uFF0C\u5982 nvda-earnings-q3"
+);
+var RECORDS_TOOLS = [
+  {
+    name: "research_append",
+    scope: "records",
+    description: "\u628A\u4E00\u6BB5\u7814\u7A76\u7B14\u8BB0\uFF08\u4E2D\u95F4\u53D1\u73B0\u3001\u67E5\u8FC7\u7684\u6570\u636E\u3001\u5F85\u6838\u5B9E\u7684\u70B9\uFF09\u8FFD\u52A0\u5230\u672C\u6B21\u8FD0\u884C\u7684\u7814\u7A76\u8BB0\u5F55\u91CC\uFF0Crefs \u5199\u8FD9\u6BB5\u7528\u5230\u7684\u5DE5\u5177 ref\u3002\u53EA\u8FFD\u52A0\u3001\u4E0D\u80FD\u6539\u3002\u8FD4\u56DE\u5199\u5230\u54EA\u4E2A\u6587\u4EF6\u3002",
+    input: external_exports.object({
+      text: external_exports.string().min(1).max(RECORD_TEXT_MAX),
+      refs: external_exports.array(zRef).max(200).optional()
+    })
+  },
+  {
+    name: "conclusion_record",
+    scope: "records",
+    description: "\u628A\u4E00\u6761\u7ED3\u8BBA\u5B58\u6210 conclusions/<\u7F8E\u4E1C\u65E5\u671F>-<slug>.md\u3002body_md \u662F\u6B63\u6587\uFF08Markdown\uFF09\uFF1Bnumbers \u5217\u51FA\u6B63\u6587\u91CC\u7528\u5230\u7684\u6BCF\u4E2A\u6570\u5B57\uFF1Avalue \u7167\u6B63\u6587\u5199\u6CD5\uFF0Cref \u662F\u5DE5\u5177\u8FD4\u56DE\u7684 ref\uFF0C\u7B97\u51FA\u6765\u7684\u6570\u5199 formula \u548C inputs\u3002\u540C\u540D\u6587\u4EF6\u5DF2\u5B58\u5728\u65F6\u53E6\u5B58\u4E3A -2\u3001-3\uFF0C\u4E0D\u8986\u76D6\u3002\u8FD4\u56DE\u6587\u4EF6\u8DEF\u5F84\u3002",
+    input: external_exports.object({
+      slug: zConclusionSlug,
+      title: external_exports.string().min(1).max(200),
+      body_md: external_exports.string().min(1).max(RECORD_TEXT_MAX),
+      numbers: external_exports.array(zNumberUse).max(200)
+    })
+  }
+];
 
 // packages/protocol/src/tools/runs.ts
 var RUNS_TOOLS = [

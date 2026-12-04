@@ -28,9 +28,7 @@ export const toolsCall = defineMethod({
 				p.name,
 				p.arguments,
 				caller.scopes,
-				{
-					client: caller.client,
-				},
+				{ client: caller.client, token: caller.token },
 			);
 			return { result: { result } };
 		} catch (e) {
