@@ -1,0 +1,14 @@
+{
+	"name": "houseview",
+	"description": "个人投资研究：查持仓、对账、行情、宏观、新闻，用规则做历史回测。只提供信息，不给买卖建议。",
+	"owner": {
+		"name": "Houseview"
+	},
+	"plugins": [
+		{
+			"name": "houseview",
+			"source": "./plugin",
+			"description": "个人投资研究：查持仓、对账、行情、宏观、新闻，用规则做历史回测。只提供信息，不给买卖建议。"
+		}
+	]
+}

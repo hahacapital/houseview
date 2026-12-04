@@ -13,6 +13,7 @@ import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
 	buildScenario,
+	bundleCommand,
 	type CaseResult,
 	claudeHarness,
 	codexHarness,
@@ -20,6 +21,9 @@ import {
 	type Harness,
 	JUDGE_MODEL,
 	loadScenarios,
+	pluginDir,
+	pluginSha,
+	pluginSkillNames,
 	repoRoot,
 	runEval,
 	type ScenarioDef,
@@ -46,6 +50,9 @@ let dataDir: string;
 let scratch: string;
 let marker: string;
 const ENV_KEYS = [
+	"FAKE_EXTRA_SKILL",
+	"FAKE_PREFIX",
+	"FAKE_SKILL",
 	"FAKE_MODE",
 	"FAKE_MODE_MATCH",
 	"FAKE_MARKER",
@@ -58,6 +65,9 @@ const ENV_KEYS = [
 ];
 /** What the fakes read; harnessEnv drops everything else (test seam). */
 const FAKE_ENV = [
+	"FAKE_EXTRA_SKILL",
+	"FAKE_PREFIX",
+	"FAKE_SKILL",
 	"FAKE_MODE",
 	"FAKE_MODE_MATCH",
 	"FAKE_MARKER",
@@ -140,8 +150,12 @@ const runs = () =>
 					(l) =>
 						JSON.parse(l) as {
 							kind: string;
+							args: string[];
 							env: Record<string, string>;
 							cwd: string;
+							agentSkills?: string[];
+							agentsMd?: string;
+							mcp?: { command: string; args: string[] };
 						},
 				)
 				.filter((r) => r.kind === "run")
@@ -566,12 +580,21 @@ describe("runCase failure paths", () => {
 				(l) =>
 					JSON.parse(l) as {
 						type: string;
-						message?: { content?: { type: string; content?: string }[] };
+						message?: {
+							content?: {
+								type: string;
+								tool_use_id?: string;
+								content?: string;
+							}[];
+						};
 					},
 			)
 			.filter((e) => e.type === "user")
 			.flatMap((e) => e.message?.content ?? [])
-			.find((c) => c.type === "tool_result")?.content;
+			// the houseview call's result, not the skill load's
+			.find(
+				(c) => c.type === "tool_result" && c.tool_use_id === "toolu_fake1",
+			)?.content;
 		const view = JSON.parse(text ?? "{}") as {
 			asOf?: string;
 			result?: { asOf?: string };
@@ -593,4 +616,188 @@ describe("runCase failure paths", () => {
 			rmSync(tmp, { recursive: true, force: true });
 		}
 	}, 60_000);
+});
+
+describe("plugin mode", () => {
+	it("claude with the plugin: one plugin allowed, tools normalized", async () => {
+		setup();
+		for (const prefix of ["", "plugin"]) {
+			process.env.FAKE_PREFIX = prefix;
+			const out = await runEval(opts({ caseIds: ["t-case-a"], judge: false }));
+			const [r] = out.results;
+			expect(r?.error).toBeUndefined();
+			expectOkCase(r as CaseResult);
+			expect(r?.skills).toEqual(["houseview:portfolio"]);
+			expect(out.header.plugin).toBe(true);
+		}
+		const [first] = runs();
+		const args = first?.args ?? [];
+		expect(args[args.indexOf("--plugin-dir") + 1]).toBe(pluginDir());
+		expect(args[args.indexOf("--tools") + 1]).toBe("Skill");
+		// the MCP server is the plugin's bundle, not the dev shim
+		expect(first?.mcp).toEqual(bundleCommand());
+		// no Read tool: the skills' reference files come in the system prompt
+		const sp = args[args.indexOf("--append-system-prompt") + 1] ?? "";
+		expect(sp).toContain("评测环境没有读文件的工具");
+		expect(sp).toContain("### backtest/rule-reference.md");
+		expect(sp).toContain(
+			readFileSync(
+				join(pluginDir(), "skills/backtest/rule-reference.md"),
+				"utf8",
+			).trim(),
+		);
+	}, 60_000);
+
+	it("claude with a second plugin is env_leak", async () => {
+		setup();
+		process.env.FAKE_MODE = "plugin2";
+		const out = await runEval(opts({ caseIds: ["t-case-a"], judge: false }));
+		expect(out.results[0]?.status).toBe("env_leak");
+		expect(out.results[0]?.error).toMatch(/other-plugin/);
+	}, 60_000);
+
+	it("claude loading a non-houseview skill is env_leak", async () => {
+		setup();
+		process.env.FAKE_SKILL = "dataviz";
+		const out = await runEval(opts({ caseIds: ["t-case-a"], judge: false }));
+		expect(out.results[0]?.status).toBe("env_leak");
+		expect(out.results[0]?.error).toMatch(/dataviz/);
+	}, 60_000);
+
+	it("header records plugin and pluginSha", async () => {
+		setup();
+		const on = await runEval(opts({ caseIds: ["t-case-a"], judge: false }));
+		expect(on.header.plugin).toBe(true);
+		expect(on.header.pluginSha).toMatch(/^[0-9a-f]{16}$/);
+		expect(on.header.pluginSha).toBe(pluginSha());
+		const off = await runEval(
+			opts({ caseIds: ["t-case-a"], judge: false, plugin: false }),
+		);
+		expect(off.header.plugin).toBe(false);
+		expect(off.header.pluginSha).toBeNull();
+		expect(off.results[0]?.status).toBe("ok");
+		const last = runs().at(-1)?.args ?? [];
+		expect(last).not.toContain("--plugin-dir");
+		expect(last).not.toContain("--append-system-prompt");
+		expect(last[last.indexOf("--tools") + 1]).toBe("");
+	}, 60_000);
+
+	it("codex loads only the houseview skills", async () => {
+		setup();
+		const logged: string[] = [];
+		const out = await runEval(
+			opts({
+				harness: codexHarness(FAKE_CODEX),
+				caseIds: ["t-case-a"],
+				judge: false,
+				log: (l) => logged.push(l),
+			}),
+		);
+		expect(logged[0]).toBe(
+			"codex 评测没有 shell，技能正文通过工作目录的 AGENTS.md 预先提供",
+		);
+		// claude and no-plugin runs print no such banner
+		const quiet: string[] = [];
+		await runEval(
+			opts({
+				harness: codexHarness(FAKE_CODEX),
+				caseIds: ["t-case-a"],
+				judge: false,
+				plugin: false,
+				log: (l) => quiet.push(l),
+			}),
+		);
+		expect(quiet.join("\n")).not.toContain("AGENTS.md");
+		expect(runs().at(-1)?.agentsMd).toBeUndefined();
+		expect(runs().at(-2)?.agentsMd).toContain("## 技能：houseview\n");
+		expect(out.results[0]?.status).toBe("ok");
+		expect(out.header.plugin).toBe(true);
+		const [r] = runs();
+		expect(r?.agentSkills).toEqual(pluginSkillNames());
+		expect(r?.args).not.toContain("skills.include_instructions=false");
+		expect(r?.args).toContain("skills.bundled.enabled=false");
+	}, 60_000);
+
+	it("codex aborts before any case when prompt-input lists another skill", async () => {
+		setup();
+		process.env.FAKE_EXTRA_SKILL = "share";
+		const before = existsSync(join(evalsDir, "results"))
+			? readdirSync(join(evalsDir, "results"))
+			: [];
+		await expect(
+			runEval(opts({ harness: codexHarness(FAKE_CODEX), judge: false })),
+		).rejects.toThrow(/share/);
+		expect(runs()).toEqual([]);
+		const after = existsSync(join(evalsDir, "results"))
+			? readdirSync(join(evalsDir, "results"))
+			: [];
+		expect(after).toEqual(before);
+		// without the plugin the skills check does not run
+		const out = await runEval(
+			opts({
+				harness: codexHarness(FAKE_CODEX),
+				judge: false,
+				plugin: false,
+				caseIds: ["t-case-a"],
+			}),
+		);
+		expect(out.results[0]?.status).toBe("ok");
+		expect(runs().at(-1)?.args).toContain("skills.include_instructions=false");
+	}, 60_000);
+
+	it("a houseview MCP that does not start aborts the run (codex gives no signal, PROBE F8)", async () => {
+		setup();
+		for (const harness of [
+			codexHarness(FAKE_CODEX),
+			claudeHarness(FAKE_CLAUDE),
+		]) {
+			await expect(
+				runEval(
+					opts({
+						harness,
+						judge: false,
+						mcpServer: { command: join(scratch, "no-such-mcp"), args: [] },
+					}),
+				),
+			).rejects.toThrow(/houseview MCP 没启动/);
+		}
+		expect(runs()).toEqual([]);
+	}, 60_000);
+});
+
+describe("total budget", () => {
+	it("a case cut by the total budget is not recorded", async () => {
+		setup();
+		process.env.FAKE_MODE = "over_budget";
+		const logged: string[] = [];
+		const out = await runEval(
+			opts({ maxTotalUsd: 0.3, judge: false, log: (l) => logged.push(l) }),
+		);
+		expect(out.results).toEqual([]);
+		expect(lines(out.file)).toHaveLength(2);
+		expect(out.end.stopped).toBe("max_total_usd");
+		expect(out.end.cutCase).toBe("t-case-a");
+		expect(out.end.totalCostUsd).toBeGreaterThan(0);
+		expect(logged.join("\n")).toContain("t-case-a");
+	}, 60_000);
+
+	it("over_budget within the case's own budget is still recorded", async () => {
+		setup();
+		process.env.FAKE_MODE = "over_budget";
+		const out = await runEval(
+			opts({ maxTotalUsd: 10, judge: false, caseIds: ["t-case-a"] }),
+		);
+		expect(out.results.map((r) => r.status)).toEqual(["over_budget"]);
+		expect(out.end.stopped).toBe("done");
+		expect(out.end.cutCase).toBeUndefined();
+	}, 60_000);
+
+	it("runEval rejects a non-positive maxTotalUsd", async () => {
+		setup();
+		for (const maxTotalUsd of [0, -1, Number.NaN, Number.POSITIVE_INFINITY])
+			await expect(runEval(opts({ maxTotalUsd }))).rejects.toThrow(
+				/maxTotalUsd/,
+			);
+		expect(existsSync(marker)).toBe(false);
+	});
 });

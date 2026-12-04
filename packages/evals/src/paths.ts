@@ -27,3 +27,20 @@ export function shimCommand(): { command: string; args: string[] } {
 		args: [join(root, "packages", "shim", "src", "main.ts")],
 	};
 }
+
+/** The Claude Code / Codex plugin shipped in the repo. */
+export function pluginDir(): string {
+	return join(repoRoot(), "plugin");
+}
+
+/**
+ * The houseview MCP server every eval run uses, with or without the plugin:
+ * the plugin's committed bundle, so evals test what the user installs. Needs
+ * a system `node` >= 22 on the harness PATH. shimCommand() is for unit tests.
+ */
+export function bundleCommand(): { command: string; args: string[] } {
+	return {
+		command: "node",
+		args: [join(pluginDir(), "server", "houseview-mcp.mjs")],
+	};
+}

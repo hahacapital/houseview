@@ -3,6 +3,9 @@
 	"version": "0.0.0",
 	"private": true,
 	"type": "module",
+	"bin": {
+		"houseview": "./bin/houseview"
+	},
 	"dependencies": {
 		"@houseview/core": "workspace:*",
 		"@houseview/evals": "workspace:*",

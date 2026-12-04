@@ -200,9 +200,12 @@ test("bind with /start, then confirm a Codex change with the Telegram button", a
 	expect(readFileSync(join(home, "config", "limits.yaml"), "utf8")).toContain(
 		"monthly_usd: 20",
 	);
-	// the offset moved past every update
-	const lastPoll = calls.filter((c) => c.method === "getUpdates").at(-1);
-	expect(Number(lastPoll?.body.offset)).toBe(nextUpdate);
+	// the offset moved past every update (on the poll after the callback)
+	await until(() =>
+		calls.find(
+			(c) => c.method === "getUpdates" && Number(c.body.offset) === nextUpdate,
+		),
+	);
 }, 30_000);
 
 test("getUpdates errors back off and the loop keeps going", async () => {

@@ -16,7 +16,8 @@ export const READ_TOOLS: readonly ToolSpec[] = [
 	{
 		name: "portfolio_changes",
 		scope: "portfolio",
-		description: "返回两个日期之间每个标的的持仓数量变化和市值变化。",
+		description:
+			"返回两个日期之间每个标的的持仓数量变化和市值变化。每个日期按美东当天 23:59:59 已经知道的数据算；某一天的持仓一般在第二天早上同步后才可见，所以当天的变化会算进下一天的区间。",
 		input: z
 			.object({ from: zIsoDate, to: zIsoDate })
 			.refine((a) => a.from <= a.to, {

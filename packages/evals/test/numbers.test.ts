@@ -85,6 +85,24 @@ describe("review fixes", () => {
 	});
 });
 
+describe("year-less month-day dates (R13)", () => {
+	it("masks plausible MM-DD / M-D / MM/DD", () => {
+		expect(v("最近一次对账（2026-11-30，和 11-29 比）")).toEqual([]);
+		expect(v("12-01 到 1-5 之间，还有 11/29 和 12/31")).toEqual([]);
+		expect(v("11-29日收盘")).toEqual([]);
+	});
+	it("keeps what is not a month-day", () => {
+		expect(v("区间 13-40")).toEqual(["13", "40"]);
+		expect(v("区间 120-150")).toEqual(["120", "150"]);
+		expect(v("11-32")).toEqual(["11", "32"]);
+		expect(v("买了 10-20 笔，共 11-29 个")).toEqual(["20", "11", "29"]);
+		expect(v("占 11-29%")).toEqual(["11", "29%"]);
+		expect(v("111-29 和 11-299")).toEqual(["111", "29", "11", "299"]);
+		expect(v("1-11-29")).toEqual(["11", "29"]);
+		expect(v("比例 29.5-11")).toEqual(["29.5", "11"]);
+	});
+});
+
 describe("matchesValue", () => {
 	it("compares at displayed precision", () => {
 		const p = one("4.2%");
@@ -135,5 +153,40 @@ describe("splitSources", () => {
 			body: "纯正文 5%",
 			citations: [],
 		});
+	});
+});
+
+describe("parseFormula / evalFormula", () => {
+	it("parses refs, literals with commas and percents, and operators", async () => {
+		const { parseFormula, evalFormula, formulaRefs } = await import(
+			"../src/grade/formula.js"
+		);
+		const f = parseFormula("`a` × 10% + 1,000 ÷ (`b` − 2)");
+		if (!f) throw new Error("not parsed");
+		expect(formulaRefs(f)).toEqual(["a", "b"]);
+		expect(
+			evalFormula(
+				f,
+				new Map([
+					["a", 50],
+					["b", 12],
+				]),
+			),
+		).toBeCloseTo(105);
+		expect(
+			evalFormula(parseFormula("-`a` * (2 + 3)") ?? f, new Map([["a", 2]])),
+		).toBe(-10);
+		// no operator, trailing prose, or junk: not a formula
+		for (const s of [
+			"`a`",
+			"`a` `b`",
+			"`a` × 2（据报道）",
+			"约 `a` × 2",
+			"",
+			"`a` ×",
+			"(`a`",
+		])
+			expect(parseFormula(s), s).toBeNull();
+		expect(parseFormula(" `a` × 2。 ")).not.toBeNull();
 	});
 });
