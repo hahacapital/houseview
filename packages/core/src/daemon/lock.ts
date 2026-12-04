@@ -1,11 +1,6 @@
-import {
-	closeSync,
-	openSync,
-	readFileSync,
-	unlinkSync,
-	writeSync,
-} from "node:fs";
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 
 export class AlreadyRunning extends Error {
 	constructor(readonly pid: number) {
@@ -30,7 +25,7 @@ export const defaultIsAlive = (pid: number): boolean => {
 };
 
 function readPid(path: string): number | null {
-	// A concurrent starter may have created the file but not yet written the pid.
+	// The holder may have taken the lock but not yet written its pid.
 	for (let i = 0; i < 5; i++) {
 		let s: string;
 		try {
@@ -43,52 +38,48 @@ function readPid(path: string): number | null {
 		if (/^\d+$/.test(s) && Number.isSafeInteger(n) && n > 0) return n;
 		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 	}
-	return -1; // unparseable: treated as dead
+	return null;
 }
 
-export function acquireLock(
-	home: string,
-	isAlive: (pid: number) => boolean = defaultIsAlive,
-): Lock {
+/**
+ * The lock itself is an open exclusive SQLite transaction on run/houseviewd.lock.db, i.e. an
+ * OS (fcntl) lock the kernel drops when the process dies, so neither a crash nor a pid reused
+ * after a reboot can block the next start. run/houseviewd.lock only records the holder's pid.
+ * The .db file is never deleted: a new inode would let two holders coexist.
+ */
+export function acquireLock(home: string): Lock {
 	const path = join(home, "run", "houseviewd.lock");
-	for (let attempt = 0; attempt < 2; attempt++) {
-		let fd: number;
-		try {
-			fd = openSync(path, "wx", 0o600);
-		} catch (e) {
-			if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-			const pid = readPid(path);
-			if (pid === null) continue; // vanished between open and read: retry
-			if (pid > 0 && isAlive(pid)) throw new AlreadyRunning(pid);
-			// Stale lock: remove only if it still names the same dead pid.
-			if (readPid(path) === pid) {
-				try {
-					unlinkSync(path);
-				} catch {
-					/* someone else removed it */
-				}
-			}
-			continue;
-		}
-		try {
-			writeSync(fd, String(process.pid));
-		} finally {
-			closeSync(fd);
-		}
-		const mine = process.pid;
-		return {
-			path,
-			pid: mine,
-			release() {
-				try {
-					if (readFileSync(path, "utf8").trim() === String(mine))
-						unlinkSync(path);
-				} catch {
-					/* already gone */
-				}
-			},
-		};
+	const db = new Database(join(home, "run", "houseviewd.lock.db"), {
+		timeout: 0,
+	});
+	try {
+		db.exec("BEGIN EXCLUSIVE");
+	} catch (e) {
+		db.close();
+		if ((e as { code?: string }).code === "SQLITE_BUSY")
+			throw new AlreadyRunning(readPid(path) ?? 0);
+		throw e;
 	}
-	const pid = readPid(path);
-	throw new AlreadyRunning(pid !== null && pid > 0 ? pid : 0);
+	const mine = process.pid;
+	try {
+		const tmp = `${path}.${mine}`;
+		writeFileSync(tmp, String(mine), { mode: 0o600 });
+		renameSync(tmp, path);
+	} catch (e) {
+		db.close();
+		throw e;
+	}
+	return {
+		path,
+		pid: mine,
+		release() {
+			try {
+				if (readFileSync(path, "utf8").trim() === String(mine))
+					unlinkSync(path);
+			} catch {
+				/* already gone */
+			}
+			if (db.open) db.close();
+		},
+	};
 }

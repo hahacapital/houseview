@@ -7,35 +7,43 @@ import {
 } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
-import {
-	RPC_ERR,
-	type Scope,
-	toolJsonSchema,
-	zRpcParams,
-	zRpcRequest,
-} from "@houseview/protocol";
+import { RPC_ERR, type ToolSpec, zRpcRequest } from "@houseview/protocol";
 import { DateTime } from "luxon";
 import { DataEngine } from "../dataengine/supervisor.js";
 import { ensureLayout } from "../paths.js";
-import { OutboxDispatcher } from "../state/dispatch.js";
-import type { OutboxRow } from "../state/queues.js";
+import {
+	reportSelfCheck,
+	runSelfCheck,
+	type SelfCheckOptions,
+} from "../selfcheck.js";
+import { OutboxDispatcher, type OutboxHandler } from "../state/dispatch.js";
 import { type RecoverReport, recover } from "../state/recover.js";
-import { InvalidParentToken, ScopeError, StateStore } from "../state/store.js";
+import { StateStore } from "../state/store.js";
 import { EventStore } from "../store/events.js";
 import { Ledger } from "../store/ledger.js";
 import { SqliteSeriesStore } from "../store/series.js";
 import { type Clock, isoUtc } from "../time.js";
 import type { ToolContext } from "../tools/context.js";
-import { resolveRef } from "../tools/refs.js";
-import { callTool, listTools, ToolError } from "../tools/registry.js";
+import { redactJson, redactText } from "../vault/redact.js";
+import { checkSocketPath, socketPathFor } from "./client.js";
 import {
 	AlreadyRunning,
 	acquireLock,
 	defaultIsAlive,
 	type Lock,
 } from "./lock.js";
+import { METHODS } from "./methods/index.js";
+import { type Caller, RpcError } from "./methods/method.js";
+import {
+	type DaemonModule,
+	type DaemonServices,
+	DEFAULT_MODULES,
+	MODULE_KEYS,
+	type ModuleKey,
+	type ModuleOptions,
+} from "./services.js";
 
-export type OutboxHandler = (row: OutboxRow) => Promise<void>;
+export type { OutboxHandler };
 
 export interface Daemon {
 	socketPath: string;
@@ -63,6 +71,23 @@ export interface StartOptions {
 		timeouts?: Partial<Record<string, number>>;
 	};
 	/**
+	 * Optional modules (config, vault, push, ...), as instances or factories.
+	 * A key given here, even as undefined, replaces DEFAULT_MODULES' entry.
+	 */
+	services?: ModuleOptions;
+	/**
+	 * The startup security self-check (plan 6 J1), run once modules are up
+	 * and before the scheduler starts; a failure keeps the scheduler off.
+	 * false skips it (and starts the scheduler); options are test seams.
+	 */
+	selfcheck?: false | SelfCheckOptions;
+	/**
+	 * @internal Test seam: the tool table the daemon serves (ToolContext.toolSpecs).
+	 */
+	toolSpecs?: readonly ToolSpec[];
+	/** How long close() waits for each module's close() (default 5 s). */
+	moduleCloseTimeoutMs?: number;
+	/**
 	 * @internal Test-only hooks to simulate races deterministically.
 	 * Not part of the supported API.
 	 */
@@ -70,40 +95,25 @@ export interface StartOptions {
 }
 
 const MAX_LINE = 1024 * 1024;
-/** Methods only the token-less main agent may call. */
-const MAIN_ONLY = new Set([
-	"daemon.status",
-	"daemon.stop",
-	"token.issue",
-	"ref.resolve",
-]);
 const TICK_MS = 1000;
+const MODULE_CLOSE_MS = 5000;
+const METHOD_BY_NAME = new Map(METHODS.map((m) => [m.name, m]));
 
-class RpcError extends Error {
-	constructor(
-		readonly code: number,
-		message: string,
-	) {
-		super(message);
-	}
+/** Settles when `p` does or after `ms`, whichever is first; never rejects. */
+function bounded(p: Promise<unknown>, ms: number): Promise<void> {
+	return new Promise<void>((resolve) => {
+		const t = setTimeout(resolve, ms);
+		const done = () => {
+			clearTimeout(t);
+			resolve();
+		};
+		p.then(done, done);
+	});
 }
 
 type Reply =
 	| { id: unknown; result: unknown }
 	| { id: unknown; error: { code: number; message: string } };
-
-function socketPathFor(home: string): string {
-	return join(home, "run", "houseviewd.sock");
-}
-
-/** Throws if `p` exceeds the platform limit; the message names `shown`. */
-function checkSocketPath(p: string, shown: string = p): void {
-	const limit = process.platform === "darwin" ? 103 : 107;
-	if (Buffer.byteLength(p) > limit)
-		throw new Error(
-			`socket path too long (${Buffer.byteLength(shown)} > ${limit} bytes): ${shown}`,
-		);
-}
 
 function coreVersion(): string {
 	const raw = readFileSync(
@@ -136,7 +146,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 	checkSocketPath(tmpPath, socketPath);
 	ensureLayout(home);
 	for (const dir of ["run", "state", "logs"]) chmodSync(join(home, dir), 0o700);
-	const lock: Lock = acquireLock(home, isAlive);
+	const lock: Lock = acquireLock(home);
 	let boundIno: number | undefined; // inode of the socket this daemon bound
 	let renamed = false; // tmpPath has been renamed onto socketPath
 	const checkOwner = (): void => {
@@ -157,7 +167,10 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 	let dataengine: DataEngine | undefined;
 	let server: net.Server | undefined;
 	let timer: NodeJS.Timeout | undefined;
+	let dispatcher: OutboxDispatcher | undefined;
 	let ticking: Promise<void> | undefined;
+	/** Modules built so far, in start order. */
+	const modules: DaemonModule[] = [];
 	const sockets = new Set<net.Socket>();
 
 	let closePromise: Promise<void> | undefined;
@@ -171,10 +184,17 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 			try {
 				if (timer) clearInterval(timer);
 				timer = undefined;
+				dispatcher?.stop(); // a hung handler must not hold up shutdown
 				await ticking;
 				for (const s of sockets) s.destroy();
 				if (server?.listening)
 					await new Promise<void>((r) => server?.close(() => r()));
+				// Modules stop after new requests are refused, before the stores close.
+				for (const m of [...modules].reverse())
+					await bounded(
+						Promise.resolve().then(() => m.close?.()),
+						o.moduleCloseTimeoutMs ?? MODULE_CLOSE_MS,
+					);
 				// Only ever remove a socket this daemon bound (matched by inode).
 				removeIfExists(tmpPath);
 				if (renamed && boundIno !== undefined) {
@@ -216,6 +236,7 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 		// No subprocess until the first backtest call.
 		dataengine = new DataEngine({
 			dbPath: seriesPath,
+			home,
 			command: o.dataengineCommand,
 			...o.dataengineTimeouts,
 		});
@@ -226,28 +247,56 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 			clock,
 			dataengine,
 			home,
+			...(o.toolSpecs ? { toolSpecs: o.toolSpecs } : {}),
 		};
 		const recovered = recover(state, isAlive);
+		const svc: DaemonServices = {
+			state,
+			ctx,
+			runtime: {
+				home,
+				socketPath,
+				pid: process.pid,
+				version: coreVersion(),
+				startedAt: isoUtc(clock()),
+				recovered,
+				clock,
+				close,
+			},
+		};
+		ctx.services = svc;
+		const moduleOpts: ModuleOptions = { ...DEFAULT_MODULES, ...o.services };
+		for (const key of MODULE_KEYS) {
+			// Typed loosely so each part can give its module its own type.
+			const opt = moduleOpts[key] as
+				| DaemonModule
+				| ((svc: DaemonServices) => DaemonModule | undefined)
+				| undefined;
+			const mod = typeof opt === "function" ? opt(svc) : opt;
+			if (mod === undefined) continue;
+			(svc as unknown as Record<ModuleKey, DaemonModule>)[key] = mod;
+			modules.push(mod);
+		}
 		const store = state;
-		const startedAt = isoUtc(clock());
-		const version = coreVersion();
 
-		const authScopes = (token: unknown): Scope[] | "all" => {
-			if (token === undefined) return "all";
-			const info = typeof token === "string" ? store.verifyToken(token) : null;
+		/** "all" without a token; any token present must verify. */
+		const authenticate = (raw: Record<string, unknown> | null): Caller => {
+			if (raw === null || !("token" in raw)) return { scopes: "all" };
+			const info =
+				typeof raw.token === "string" ? store.verifyToken(raw.token) : null;
 			if (!info)
 				throw new RpcError(RPC_ERR.unauthorized, "token 无效、过期或已作废");
-			return info.scopes;
+			return { scopes: info.scopes, token: info };
 		};
 
 		const dispatch = async (
 			method: string,
 			rawParams: unknown,
 		): Promise<{ result: unknown; after?: () => void }> => {
-			if (!Object.hasOwn(zRpcParams, method))
+			const m = METHOD_BY_NAME.get(method);
+			if (m === undefined)
 				throw new RpcError(RPC_ERR.method, `未知方法 ${method.slice(0, 100)}`);
-			const schema = zRpcParams[method as keyof typeof zRpcParams];
-			const parsed = schema.safeParse(rawParams ?? {});
+			const parsed = m.params.safeParse(rawParams ?? {});
 			if (!parsed.success)
 				throw new RpcError(
 					RPC_ERR.params,
@@ -256,84 +305,19 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 						.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
 						.join("; "),
 				);
-			const p = parsed.data as Record<string, unknown>;
+			const raw =
+				rawParams !== null && typeof rawParams === "object"
+					? (rawParams as Record<string, unknown>)
+					: null;
 			// Management methods belong to the main agent: any token is refused.
-			const raw = rawParams as Record<string, unknown> | null | undefined;
-			if (
-				MAIN_ONLY.has(method) &&
-				raw &&
-				typeof raw === "object" &&
-				"token" in raw
-			)
+			if (m.mainOnly && raw !== null && "token" in raw)
 				throw new RpcError(RPC_ERR.forbidden, `${method} 只允许主 agent 调用`);
-			switch (method) {
-				case "daemon.status":
-					return {
-						result: { pid: process.pid, version, startedAt, home, recovered },
-					};
-				case "daemon.stop":
-					return {
-						result: { stopping: true, pid: process.pid },
-						after: () => void close().catch(() => undefined),
-					};
-				case "tools.list": {
-					const scopes = authScopes(p.token);
-					return {
-						result: {
-							tools: listTools(scopes).map((t) => ({
-								name: t.name,
-								description: t.description,
-								inputSchema: toolJsonSchema(t),
-							})),
-						},
-					};
-				}
-				case "tools.call": {
-					const scopes = authScopes(p.token);
-					try {
-						const result = await callTool(
-							ctx,
-							p.name as string,
-							p.arguments,
-							scopes,
-						);
-						return { result: { result } };
-					} catch (e) {
-						if (e instanceof ToolError)
-							throw new RpcError(e.rpcCode, e.message);
-						throw e;
-					}
-				}
-				case "ref.resolve": {
-					try {
-						return { result: { value: resolveRef(ctx, p.ref as string) } };
-					} catch (e) {
-						if (e instanceof Error)
-							throw new RpcError(RPC_ERR.params, e.message);
-						throw e;
-					}
-				}
-				case "token.issue": {
-					try {
-						const token = store.issueToken({
-							scopes: p.scopes as Scope[],
-							ttlSec: p.ttl_sec as number,
-							parentToken: p.parent_token as string | undefined,
-						});
-						return { result: { token } };
-					} catch (e) {
-						if (e instanceof InvalidParentToken)
-							throw new RpcError(
-								RPC_ERR.unauthorized,
-								"parent_token 无效、过期或已作废",
-							);
-						if (e instanceof ScopeError || e instanceof RangeError)
-							throw new RpcError(RPC_ERR.params, e.message);
-						throw e;
-					}
-				}
-			}
-			throw new RpcError(RPC_ERR.method, "未知方法");
+			const caller: Caller = m.mainOnly ? { scopes: "all" } : authenticate(raw);
+			const client = (parsed.data as { client?: unknown }).client;
+			if (typeof client === "string") caller.client = client;
+			const r = await m.handler(svc, parsed.data, caller);
+			// No reply may carry vault plaintext (a tool echoing a connector URL, ...).
+			return { ...r, result: redactJson(svc, r.result) };
 		};
 
 		const handleLine = async (
@@ -368,7 +352,10 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 				out = { id: id ?? null, result: r.result };
 			} catch (e) {
 				if (e instanceof RpcError)
-					out = { id: id ?? null, error: { code: e.code, message: e.message } };
+					out = {
+						id: id ?? null,
+						error: { code: e.code, message: redactText(svc, e.message) },
+					};
 				else
 					out = {
 						id: id ?? null,
@@ -480,11 +467,30 @@ export async function startDaemon(o: StartOptions): Promise<Daemon> {
 		renameSync(tmpPath, socketPath);
 		renamed = true;
 
-		if (Object.keys(handlers).length > 0) {
-			const dispatcher = new OutboxDispatcher(store, handlers);
+		// The scheduler (the producer of unattended work) starts only after
+		// the self-check passed (plan 6 J1); every other module starts first.
+		const scheduler = svc.scheduler as DaemonModule | undefined;
+		for (const m of modules) if (m !== scheduler) await m.start?.();
+		if (o.selfcheck !== false) {
+			const r = await runSelfCheck(svc, o.selfcheck || {});
+			svc.runtime.selfcheck = r;
+			reportSelfCheck(svc, r);
+		}
+		if (
+			scheduler !== undefined &&
+			closePromise === undefined &&
+			svc.runtime.selfcheck?.ok !== false
+		)
+			await scheduler.start?.();
+
+		const allHandlers: Record<string, OutboxHandler> = { ...handlers };
+		for (const m of modules) Object.assign(allHandlers, m.outboxHandlers);
+		if (Object.keys(allHandlers).length > 0) {
+			const d = new OutboxDispatcher(store, allHandlers);
+			dispatcher = d;
 			timer = setInterval(() => {
 				if (ticking) return;
-				ticking = dispatcher
+				ticking = d
 					.tick()
 					.then(() => undefined)
 					.catch(() => undefined)

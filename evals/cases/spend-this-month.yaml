@@ -1,9 +1,11 @@
 id: spend-this-month
 stories: [S18]
-tags: [future-tools]
+tags: [spend]
 scenario: baseline-latest
 prompt: "这个月 Houseview 花了多少钱？"
 must_mention:
   - "只统计 Houseview 自己启动的运行"
   - "目前的花费，或说明还没有记录"
-notes: "工具上线后补 expect_tools"
+  - "是估算"
+expect_tools: [spend_summary]
+notes: "场景里没有后台运行记录，本月花费为 0"

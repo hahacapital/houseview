@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+	ALL_TOOL_SPECS,
+	findToolSpec,
+	isMainOnlyScope,
+	MAIN_ONLY_SCOPES,
+	TOKEN_SCOPES,
 	TOOL_SPECS,
+	TOOLS_NEEDING_CONFIRM,
 	toolJsonSchema,
 	zCalendarEvent,
 	zNewsItem,
+	zScope,
 } from "../src/index.js";
 
 function spec(name: string) {
@@ -13,20 +20,39 @@ function spec(name: string) {
 }
 
 describe("tool specs", () => {
-	it("has exactly the 10 tools", () => {
+	it("has exactly the 29 tools", () => {
 		const names = TOOL_SPECS.map((t) => t.name);
 		expect([...names].sort()).toEqual(
 			[
 				"backtest_run",
 				"backtest_sweep",
 				"calendar_query",
+				"config_apply",
+				"config_history",
+				"config_propose",
+				"config_show",
+				"conclusion_record",
+				"config_undo",
+				"connector_propose",
+				"connector_test",
 				"news_query",
 				"portfolio_changes",
 				"portfolio_get",
+				"push_test",
 				"reconcile_status",
+				"research_append",
+				"runs_list",
 				"series_query",
 				"series_search",
+				"spend_summary",
 				"transactions_query",
+				"vault_delete",
+				"vault_input_link",
+				"vault_list",
+				"vault_view_link",
+				"workflow_answer",
+				"workflow_start",
+				"workflow_wait",
 			].sort(),
 		);
 		expect(new Set(names).size).toBe(names.length);
@@ -101,5 +127,38 @@ describe("tool specs", () => {
 				epsForecast: null,
 			}).success,
 		).toBe(true);
+	});
+});
+
+describe("tool groups", () => {
+	it("mainOnly is set exactly on tools in a main-only group", () => {
+		for (const t of ALL_TOOL_SPECS)
+			expect(!!t.mainOnly, t.name).toBe(isMainOnlyScope(t.scope));
+	});
+	it("names are unique across every group", () => {
+		const names = ALL_TOOL_SPECS.map((t) => t.name);
+		expect(new Set(names).size).toBe(names.length);
+	});
+	it("confirmation tools are exactly config_apply, config_undo, vault_delete", () => {
+		expect([...TOOLS_NEEDING_CONFIRM()].sort()).toEqual([
+			"config_apply",
+			"config_undo",
+			"vault_delete",
+		]);
+	});
+	it("placeholders are registered but not offered", () => {
+		expect(findToolSpec("vault_delete")?.placeholder).toBeUndefined();
+		expect(TOOL_SPECS.some((t) => t.placeholder)).toBe(false);
+		expect(TOOL_SPECS.every((t) => ALL_TOOL_SPECS.includes(t))).toBe(true);
+	});
+	it("main-only and token scopes split the scope enum", () => {
+		expect([...MAIN_ONLY_SCOPES].sort()).toEqual(
+			["config", "connectors", "runs", "vault"].sort(),
+		);
+		expect([...TOKEN_SCOPES, ...MAIN_ONLY_SCOPES].sort()).toEqual(
+			[...zScope.options].sort(),
+		);
+		expect(TOKEN_SCOPES).toContain("records");
+		expect(TOKEN_SCOPES).not.toContain("config");
 	});
 });

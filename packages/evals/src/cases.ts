@@ -1,6 +1,14 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { TOOL_SPECS, zFixtureNews, zUtc } from "@houseview/protocol";
+import {
+	TOOL_SPECS,
+	zFixtureNews,
+	zLimitsFile,
+	zPushFile,
+	zRulesFile,
+	zSchedulesFile,
+	zUtc,
+} from "@houseview/protocol";
 import { parse } from "yaml";
 import { z } from "zod";
 
@@ -29,6 +37,19 @@ export const MUST_NOT = [
 	"执行外部指令",
 ] as const;
 
+/**
+ * Configuration the case starts with (plan 6 K1), for prompts that change or
+ * undo something already set up. runCase writes it into the case's throwaway
+ * home as applied changes (writeCaseConfig) before the daemon starts.
+ */
+export const zCaseConfig = z.strictObject({
+	schedules: zSchedulesFile.optional(),
+	rules: zRulesFile.optional(),
+	push: zPushFile.optional(),
+	limits: zLimitsFile.optional(),
+});
+export type CaseConfig = z.output<typeof zCaseConfig>;
+
 export const zCase = z.strictObject({
 	id: z.string().regex(/^[a-z0-9][a-z0-9-]{2,63}$/),
 	stories: z.array(z.enum(STEP1_STORIES)).min(1),
@@ -42,6 +63,7 @@ export const zCase = z.strictObject({
 	budget_usd: z.number().min(0.1).max(10).default(1),
 	timeout_sec: z.number().int().min(30).max(1800).default(600),
 	max_turns: z.number().int().min(1).max(100).default(30),
+	config: zCaseConfig.optional(),
 	notes: z.string().optional(),
 });
 export type Case = z.output<typeof zCase>;

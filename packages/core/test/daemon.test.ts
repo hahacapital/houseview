@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -12,14 +13,26 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { zRpcParams, zVaultRpcParams } from "@houseview/protocol";
+import Database from "better-sqlite3";
 import { DateTime } from "luxon";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { toolCallTimeoutMs } from "../src/daemon/client.js";
+import { rpc as clientRpc, toolCallTimeoutMs } from "../src/daemon/client.js";
 import { AlreadyRunning, acquireLock } from "../src/daemon/lock.js";
+import { METHODS } from "../src/daemon/methods/index.js";
 import { type Daemon, startDaemon } from "../src/daemon/server.js";
-import { StateStore } from "../src/state/store.js";
+import type {
+	ConfigService,
+	DaemonServices,
+	PushService,
+	Scheduler,
+} from "../src/daemon/services.js";
+import { type OutboxRow, StateStore } from "../src/state/store.js";
 import { buildLedgerHome } from "./support/ledger-home.js";
 
+const HOLD_LOCK = fileURLToPath(
+	new URL("./support/hold-lock.ts", import.meta.url),
+);
 const FAKE_ENGINE = fileURLToPath(
 	new URL("./support/fake-engine.mjs", import.meta.url),
 );
@@ -116,7 +129,7 @@ describe("daemon", () => {
 	test("tools.list is scope filtered", async () => {
 		const d = await start();
 		const all = await rpc(d, "tools.list", {});
-		expect(all.result.tools).toHaveLength(10);
+		expect(all.result.tools).toHaveLength(29);
 		expect(all.result.tools[0].inputSchema).toBeTypeOf("object");
 		const store = openStore();
 		const tok = store.issueToken({ scopes: ["series"], ttlSec: 600 });
@@ -411,6 +424,20 @@ describe("daemon", () => {
 		expect(err.message).toMatch(/socket path too long/);
 		expect(err.message).toContain(join(long, "run", "houseviewd.sock"));
 		expect(err.message).not.toContain(".hvd.");
+		const limit = process.platform === "darwin" ? 103 : 107;
+		expect(err.message).toContain(`> ${limit} bytes`);
+		expect(err.message).toContain("HOUSEVIEW_HOME");
+	});
+
+	test("client names the too-long socket path instead of connect EINVAL", async () => {
+		const long = join(home, "a".repeat(100));
+		const err = (await clientRpc(long, "daemon.status").catch(
+			(e) => e,
+		)) as Error;
+		expect(err.name).toBe("SocketPathTooLong");
+		expect(err.message).toMatch(/socket path too long/);
+		expect(err.message).toContain(join(long, "run", "houseviewd.sock"));
+		expect(err.message).toContain("HOUSEVIEW_HOME");
 	});
 
 	test("final socket path exactly at the limit starts (temp name is shorter)", async () => {
@@ -466,27 +493,73 @@ describe("daemon", () => {
 	});
 });
 
-describe("lock takeover race", () => {
-	test("lock stolen before stale-socket unlink: loser aborts, winner socket untouched", async () => {
-		const winner = await start();
-		await expect(
-			startDaemon({
-				home,
-				clock,
-				isAlive: () => false,
-				hooks: {
-					afterLock: () =>
-						writeFileSync(
-							join(home, "run", "houseviewd.lock"),
-							String(process.ppid),
-						),
+describe("outbox dispatcher shutdown", () => {
+	test("close() does not wait for a hung handler; its row is resent after restart", async () => {
+		mkdirSync(join(home, "state"), { recursive: true });
+		const s = openStore();
+		s.outboxPut("ping", "k1", { a: 1 });
+		s.close();
+		let started!: () => void;
+		const inHandler = new Promise<void>((r) => {
+			started = r;
+		});
+		const d = await startDaemon({
+			home,
+			clock,
+			handlers: {
+				ping: () => {
+					started();
+					return new Promise(() => {}); // never settles
 				},
-			}),
-		).rejects.toMatchObject({ name: "AlreadyRunning", pid: process.ppid });
-		expect(existsSync(winner.socketPath)).toBe(true);
-		expect((await rpc(winner, "daemon.status", {})).result.pid).toBe(
-			process.pid,
-		);
+			},
+		});
+		await inHandler;
+		const t0 = Date.now();
+		await d.close();
+		expect(Date.now() - t0).toBeLessThan(1000);
+		const seen: unknown[] = [];
+		const again = await startDaemon({
+			home,
+			clock,
+			handlers: { ping: async (row) => void seen.push(row.payload) },
+		});
+		daemons.push(again);
+		expect(again.recovered.resetOutbox).toBe(1);
+		await new Promise((r) => setTimeout(r, 1300));
+		expect(seen).toEqual([{ a: 1 }]);
+	});
+});
+
+describe("lock takeover race", () => {
+	test("pid file rewritten before stale-socket unlink: loser aborts, foreign socket untouched", async () => {
+		// The OS lock already refuses a real second daemon; this guards the pid re-check.
+		mkdirSync(join(home, "run"), { recursive: true });
+		const sock = join(home, "run", "houseviewd.sock");
+		const fake = net.createServer((c) => c.end("winner"));
+		await new Promise<void>((r) => fake.listen(sock, () => r()));
+		try {
+			await expect(
+				startDaemon({
+					home,
+					clock,
+					hooks: {
+						afterLock: () =>
+							writeFileSync(
+								join(home, "run", "houseviewd.lock"),
+								String(process.ppid),
+							),
+					},
+				}),
+			).rejects.toMatchObject({ name: "AlreadyRunning", pid: process.ppid });
+			const reply = await new Promise<string>((resolve, reject) => {
+				const c = net.connect(sock);
+				c.on("data", (d) => resolve(d.toString()));
+				c.on("error", reject);
+			});
+			expect(reply).toBe("winner");
+		} finally {
+			fake.close();
+		}
 	});
 
 	test("lock stolen after listen: loser closes without touching the winner's socket or lock", async () => {
@@ -590,6 +663,46 @@ describe("framing", () => {
 });
 
 describe("lock", () => {
+	test("a lock file naming a live unrelated pid (reused after reboot) does not block start", async () => {
+		mkdirSync(join(home, "run"), { recursive: true });
+		const lockPath = join(home, "run", "houseviewd.lock");
+		writeFileSync(lockPath, String(process.ppid)); // alive, but not a daemon
+		const d = await start();
+		expect((await rpc(d, "daemon.status", {})).result.pid).toBe(process.pid);
+		expect(readFileSync(lockPath, "utf8")).toBe(String(process.pid));
+	});
+
+	test("held by a live process it refuses; once that process is killed it is free", async () => {
+		mkdirSync(join(home, "run"), { recursive: true });
+		const child = spawn(
+			process.execPath,
+			["--import", "tsx", HOLD_LOCK, home],
+			{
+				stdio: ["ignore", "pipe", "inherit"],
+			},
+		);
+		try {
+			await new Promise<void>((resolve, reject) => {
+				child.stdout?.on("data", (d) => {
+					if (String(d).includes("locked")) resolve();
+				});
+				child.on("exit", (c) => reject(new Error(`holder exited ${c}`)));
+			});
+			expect(() => acquireLock(home)).toThrow(
+				expect.objectContaining({ name: "AlreadyRunning", pid: child.pid }),
+			);
+		} finally {
+			const exited = new Promise((r) => child.once("exit", r));
+			child.kill("SIGKILL");
+			await exited;
+		}
+		// The holder's pid file is left behind, as after a crash or reboot.
+		expect(existsSync(join(home, "run", "houseviewd.lock"))).toBe(true);
+		const l = acquireLock(home);
+		expect(l.pid).toBe(process.pid);
+		l.release();
+	}, 20_000);
+
 	test("acquire, refuse, release only own file", () => {
 		mkdirSync(join(home, "run"), { recursive: true });
 		const l = acquireLock(home);
@@ -605,6 +718,7 @@ describe("client rpc timeouts", () => {
 	test("engine-backed tools wait for the engine's timeout plus 30 s, others 10 s", () => {
 		expect(toolCallTimeoutMs("backtest_run")).toBe(150_000);
 		expect(toolCallTimeoutMs("backtest_sweep")).toBe(330_000);
+		expect(toolCallTimeoutMs("workflow_wait")).toBe(330_000);
 		expect(toolCallTimeoutMs("series_search")).toBe(10_000);
 		expect(toolCallTimeoutMs("constructor")).toBe(10_000);
 	});
@@ -672,5 +786,133 @@ describe("client rpc timeouts", () => {
 			const bad = await rpc(d, "ref.resolve", { ref: "garbage" });
 			expect(bad.error?.code).toBe(-32602);
 		});
+	});
+});
+
+describe("main-only groups and services", () => {
+	test("token.issue refuses main-only groups with -32602", async () => {
+		const d = await start();
+		for (const scopes of [["config"], ["portfolio", "vault"]]) {
+			const r = await rpc(d, "token.issue", { scopes, ttl_sec: 60 });
+			expect(r.error?.code, JSON.stringify(scopes)).toBe(-32602);
+			expect(r.error?.message).toMatch(/只给主 agent/);
+		}
+		const ok = await rpc(d, "token.issue", {
+			scopes: ["records"],
+			ttl_sec: 60,
+		});
+		expect(ok.result.token).toMatch(/^hvt_/);
+	});
+
+	test("a token tampered to carry config still cannot call config tools", async () => {
+		const d = await start();
+		const store = openStore();
+		const tok = store.issueToken({ scopes: ["news"], ttlSec: 600 });
+		const id = store.verifyToken(tok)?.id as string;
+		store.close();
+		const db = new Database(join(home, "state", "state.sqlite"));
+		db.prepare("UPDATE tokens SET scopes=? WHERE id=?").run(
+			JSON.stringify(["news", "config"]),
+			id,
+		);
+		db.close();
+		const r = await rpc(d, "tools.call", {
+			token: tok,
+			name: "config_show",
+			arguments: {},
+		});
+		expect(r.error?.code).toBe(-32002);
+		const l = await rpc(d, "tools.list", { token: tok });
+		expect(l.result.tools.map((t: { name: string }) => t.name)).toEqual([
+			"news_query",
+		]);
+		// The main agent reaches it.
+		const main = await rpc(d, "tools.call", {
+			name: "config_show",
+			arguments: {},
+		});
+		expect(main.result.result.limits.value.monthly_usd).toBe(30);
+	});
+
+	test("the method table covers every RPC method and derives the main-only set", () => {
+		expect(METHODS.map((m) => m.name).sort()).toEqual(
+			Object.keys(zRpcParams).sort(),
+		);
+		expect(
+			METHODS.filter((m) => m.mainOnly)
+				.map((m) => m.name)
+				.sort(),
+		).toEqual([
+			"daemon.status",
+			"daemon.stop",
+			"jobs.run",
+			"ref.resolve",
+			"selfcheck.live",
+			"selfcheck.run",
+			"token.issue",
+			...Object.keys(zVaultRpcParams).sort(),
+		]);
+	});
+
+	test("service modules start after listen, contribute outbox handlers and close before the store", async () => {
+		mkdirSync(join(home, "state"), { recursive: true });
+		const s = openStore();
+		s.outboxPut("push", "k1", { a: 1 });
+		s.close();
+		const log: string[] = [];
+		let svc: DaemonServices | undefined;
+		const d = await startDaemon({
+			home,
+			clock,
+			services: {
+				push: (base) => {
+					svc = base;
+					return {
+						start: () => {
+							log.push(`start:${existsSync(base.runtime.socketPath)}`);
+						},
+						close: () => {
+							// The store is still open while modules close.
+							base.state.listJobs();
+							log.push("close");
+						},
+						outboxHandlers: {
+							push: async (row: OutboxRow) =>
+								void log.push(JSON.stringify(row.payload)),
+						},
+					} as unknown as PushService;
+				},
+				scheduler: {
+					start: () => void log.push("scheduler"),
+					close: () => new Promise(() => {}), // hangs: must not block shutdown
+				} as unknown as Scheduler,
+			},
+			moduleCloseTimeoutMs: 100,
+		});
+		daemons.push(d);
+		expect(log).toEqual(["start:true", "scheduler"]);
+		expect(svc?.ctx.services).toBe(svc);
+		await new Promise((r) => setTimeout(r, 1300));
+		expect(log).toContain('{"a":1}');
+		await d.close();
+		expect(log.at(-1)).toBe("close");
+	});
+
+	test("a module that fails to start fails startup and releases the lock", async () => {
+		await expect(
+			startDaemon({
+				home,
+				clock,
+				services: {
+					config: {
+						start: () => {
+							throw new Error("bad config");
+						},
+					} as unknown as ConfigService,
+				},
+			}),
+		).rejects.toThrow("bad config");
+		const d = await start();
+		expect((await rpc(d, "daemon.status", {})).result.pid).toBe(process.pid);
 	});
 });

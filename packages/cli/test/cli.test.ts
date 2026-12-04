@@ -7,7 +7,10 @@ import {
 	EventStore,
 	PartialFetchError,
 	SqliteSeriesStore,
+	StateStore,
+	startDaemon,
 } from "@houseview/core";
+import { DateTime } from "luxon";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { run } from "../src/main.js";
 
@@ -123,9 +126,9 @@ test("mock sync reports sync and reconcile", async () => {
 		"no_baseline",
 		"no_baseline",
 	]);
-	expect(existsSync(join(home, "ledger", "positions", "2025-12-04.json"))).toBe(
-		true,
-	);
+	expect(
+		existsSync(join(home, "ledger", "positions", "2025-12-04.jsonl")),
+	).toBe(true);
 
 	lines = [];
 	await cli("mock", "sync", "--at", "2025-12-06T12:00:00Z");
@@ -159,6 +162,52 @@ test("mock sync refuses until the latest closes are in the series store", async 
 	lines = [];
 	await cli("mock", "sync", "--at", "2025-12-07T12:00:00Z");
 	expect(JSON.parse(lines.join("\n")).sync.stateDate).toBe("2025-12-06");
+});
+
+test("while the daemon runs, mock sync runs as a daemon job with the same output", async () => {
+	const prepare = async () => {
+		await cli("init");
+		await cli("mock", "init", "--scenario", "baseline");
+		seedCloses();
+		lines = [];
+	};
+	await prepare();
+	await cli("mock", "sync", "--at", "2025-12-05T12:00:00Z");
+	const direct = lines.join("\n");
+
+	home = mkdtempSync(join(tmpdir(), "hv-cli-"));
+	await prepare();
+	const d = await startDaemon({
+		home,
+		services: { vault: undefined, web: undefined },
+	});
+	try {
+		await cli("mock", "sync", "--at", "2025-12-05T12:00:00Z");
+		expect(lines.join("\n")).toBe(direct);
+		// The refusal comes back through the daemon unchanged.
+		await expect(
+			cli("mock", "sync", "--at", "2025-12-09T12:00:00Z"),
+		).rejects.toThrow(/2025-12-08.*houseview series fetch/s);
+	} finally {
+		await d.close();
+	}
+	const st = new StateStore(join(home, "state", "state.sqlite"), () =>
+		DateTime.utc(),
+	);
+	try {
+		// (the startup self-check's own job aside)
+		expect(
+			st
+				.listJobs()
+				.filter((j) => j.kind !== "selfcheck")
+				.map((j) => [j.kind, j.status]),
+		).toEqual([
+			["sync.mock", "succeeded"],
+			["sync.mock", "failed"],
+		]);
+	} finally {
+		st.close();
+	}
 });
 
 test("snapshot export writes a manifest and refuses a second run", async () => {

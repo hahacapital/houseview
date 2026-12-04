@@ -1,4 +1,11 @@
+export {
+	type Captured,
+	harnessEnv,
+	spawnCapture,
+	tailLines,
+} from "@houseview/core/harness";
 export * from "./cases.js";
+export * from "./config-preset.js";
 export * from "./grade/judge.js";
 export * from "./grade/numbers.js";
 export * from "./grade/score.js";
@@ -10,4 +17,3 @@ export * from "./plugin.js";
 export * from "./results.js";
 export * from "./run.js";
 export * from "./snapshots.js";
-export * from "./spawn.js";

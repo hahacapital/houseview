@@ -1,0 +1,37 @@
+# S10 event_impact (plan 6 G1): what an event means for the portfolio.
+# Steps without inputs run in parallel; book waits for them and sees only
+# their structured data. Each step's token carries only its own scope:
+# book cannot read news, news cannot read the portfolio.
+# (docs/plan.md also gives book the `ips` group; that is step 2 of the
+# roadmap, so it is not here.)
+name: event_impact
+title: 事件影响
+max_depth: 2
+# The whole run, all steps together (reserved: spent + running steps' budgets).
+budget_usd: 2.0
+steps:
+  - id: macro
+    title: 宏观背景
+    skill: impact-macro
+    scope: [series]
+    output: macro_step
+    budget_usd: 0.4
+  - id: stock
+    title: 标的表现
+    skill: impact-stock
+    scope: [series, calendar]
+    output: stock_step
+    budget_usd: 0.4
+  - id: news
+    title: 事件新闻
+    skill: impact-news
+    scope: [news]
+    output: news_step
+    budget_usd: 0.4
+  - id: book
+    title: 对组合的影响
+    skill: impact-book
+    scope: [portfolio]
+    inputs: [macro, stock, news]
+    output: book_step
+    budget_usd: 0.5

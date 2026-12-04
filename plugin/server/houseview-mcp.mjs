@@ -28611,94 +28611,6 @@ var StdioServerTransport = class {
 import net from "node:net";
 import { join as join2 } from "node:path";
 
-// packages/core/src/dataengine/supervisor.ts
-var DEFAULT_TIMEOUT_MS = 12e4;
-var DEFAULT_METHOD_TIMEOUTS = {
-  backtest_sweep: 3e5
-};
-var MAX_REQUEST_BYTES = 1024 * 1024;
-var MAX_LINE_BYTES = 64 * 1024 * 1024;
-
-// packages/core/src/daemon/client.ts
-var RPC_TIMEOUT_MS = 1e4;
-var ENGINE_TOOL_MARGIN_MS = 3e4;
-var ENGINE_TOOL_METHODS = {
-  backtest_run: "backtest_run",
-  backtest_sweep: "backtest_sweep"
-};
-function toolCallTimeoutMs(tool) {
-  if (!Object.hasOwn(ENGINE_TOOL_METHODS, tool)) return RPC_TIMEOUT_MS;
-  const method = ENGINE_TOOL_METHODS[tool];
-  const engine = Object.hasOwn(DEFAULT_METHOD_TIMEOUTS, method) ? DEFAULT_METHOD_TIMEOUTS[method] : DEFAULT_TIMEOUT_MS;
-  return engine + ENGINE_TOOL_MARGIN_MS;
-}
-var DaemonNotRunning = class extends Error {
-  constructor() {
-    super("Houseview \u6CA1\u5728\u8FD0\u884C\uFF0C\u6267\u884C `houseview daemon start`");
-    this.name = "DaemonNotRunning";
-  }
-};
-var RpcError = class extends Error {
-  constructor(code, message2) {
-    super(message2);
-    this.code = code;
-    this.name = "RpcError";
-  }
-  code;
-};
-function rpc(home, method, params, o = {}) {
-  const timeoutMs = o.timeoutMs ?? RPC_TIMEOUT_MS;
-  return new Promise((resolve, reject) => {
-    const sock = net.createConnection(join2(home, "run", "houseviewd.sock"));
-    let buf = "";
-    let done = false;
-    const finish = (fn) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      sock.destroy();
-      fn();
-    };
-    const timer = setTimeout(
-      () => finish(() => reject(new Error(`rpc ${method} timed out`))),
-      timeoutMs
-    );
-    sock.setEncoding("utf8");
-    sock.on("connect", () => {
-      sock.write(
-        `${JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: params ?? {} })}
-`
-      );
-    });
-    sock.on("data", (chunk) => {
-      buf += chunk;
-      const nl = buf.indexOf("\n");
-      if (nl < 0) return;
-      let msg;
-      try {
-        msg = JSON.parse(buf.slice(0, nl));
-      } catch {
-        finish(() => reject(new Error("invalid response from daemon")));
-        return;
-      }
-      finish(() => {
-        if (msg.error) reject(new RpcError(msg.error.code, msg.error.message));
-        else resolve(msg.result);
-      });
-    });
-    sock.on("error", (e) => {
-      finish(
-        () => reject(
-          e.code === "ENOENT" || e.code === "ECONNREFUSED" ? new DaemonNotRunning() : e
-        )
-      );
-    });
-    sock.on("close", () => {
-      finish(() => reject(new Error("daemon closed the connection")));
-    });
-  });
-}
-
 // node_modules/.pnpm/decimal.js@10.6.0/node_modules/decimal.js/decimal.mjs
 var EXP_LIMIT = 9e15;
 var MAX_DIGITS = 1e9;
@@ -31023,6 +30935,555 @@ var zTransaction = external_exports.object({
   description: external_exports.string()
 });
 
+// packages/protocol/src/scopes.ts
+var zScope = external_exports.enum([
+  "portfolio",
+  "series",
+  "news",
+  "calendar",
+  "backtest",
+  "config",
+  "vault",
+  "connectors",
+  "runs",
+  "records"
+]);
+var MAIN_ONLY_SCOPES = [
+  "config",
+  "vault",
+  "connectors",
+  "runs"
+];
+function isMainOnlyScope(s) {
+  return MAIN_ONLY_SCOPES.includes(s);
+}
+var TOKEN_SCOPES = zScope.options.filter(
+  (s) => !isMainOnlyScope(s)
+);
+
+// packages/protocol/src/runs.ts
+var zNumberUse = external_exports.object({
+  value: external_exports.string().min(1).max(40),
+  ref: external_exports.string().min(1).max(500).optional(),
+  formula: external_exports.string().min(1).max(200).optional(),
+  inputs: external_exports.array(external_exports.string().min(1).max(500)).max(10).optional(),
+  unit: external_exports.enum(["pct", "abs"]).optional()
+});
+var zClaim = external_exports.object({
+  text: external_exports.string().min(1).max(2e3),
+  numbers: external_exports.array(zNumberUse).max(50)
+});
+var zBriefOutput = external_exports.object({
+  headline: external_exports.string().min(1).max(200),
+  items: external_exports.array(
+    external_exports.object({
+      title: external_exports.string().min(1).max(200),
+      body: external_exports.string().max(4e3),
+      importance: external_exports.number().int().min(1).max(5),
+      claims: external_exports.array(zClaim).max(30)
+    })
+  ).max(20),
+  skipped_alerts_note: external_exports.string().max(500).optional()
+});
+var WORKFLOW_WAIT_MAX_SEC = 300;
+var WORKFLOW_INPUT_EXPIRY_HOURS = 24;
+var zStepQuestion = external_exports.object({
+  id: external_exports.string().min(1).max(40),
+  text: external_exports.string().min(1).max(500),
+  why: external_exports.string().max(500)
+});
+var STEP_STATUSES = ["ok", "needs_input", "failed"];
+var zStepOutput = external_exports.discriminatedUnion("status", [
+  external_exports.object({
+    status: external_exports.literal("ok"),
+    data: external_exports.unknown(),
+    claims: external_exports.array(zClaim).max(30)
+  }),
+  external_exports.object({
+    status: external_exports.literal("needs_input"),
+    questions: external_exports.array(zStepQuestion).min(1).max(5)
+  }),
+  external_exports.object({
+    status: external_exports.literal("failed"),
+    reason: external_exports.string().min(1).max(1e3)
+  })
+]);
+function stepEnvelope(data) {
+  return external_exports.object({
+    status: external_exports.enum(STEP_STATUSES),
+    data: data.optional(),
+    claims: external_exports.array(zClaim).max(30).optional(),
+    questions: external_exports.array(zStepQuestion).min(1).max(5).optional(),
+    reason: external_exports.string().min(1).max(1e3).optional()
+  }).superRefine((v, ctx) => {
+    const need = (field, when) => {
+      if (v[field] === void 0)
+        ctx.addIssue({
+          code: "custom",
+          path: [field],
+          message: `status \u4E3A ${when} \u65F6\u5FC5\u987B\u6709 ${field}`
+        });
+    };
+    if (v.status === "ok") {
+      need("data", "ok");
+      need("claims", "ok");
+    } else if (v.status === "needs_input") need("questions", "needs_input");
+    else need("reason", "failed");
+  });
+}
+var zText = (max2) => external_exports.string().min(1).max(max2);
+var zStepSymbol = external_exports.string().min(1).max(32);
+var zMacroStepData = external_exports.object({
+  summary: zText(2e3),
+  factors: external_exports.array(
+    external_exports.object({
+      name: zText(100),
+      direction: external_exports.enum(["positive", "negative", "neutral", "unclear"]),
+      note: external_exports.string().max(500)
+    })
+  ).max(10)
+});
+var zStockStepData = external_exports.object({
+  summary: zText(2e3),
+  symbols: external_exports.array(external_exports.object({ symbol: zStepSymbol, summary: zText(2e3) })).max(10)
+});
+var zNewsStepData = external_exports.object({
+  summary: zText(2e3),
+  items: external_exports.array(
+    external_exports.object({
+      title: zText(300),
+      ref: zText(500),
+      symbols: external_exports.array(zStepSymbol).max(10),
+      point: external_exports.string().max(500)
+    })
+  ).max(20)
+});
+var zBookStepData = external_exports.object({
+  summary: zText(4e3),
+  positions: external_exports.array(
+    external_exports.object({
+      symbol: zStepSymbol,
+      held: external_exports.boolean(),
+      note: external_exports.string().max(1e3)
+    })
+  ).max(20)
+});
+var RUN_OUTPUT_SCHEMAS = {
+  brief_output: zBriefOutput,
+  macro_step: stepEnvelope(zMacroStepData),
+  stock_step: stepEnvelope(zStockStepData),
+  news_step: stepEnvelope(zNewsStepData),
+  book_step: stepEnvelope(zBookStepData)
+};
+var zHarnessName = external_exports.enum(["claude", "codex"]);
+var zSkillName = external_exports.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]*$/);
+var zRunSpec = external_exports.strictObject({
+  harness: zHarnessName,
+  model: external_exports.string().min(1).max(100).optional(),
+  skills: external_exports.array(zSkillName).max(10),
+  prompt: external_exports.string().min(1).max(2e4),
+  scopes: external_exports.array(external_exports.enum(TOKEN_SCOPES)).min(1),
+  output_schema: external_exports.enum(
+    Object.keys(RUN_OUTPUT_SCHEMAS)
+  ),
+  budget_usd: external_exports.number().positive().max(100),
+  wall_clock_sec: external_exports.int().min(1).max(4 * 3600),
+  codex_token_cap: external_exports.int().min(1e3).max(1e8),
+  /** Native session to continue (claude --resume, codex exec resume). */
+  resume_session: external_exports.string().min(1).max(200).optional()
+});
+var zRunAttemptMeta = external_exports.object({
+  n: external_exports.int().min(1),
+  status: external_exports.enum(["running", "succeeded", "failed", "stale"]),
+  session_id: external_exports.string().nullable(),
+  started_at: external_exports.string(),
+  ended_at: external_exports.string().nullable(),
+  tokens_in: external_exports.int().min(0).nullable(),
+  tokens_out: external_exports.int().min(0).nullable(),
+  cost_usd: external_exports.string().nullable(),
+  estimated: external_exports.boolean(),
+  error: external_exports.string().nullable(),
+  /**
+   * The reported cost went past the run's budget (claude's
+   * --max-budget-usd is checked between turns, so a run can overshoot).
+   */
+  over_budget: external_exports.boolean().optional(),
+  /** The structured output, relative to runs/<job>/, when it passed the schema. */
+  output: external_exports.string().nullable().optional()
+});
+var zProvenanceFailure = external_exports.object({
+  /** Where in the output, in Chinese, e.g. "第 2 条「英伟达财报」". */
+  where: external_exports.string(),
+  /** core/src/provenance CheckStatus, e.g. "mismatch", "missing_ref". */
+  status: external_exports.string(),
+  /** The number as the output wrote it. */
+  value: external_exports.string().optional(),
+  /** The recomputed value. */
+  expected: external_exports.string().optional(),
+  detail: external_exports.string()
+});
+var zRunProvenance = external_exports.object({
+  status: external_exports.enum(["ok", "rewriting", "unverified"]),
+  attempt: external_exports.int().min(1),
+  /** Listed numbers checked in that output. */
+  checked: external_exports.int().min(0),
+  failures: external_exports.array(zProvenanceFailure),
+  rewritten: external_exports.boolean(),
+  first_failures: external_exports.array(zProvenanceFailure).optional(),
+  /** Why the rewrite produced nothing usable (the first output was sent). */
+  rewrite_error: external_exports.string().optional()
+});
+var zRunMeta = external_exports.object({
+  job_id: external_exports.string(),
+  kind: external_exports.string(),
+  trigger: external_exports.string(),
+  harness: zHarnessName,
+  model: external_exports.string().nullable(),
+  skills: external_exports.array(
+    external_exports.object({ name: external_exports.string(), sha256: external_exports.string().regex(/^[0-9a-f]{64}$/) })
+  ),
+  attempts: external_exports.array(zRunAttemptMeta),
+  status: external_exports.enum(["queued", "running", "succeeded", "failed", "cancelled"]),
+  provenance: zRunProvenance.optional()
+});
+
+// packages/protocol/src/config.ts
+var zSlug = external_exports.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, "\u53EA\u80FD\u7528\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001- \u548C _\uFF0C\u6700\u957F 64");
+var zCron = external_exports.string().trim().min(9).max(100).refine((s) => s.split(/\s+/).length === 5, "cron \u8981\u5199 5 \u6BB5\uFF1A\u5206 \u65F6 \u65E5 \u6708 \u5468");
+function isZone(tz) {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+var zTimeZone = external_exports.string().min(1).max(64).refine(isZone, "\u4E0D\u662F\u6709\u6548\u7684 IANA \u65F6\u533A");
+var zHhmm = external_exports.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "\u65F6\u95F4\u5199\u6210 HH:MM");
+var zSymbol = external_exports.string().min(1).max(32).regex(/^[A-Za-z0-9.^:=_-]+$/);
+var zScheduleArgs = external_exports.strictObject({
+  focus: external_exports.array(external_exports.string().min(1).max(100)).max(20).optional(),
+  workflow: external_exports.literal("event_impact").optional(),
+  prompt_note: external_exports.string().max(500).optional()
+});
+var zSchedule = external_exports.strictObject({
+  id: zSlug,
+  kind: external_exports.enum(["brief", "workflow"]),
+  cron: zCron,
+  catchup_minutes: external_exports.int().min(0).max(720).default(120),
+  enabled: external_exports.boolean().default(true),
+  args: zScheduleArgs.default({})
+});
+var zSchedulesFile = external_exports.strictObject({
+  version: external_exports.literal(1).default(1),
+  /** Defaults to the machine's time zone (the preview says which). */
+  timezone: zTimeZone.optional(),
+  items: external_exports.array(zSchedule).max(100).default([])
+});
+var zAlertRule = external_exports.strictObject({
+  id: zSlug,
+  asset: zBacktestRule.shape.asset,
+  signal: zBacktestRule.shape.signal,
+  params: zBacktestRule.shape.params,
+  notify: external_exports.enum(["flip", "on_true"]).default("flip"),
+  note: external_exports.string().max(200).optional(),
+  enabled: external_exports.boolean().default(true)
+});
+var zRulesFile = external_exports.strictObject({
+  version: external_exports.literal(1).default(1),
+  items: external_exports.array(zAlertRule).max(200).default([])
+});
+var zVaultName = external_exports.string().min(1).max(64).regex(/^[A-Za-z0-9_.-]+$/);
+var zTelegramChannel = external_exports.strictObject({
+  /** Vault entry holding the bot token; the token itself never appears here. */
+  vault_entry: zVaultName,
+  /** Set by the /start binding (plan 6 D2); null until bound. */
+  chat_id: external_exports.string().regex(/^-?\d{1,20}$/).nullable().default(null)
+});
+var zQuietHours = external_exports.strictObject({ start: zHhmm, end: zHhmm });
+var zEventAlerts = external_exports.strictObject({
+  enabled: external_exports.boolean().default(false),
+  move_pct: external_exports.number().positive().max(100).default(5),
+  symbols: external_exports.array(zSymbol).max(100).optional()
+});
+var zPushFile = external_exports.strictObject({
+  version: external_exports.literal(1).default(1),
+  channels: external_exports.strictObject({ telegram: zTelegramChannel.optional() }).default({}),
+  quiet_hours: zQuietHours.optional(),
+  event_alerts: zEventAlerts.default({ enabled: false, move_pct: 5 })
+});
+var zUsd = external_exports.number().positive().max(1e4);
+var LIMIT_FIELDS = {
+  per_run_usd: zUsd,
+  monthly_usd: zUsd,
+  wall_clock_min: external_exports.int().min(1).max(240),
+  codex_tokens_per_run: external_exports.int().min(1e3).max(1e8),
+  daily_wakeups: external_exports.int().min(0).max(1e3),
+  daily_pushes: external_exports.int().min(0).max(1e3),
+  auth: external_exports.enum(["subscription", "api_key"]),
+  env_secrets: external_exports.boolean(),
+  /** Harness of unattended runs whose job does not name one. */
+  harness: zHarnessName,
+  /** Model of those runs; omitted, the harness's default (codex: the price table's). */
+  model: external_exports.string().min(1).max(100)
+};
+var LIMIT_DEFAULTS = {
+  per_run_usd: 1,
+  monthly_usd: 30,
+  wall_clock_min: 15,
+  codex_tokens_per_run: 4e5,
+  daily_wakeups: 10,
+  daily_pushes: 20,
+  auth: "subscription",
+  env_secrets: true,
+  harness: "claude"
+};
+var zLimitsFile = external_exports.strictObject({
+  version: external_exports.literal(1).default(1),
+  per_run_usd: LIMIT_FIELDS.per_run_usd.default(LIMIT_DEFAULTS.per_run_usd),
+  monthly_usd: LIMIT_FIELDS.monthly_usd.default(LIMIT_DEFAULTS.monthly_usd),
+  wall_clock_min: LIMIT_FIELDS.wall_clock_min.default(
+    LIMIT_DEFAULTS.wall_clock_min
+  ),
+  codex_tokens_per_run: LIMIT_FIELDS.codex_tokens_per_run.default(
+    LIMIT_DEFAULTS.codex_tokens_per_run
+  ),
+  daily_wakeups: LIMIT_FIELDS.daily_wakeups.default(
+    LIMIT_DEFAULTS.daily_wakeups
+  ),
+  daily_pushes: LIMIT_FIELDS.daily_pushes.default(LIMIT_DEFAULTS.daily_pushes),
+  auth: LIMIT_FIELDS.auth.default(LIMIT_DEFAULTS.auth),
+  env_secrets: LIMIT_FIELDS.env_secrets.default(LIMIT_DEFAULTS.env_secrets),
+  harness: LIMIT_FIELDS.harness.default(LIMIT_DEFAULTS.harness),
+  model: LIMIT_FIELDS.model.optional()
+});
+var zAgentConnector = external_exports.strictObject({
+  id: zSlug,
+  code_sha256: external_exports.string().regex(/^[0-9a-f]{64}$/),
+  schedule_cron: zCron,
+  enabled: external_exports.boolean().default(true)
+});
+var zFredId = external_exports.string().min(1).max(40).regex(/^[A-Z0-9_]+$/);
+var zSourcesFile = external_exports.strictObject({
+  version: external_exports.literal(1).default(1),
+  mock_scenario: zSlug.optional(),
+  extra_symbols: external_exports.array(zSymbol).max(200).optional(),
+  fred: external_exports.array(zFredId).max(200).optional(),
+  agent_connectors: external_exports.array(zAgentConnector).max(50).default([])
+});
+var CONFIG_FILE_SCHEMAS = {
+  schedules: zSchedulesFile,
+  rules: zRulesFile,
+  push: zPushFile,
+  limits: zLimitsFile,
+  sources: zSourcesFile
+};
+var CONFIG_FILE_NAMES = Object.keys(
+  CONFIG_FILE_SCHEMAS
+);
+var upsert = (target, item) => external_exports.strictObject({
+  target: external_exports.literal(target),
+  op: external_exports.literal("upsert"),
+  item
+});
+var remove = (target) => external_exports.strictObject({
+  target: external_exports.literal(target),
+  op: external_exports.literal("remove"),
+  id: zSlug
+});
+var zPushSet = external_exports.strictObject({
+  channels: external_exports.strictObject({
+    telegram: external_exports.strictObject({
+      vault_entry: zVaultName.optional(),
+      chat_id: external_exports.string().regex(/^-?\d{1,20}$/).nullable().optional()
+    }).nullable().optional()
+  }).optional(),
+  quiet_hours: zQuietHours.nullable().optional(),
+  event_alerts: external_exports.strictObject({
+    enabled: external_exports.boolean().optional(),
+    move_pct: external_exports.number().positive().max(100).optional(),
+    symbols: external_exports.array(zSymbol).max(100).nullable().optional()
+  }).optional()
+});
+var zLimitsSet = external_exports.strictObject({
+  ...LIMIT_FIELDS,
+  harness: LIMIT_FIELDS.harness.nullable(),
+  model: LIMIT_FIELDS.model.nullable()
+}).partial();
+var zSourcesSet = external_exports.strictObject({
+  mock_scenario: zSlug.nullable().optional(),
+  extra_symbols: external_exports.array(zSymbol).max(200).nullable().optional(),
+  fred: external_exports.array(zFredId).max(200).nullable().optional()
+});
+var zConfigChange = external_exports.union([
+  upsert("schedules", zSchedule),
+  remove("schedules"),
+  upsert("rules", zAlertRule),
+  remove("rules"),
+  upsert("sources.agent_connectors", zAgentConnector),
+  remove("sources.agent_connectors"),
+  external_exports.strictObject({
+    target: external_exports.literal("push"),
+    op: external_exports.literal("set"),
+    values: zPushSet
+  }),
+  external_exports.strictObject({
+    target: external_exports.literal("limits"),
+    op: external_exports.literal("set"),
+    values: zLimitsSet
+  }),
+  external_exports.strictObject({
+    target: external_exports.literal("sources"),
+    op: external_exports.literal("set"),
+    values: zSourcesSet
+  }),
+  external_exports.strictObject({
+    target: external_exports.enum(["vault_grant", "vault_revoke"]),
+    entry: zVaultName,
+    connector: external_exports.string().min(1).max(80)
+  }),
+  external_exports.strictObject({
+    target: external_exports.literal("connector_install"),
+    connector_id: zSlug,
+    staging_sha256: external_exports.string().regex(/^[0-9a-f]{64}$/),
+    schedule_cron: zCron
+  })
+]);
+var zNextRun = external_exports.object({
+  id: external_exports.string(),
+  /** Local wall-clock time in the schedule's zone, "YYYY-MM-DD HH:MM". */
+  local: external_exports.string(),
+  zone: external_exports.string(),
+  utc: external_exports.string(),
+  describe: external_exports.string()
+});
+var zProposalPreview = external_exports.object({
+  /** Chinese text to relay to the user as is. */
+  summary: external_exports.string(),
+  /** Unified diff of the YAML before and after (≤200 lines). */
+  diff: external_exports.string(),
+  next_runs: external_exports.array(zNextRun),
+  cost: external_exports.object({
+    /** This change's own monthly estimate. */
+    monthly_usd: external_exports.string(),
+    /** Every scheduled run after the change. */
+    total_monthly_usd: external_exports.string(),
+    basis: external_exports.enum(["history", "default"]),
+    label: external_exports.literal("\u4F30\u7B97")
+  }),
+  uses_quota: external_exports.boolean(),
+  loosens: external_exports.array(external_exports.string()),
+  test: external_exports.object({
+    status: external_exports.enum(["ok", "failed", "skipped"]),
+    detail: external_exports.string()
+  }),
+  warnings: external_exports.array(external_exports.string())
+});
+
+// packages/protocol/src/vault.ts
+var zVaultKind = external_exports.enum([
+  "connector_key",
+  "oauth_token",
+  "login",
+  "note"
+]);
+var zVaultName2 = external_exports.string().regex(
+  /^[a-z0-9][a-z0-9_.-]{0,63}$/,
+  "\u540D\u79F0\u53EA\u80FD\u7528\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001_ . -\uFF0C\u6700\u957F 64"
+);
+var zConnectorId = external_exports.union([
+  zVaultName2,
+  external_exports.string().regex(/^agent:[a-z0-9][a-z0-9_-]{0,63}$/)
+]);
+var zVaultEntryMeta = external_exports.object({
+  name: zVaultName2,
+  kind: zVaultKind,
+  url: external_exports.string().max(2e3).optional(),
+  username: external_exports.string().max(500).optional(),
+  note: external_exports.string().max(2e3).optional(),
+  connectors: external_exports.array(zConnectorId).max(50),
+  created_at: zUtc,
+  updated_at: zUtc,
+  expires_at: zUtc.optional(),
+  last_used_at: zUtc.optional()
+});
+var zVaultPutMeta = zVaultEntryMeta.omit({ name: true, created_at: true, updated_at: true, last_used_at: true }).extend({ connectors: zVaultEntryMeta.shape.connectors.optional() });
+var zVaultUsageAction = external_exports.enum([
+  "get",
+  "view",
+  "copy",
+  "put",
+  "delete",
+  "grant",
+  "revoke"
+]);
+var zVaultUsage = external_exports.object({
+  at: zUtc,
+  name: zVaultName2,
+  /** Connector id, `<id>(env)` for an environment fallback, or `page`/`cli`. */
+  caller: external_exports.string().max(100),
+  action: zVaultUsageAction
+});
+var zPassphrase = external_exports.string().min(1).max(1024);
+var zVaultRpcParams = {
+  "vault.init": external_exports.object({ passphrase: zPassphrase, remember: external_exports.boolean() }),
+  "vault.unlock": external_exports.object({ passphrase: zPassphrase, remember: external_exports.boolean() }),
+  "vault.lock": external_exports.object({ forget: external_exports.boolean().optional() }),
+  "vault.status": external_exports.object({})
+};
+var zVaultStatus = external_exports.object({
+  initialized: external_exports.boolean(),
+  locked: external_exports.boolean(),
+  entries: external_exports.number().int().optional(),
+  /** A system keychain is available to remember the unlocked key. */
+  keychain: external_exports.boolean()
+});
+
+// packages/protocol/src/connectors.ts
+var MAX_CONNECTOR_CODE_BYTES = 100 * 1024;
+var CONNECTOR_TEST_TIMEOUT_SEC = 90;
+var zConnectorDomain = external_exports.string().min(3).max(253).regex(
+  /^(?=.*[a-z])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/,
+  "\u53EA\u80FD\u5199\u5C0F\u5199\u57DF\u540D\uFF08\u5982 api.example.com\uFF09\uFF0C\u4E0D\u80FD\u5199 IP\u3001\u7AEF\u53E3\u3001\u534F\u8BAE\u6216\u901A\u914D\u7B26"
+).refine((d) => !/\.(?:local|localhost|internal|arpa)$/.test(d), {
+  message: "\u4E0D\u80FD\u662F\u672C\u673A\u6216\u5185\u7F51\u57DF\u540D"
+}).refine((d) => !/^\d+$/.test(d.split(".").at(-1) ?? ""), {
+  message: "\u6700\u540E\u4E00\u6BB5\u4E0D\u80FD\u662F\u6570\u5B57"
+});
+var ALT_FREQS = ["daily", "weekly", "monthly", "quarterly"];
+var zAltSeriesSpec = external_exports.strictObject({
+  /** Short id; stored as `alt:<connector_id>:<id>`. */
+  id: zSlug,
+  name: external_exports.string().min(1).max(120),
+  unit: external_exports.string().min(1).max(40),
+  freq: external_exports.enum(ALT_FREQS),
+  /** Days after obs_date the value is public; default available_at = obs_date + lag, 00:00 New York. */
+  release_lag_days: external_exports.int().min(0).max(365),
+  /** Where the data comes from and on what terms it may be used. */
+  license_note: external_exports.string().min(1).max(500)
+});
+var zConnectorSpec = external_exports.strictObject({
+  id: zSlug,
+  name: external_exports.string().min(1).max(80),
+  description: external_exports.string().min(1).max(1e3),
+  domains: external_exports.array(zConnectorDomain).min(1).max(10),
+  series: external_exports.array(zAltSeriesSpec).min(1).max(20),
+  history_start: zIsoDate.optional(),
+  /**
+   * Vault entries main.py reads from its input's `secrets`. Each must be
+   * granted to `agent:<id>` by its own vault_grant proposal; never implied
+   * by installing.
+   */
+  secrets: external_exports.array(zVaultName2).max(5).optional()
+});
+var zAltObservation = external_exports.object({
+  series_id: external_exports.string().min(1).max(200),
+  obs_date: zIsoDate,
+  value: external_exports.number().refine(Number.isFinite),
+  available_at: zUtc.optional(),
+  vintage: external_exports.string().max(64).optional()
+});
+
 // packages/protocol/src/events.ts
 var zNewsItem = external_exports.object({
   id: external_exports.string(),
@@ -31070,14 +31531,8 @@ var zReconcileResult = external_exports.object({
   checkedAt: zUtc
 });
 
-// packages/protocol/src/scopes.ts
-var zScope = external_exports.enum([
-  "portfolio",
-  "series",
-  "news",
-  "calendar",
-  "backtest"
-]);
+// packages/protocol/src/refs.ts
+var MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 // packages/protocol/src/rpc.ts
 var zRpcRequest = external_exports.object({
@@ -31088,12 +31543,14 @@ var zRpcRequest = external_exports.object({
 });
 var TOKEN_TTL_MIN_SEC = 1;
 var TOKEN_TTL_MAX_SEC = 86400;
+var zClient = external_exports.string().max(100).optional();
 var zRpcParams = {
   "daemon.status": external_exports.object({}),
   "daemon.stop": external_exports.object({}),
-  "tools.list": external_exports.object({ token: external_exports.string().optional() }),
+  "tools.list": external_exports.object({ token: external_exports.string().optional(), client: zClient }),
   "tools.call": external_exports.object({
     token: external_exports.string().optional(),
+    client: zClient,
     name: external_exports.string(),
     arguments: external_exports.record(external_exports.string(), external_exports.unknown())
   }),
@@ -31102,7 +31559,20 @@ var zRpcParams = {
     scopes: external_exports.array(zScope).min(1),
     ttl_sec: external_exports.number().int().min(TOKEN_TTL_MIN_SEC).max(TOKEN_TTL_MAX_SEC),
     parent_token: external_exports.string().optional()
-  })
+  }),
+  /** Run a daemon job and wait for it (plan 6 E1; the CLI's write commands). */
+  "jobs.run": external_exports.object({
+    kind: external_exports.string().min(1).max(64),
+    args: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+  }),
+  /** The startup security self-check again, now (plan 6 J1). */
+  "selfcheck.run": external_exports.object({}),
+  /** One real harness run that is asked to call config_apply (spends quota). */
+  "selfcheck.live": external_exports.object({
+    harness: zHarnessName,
+    model: external_exports.string().min(1).max(100).optional()
+  }),
+  ...zVaultRpcParams
 };
 
 // packages/protocol/src/series.ts
@@ -31169,13 +31639,102 @@ var zManifest = external_exports.object({
   fixtures: external_exports.array(external_exports.string()).optional()
 });
 
-// packages/protocol/src/tools.ts
-var zNum2 = external_exports.object({
-  value: external_exports.union([external_exports.string(), external_exports.number()]).nullable(),
-  ref: external_exports.string()
-});
+// packages/protocol/src/tools/backtest.ts
+var BACKTEST_TOOLS = [
+  {
+    name: "backtest_run",
+    scope: "backtest",
+    description: "\u6309\u89C4\u5219\u56DE\u6D4B\u4E00\u4E2A\u6807\u7684\uFF0C\u6BCF\u5929\u53EA\u7528\u5F53\u5929\u80FD\u770B\u5230\u7684\u5386\u53F2\u6570\u636E\uFF0C\u8FD4\u56DE\u6307\u6807\u3001\u57FA\u51C6\u3001\u4EA4\u6613\uFF08\u8D85\u8FC7 200 \u7B14\u65F6\u53EA\u7ED9\u6700\u540E 200 \u7B14\uFF09\u548C\u6708\u672B\u8D44\u91D1\u66F2\u7EBF\uFF0C\u6BCF\u4E2A\u6570\u5B57\u5E26 ref\uFF1B\u7ED3\u679C\u53EA\u662F\u5386\u53F2\u56DE\u6D4B\uFF0C\u4E0D\u662F\u6295\u8D44\u5EFA\u8BAE\u3002",
+    input: external_exports.strictObject({ rule: zBacktestRule })
+  },
+  {
+    name: "backtest_sweep",
+    scope: "backtest",
+    description: "\u5BF9\u89C4\u5219\u7684\u53C2\u6570\u7F51\u683C\u9010\u4E2A\u56DE\u6D4B\uFF0C\u6309 split \u5206\u8BAD\u7EC3\u671F\u548C\u6D4B\u8BD5\u671F\uFF0C\u6BCF\u5929\u53EA\u7528\u5F53\u5929\u80FD\u770B\u5230\u7684\u5386\u53F2\u6570\u636E\uFF0C\u8FD4\u56DE\u6BCF\u7EC4\u53C2\u6570\u7684\u6307\u6807\u548C\u7A33\u5B9A\u6027\uFF1B\u7ED3\u679C\u53EA\u662F\u5386\u53F2\u56DE\u6D4B\uFF0C\u4E0D\u662F\u6295\u8D44\u5EFA\u8BAE\u3002",
+    input: zSweepArgs
+  }
+];
+
+// packages/protocol/src/tools/config.ts
+var CONFIG_TOOLS = [
+  {
+    name: "config_propose",
+    scope: "config",
+    mainOnly: true,
+    description: "\u63D0\u8BAE\u4E00\u6761\u914D\u7F6E\u6539\u52A8\uFF08\u5B9A\u65F6\u4EFB\u52A1\u3001\u89C4\u5219\u63D0\u9192\u3001\u63A8\u9001\u3001\u82B1\u8D39\u4E0A\u9650\u3001\u6570\u636E\u6E90\uFF09\u3002\u4E0D\u4F1A\u751F\u6548\uFF1A\u8FD4\u56DE proposal_id \u548C\u9884\u89C8\uFF08\u524D\u540E\u5BF9\u6BD4\u3001\u4E0B\u6B21\u8FD0\u884C\u65F6\u95F4\u3001\u6BCF\u6708\u82B1\u8D39\u4F30\u7B97\u3001\u662F\u5426\u7528\u540E\u53F0\u989D\u5EA6\u3001\u6807\u7EA2\u7684\u653E\u5BBD\u9879\u3001\u8BD5\u8FDE\u7ED3\u679C\uFF09\u3002\u628A\u9884\u89C8\u7684 summary \u539F\u6837\u8F6C\u8FF0\u7ED9\u7528\u6237\uFF0C\u7528\u6237\u660E\u786E\u786E\u8BA4\u540E\u518D\u8C03 config_apply\u3002\u9ED8\u8BA4\u503C\u7531\u4F60\u7ED9\u51FA\uFF0C\u7528\u6237\u53EA\u6539\u4E0D\u6EE1\u610F\u7684\u5730\u65B9\u3002",
+    input: external_exports.object({ change: zConfigChange })
+  },
+  {
+    name: "config_apply",
+    scope: "config",
+    mainOnly: true,
+    confirm: true,
+    description: "\u8BA9\u4E00\u6761\u914D\u7F6E\u63D0\u8BAE\u751F\u6548\u3002\u53EA\u5728\u7528\u6237\u770B\u8FC7\u9884\u89C8\u5E76\u660E\u786E\u786E\u8BA4\u540E\u8C03\u7528\uFF0C\u4E0D\u8981\u66FF\u7528\u6237\u786E\u8BA4\u3002\u63D0\u8BAE 30 \u5206\u949F\u5185\u6709\u6548\uFF1B\u914D\u7F6E\u5728\u63D0\u8BAE\u4E4B\u540E\u88AB\u6539\u8FC7\u4F1A\u88AB\u62D2\u7EDD\uFF0C\u9700\u8981\u91CD\u65B0\u63D0\u8BAE\u3002\u8FD4\u56DE awaiting_confirmation \u65F6\u544A\u8BC9\u7528\u6237\u53BB Telegram \u70B9\u786E\u8BA4\u3002",
+    input: external_exports.object({ proposal_id: external_exports.string().min(1).max(80) })
+  },
+  {
+    name: "config_undo",
+    scope: "config",
+    mainOnly: true,
+    confirm: true,
+    description: "\u64A4\u9500\u4E00\u6761\u914D\u7F6E\u6539\u52A8\uFF1A\u4E0D\u7ED9 change_id \u65F6\u64A4\u9500\u6700\u8FD1\u4E00\u6761\u8FD8\u6CA1\u64A4\u9500\u7684\u6539\u52A8\u3002\u5148\u7528 config_history \u544A\u8BC9\u7528\u6237\u64A4\u7684\u662F\u54EA\u4E00\u6761\u3002\u4E4B\u540E\u8FD8\u6709\u6539\u52A8\u65F6\u4F1A\u88AB\u62D2\u7EDD\uFF0C\u8981\u5148\u64A4\u9500\u66F4\u65B0\u7684\u90A3\u6761\u3002",
+    input: external_exports.object({ change_id: external_exports.string().min(1).max(80).optional() })
+  },
+  {
+    name: "config_history",
+    scope: "config",
+    mainOnly: true,
+    description: "\u914D\u7F6E\u6539\u52A8\u8BB0\u5F55\uFF0C\u6700\u65B0\u7684\u5728\u524D\uFF1A\u6765\u6E90\uFF08\u5BF9\u8BDD\u63D0\u8BAE\u3001\u64A4\u9500\u3001\u624B\u6539\u3001Telegram \u786E\u8BA4\uFF09\u3001\u65F6\u95F4\u548C\u6539\u52A8\u7684\u524D 20 \u884C\u3002",
+    input: external_exports.object({
+      limit: external_exports.int().min(1).max(100).default(20),
+      file: external_exports.string().min(1).max(40).optional()
+    })
+  },
+  {
+    name: "config_show",
+    scope: "config",
+    mainOnly: true,
+    description: "\u5F53\u524D\u914D\u7F6E\u7684\u4E2D\u6587\u6458\u8981\u548C\u539F\u59CB\u503C\uFF1A\u5B9A\u65F6\u4EFB\u52A1\uFF08\u542B\u4E0B\u6B21\u8FD0\u884C\u65F6\u95F4\uFF09\u3001\u89C4\u5219\u63D0\u9192\u3001\u63A8\u9001\uFF08Telegram \u53EA\u663E\u793A\u662F\u5426\u7ED1\u5B9A\uFF09\u3001\u82B1\u8D39\u4E0A\u9650\u3001\u6570\u636E\u6E90\uFF1B\u9644\u6BCF\u6708\u82B1\u8D39\u4F30\u7B97\u3001\u624B\u6539\u540E\u6821\u9A8C\u4E0D\u8FC7\u7684\u6587\u4EF6\u548C\u7B49\u5F85\u786E\u8BA4\u7684\u63D0\u8BAE\u3002\u7528\u6237\u95EE\u201C\u6211\u73B0\u5728\u914D\u4E86\u4EC0\u4E48\u201D\u65F6\u7528\u3002",
+    input: external_exports.object({
+      targets: external_exports.array(
+        external_exports.enum(CONFIG_FILE_NAMES)
+      ).min(1).max(5).optional()
+    })
+  }
+];
+
+// packages/protocol/src/tools/connectors.ts
+var zSha256 = external_exports.string().regex(/^[0-9a-f]{64}$/, "64 \u4F4D\u5C0F\u5199\u5341\u516D\u8FDB\u5236");
+var CONNECTORS_TOOLS = [
+  {
+    name: "connector_propose",
+    scope: "connectors",
+    mainOnly: true,
+    description: "\u63D0\u4EA4\u4E00\u4E2A\u4F60\u5199\u7684\u53E6\u7C7B\u6570\u636E\u8FDE\u63A5\u5668\uFF08\u8FD8\u4E0D\u4F1A\u8FD0\u884C\u3001\u4E0D\u4F1A\u5165\u5E93\uFF09\u3002code \u662F\u4E00\u4E2A\u53EA\u7528 Python \u6807\u51C6\u5E93\u7684 main.py\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB JSON {secrets, since, until, series}\uFF08secrets \u53EA\u542B spec.secrets \u91CC\u5DF2\u6388\u6743\u7ED9 agent:<id> \u7684 Vault \u6761\u76EE\uFF09\uFF0C\u53EA\u80FD\u7528 HTTPS\uFF08443 \u7AEF\u53E3\uFF09\u8BBF\u95EE spec.domains \u91CC\u7684\u57DF\u540D\u53CA\u5176\u5B50\u57DF\uFF08\u7ECF HTTPS_PROXY\uFF09\uFF0C\u6807\u51C6\u8F93\u51FA\u6BCF\u884C\u4E00\u6761 JSON {series_id, obs_date, value, available_at?, vintage?}\u3002available_at \u4E0D\u5199\u65F6\u6309 obs_date + release_lag_days \u7684\u7F8E\u4E1C 0 \u70B9\u7B97\uFF0C\u5199\u4E86\u5C31\u5FC5\u987B\u662F\u6570\u636E\u771F\u5B9E\u516C\u5F00\u7684\u65F6\u523B\u3002\u5E8F\u5217\u5B58\u4E3A alt:<connector_id>:<series id>\u3002\u8FD4\u56DE staging_sha256\uFF0C\u4E0B\u4E00\u6B65\u8C03 connector_test\u3002",
+    input: external_exports.object({
+      spec: zConnectorSpec,
+      code: external_exports.string().min(1).refine(
+        (s) => Buffer.byteLength(s, "utf8") <= MAX_CONNECTOR_CODE_BYTES,
+        { message: `\u4EE3\u7801\u4E0D\u80FD\u8D85\u8FC7 ${MAX_CONNECTOR_CODE_BYTES / 1024} KB` }
+      )
+    })
+  },
+  {
+    name: "connector_test",
+    scope: "connectors",
+    mainOnly: true,
+    description: `\u5728\u6C99\u7BB1\u91CC\u8BD5\u8DD1\u4E00\u6B21 connector_propose \u63D0\u4EA4\u7684\u8FDE\u63A5\u5668\uFF08\u6700\u957F ${CONNECTOR_TEST_TIMEOUT_SEC} \u79D2\uFF09\uFF0C\u7ED3\u679C\u4E0D\u5165\u5E93\uFF1A\u8FD4\u56DE ok\u3001\u884C\u6570\u3001\u6BCF\u6761\u5E8F\u5217\u7684\u8D77\u6B62\u65E5\u671F\u548C\u6761\u6570\u3001\u524D 10 \u884C\u6837\u672C\u3001\u5B9E\u9645\u8BBF\u95EE\u7684\u57DF\u540D\u3001stderr \u672B\u5C3E\u548C\u9519\u8BEF\u3002ok \u4E3A true \u540E\u624D\u80FD\u7528 config_propose {target: "connector_install"} \u63D0\u8BAE\u5B89\u88C5\uFF1B\u628A\u57DF\u540D\u3001\u5386\u53F2\u957F\u5EA6\u3001\u53D1\u5E03\u5EF6\u8FDF\u7684\u5904\u7406\u548C\u6837\u672C\u544A\u8BC9\u7528\u6237\u3002\u6C99\u7BB1\u4E0D\u53EF\u7528\uFF08macOS\u3001\u6CA1\u88C5 bubblewrap\uFF09\u65F6 ok \u4E3A false \u5E76\u8BF4\u660E\u539F\u56E0\uFF0C\u4E0D\u4F1A\u5728\u6C99\u7BB1\u5916\u8FD0\u884C\u3002`,
+    input: external_exports.object({
+      id: zSlug,
+      staging_sha256: zSha256,
+      since: zIsoDate.optional()
+    })
+  }
+];
+
+// packages/protocol/src/tools/read.ts
 var symbols = external_exports.array(external_exports.string()).max(50);
-var TOOL_SPECS = [
+var READ_TOOLS = [
   {
     name: "portfolio_get",
     scope: "portfolio",
@@ -31249,22 +31808,285 @@ var TOOL_SPECS = [
       end: zIsoDate,
       as_of: zUtc.optional()
     })
-  },
-  {
-    name: "backtest_run",
-    scope: "backtest",
-    description: "\u6309\u89C4\u5219\u56DE\u6D4B\u4E00\u4E2A\u6807\u7684\uFF0C\u6BCF\u5929\u53EA\u7528\u5F53\u5929\u80FD\u770B\u5230\u7684\u5386\u53F2\u6570\u636E\uFF0C\u8FD4\u56DE\u6307\u6807\u3001\u57FA\u51C6\u3001\u4EA4\u6613\uFF08\u8D85\u8FC7 200 \u7B14\u65F6\u53EA\u7ED9\u6700\u540E 200 \u7B14\uFF09\u548C\u6708\u672B\u8D44\u91D1\u66F2\u7EBF\uFF0C\u6BCF\u4E2A\u6570\u5B57\u5E26 ref\uFF1B\u7ED3\u679C\u53EA\u662F\u5386\u53F2\u56DE\u6D4B\uFF0C\u4E0D\u662F\u6295\u8D44\u5EFA\u8BAE\u3002",
-    input: external_exports.strictObject({ rule: zBacktestRule })
-  },
-  {
-    name: "backtest_sweep",
-    scope: "backtest",
-    description: "\u5BF9\u89C4\u5219\u7684\u53C2\u6570\u7F51\u683C\u9010\u4E2A\u56DE\u6D4B\uFF0C\u6309 split \u5206\u8BAD\u7EC3\u671F\u548C\u6D4B\u8BD5\u671F\uFF0C\u6BCF\u5929\u53EA\u7528\u5F53\u5929\u80FD\u770B\u5230\u7684\u5386\u53F2\u6570\u636E\uFF0C\u8FD4\u56DE\u6BCF\u7EC4\u53C2\u6570\u7684\u6307\u6807\u548C\u7A33\u5B9A\u6027\uFF1B\u7ED3\u679C\u53EA\u662F\u5386\u53F2\u56DE\u6D4B\uFF0C\u4E0D\u662F\u6295\u8D44\u5EFA\u8BAE\u3002",
-    input: zSweepArgs
   }
 ];
+
+// packages/protocol/src/tools/records.ts
+var RECORD_TEXT_MAX = 2e4;
+var zRef = external_exports.string().min(1).max(500);
+var zConclusionSlug = external_exports.string().min(1).max(60).regex(
+  /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
+  "slug \u53EA\u80FD\u662F\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u548C\u8FDE\u5B57\u7B26\uFF0C\u5982 nvda-earnings-q3"
+);
+var RECORDS_TOOLS = [
+  {
+    name: "research_append",
+    scope: "records",
+    description: "\u628A\u4E00\u6BB5\u7814\u7A76\u7B14\u8BB0\uFF08\u4E2D\u95F4\u53D1\u73B0\u3001\u67E5\u8FC7\u7684\u6570\u636E\u3001\u5F85\u6838\u5B9E\u7684\u70B9\uFF09\u8FFD\u52A0\u5230\u672C\u6B21\u8FD0\u884C\u7684\u7814\u7A76\u8BB0\u5F55\u91CC\uFF0Crefs \u5199\u8FD9\u6BB5\u7528\u5230\u7684\u5DE5\u5177 ref\u3002\u53EA\u8FFD\u52A0\u3001\u4E0D\u80FD\u6539\u3002\u8FD4\u56DE\u5199\u5230\u54EA\u4E2A\u6587\u4EF6\u3002",
+    input: external_exports.object({
+      text: external_exports.string().min(1).max(RECORD_TEXT_MAX),
+      refs: external_exports.array(zRef).max(200).optional()
+    })
+  },
+  {
+    name: "conclusion_record",
+    scope: "records",
+    description: "\u628A\u4E00\u6761\u7ED3\u8BBA\u5B58\u6210 conclusions/<\u7F8E\u4E1C\u65E5\u671F>-<slug>.md\u3002body_md \u662F\u6B63\u6587\uFF08Markdown\uFF09\uFF1Bnumbers \u5217\u51FA\u6B63\u6587\u91CC\u7528\u5230\u7684\u6BCF\u4E2A\u6570\u5B57\uFF1Avalue \u7167\u6B63\u6587\u5199\u6CD5\uFF0Cref \u662F\u5DE5\u5177\u8FD4\u56DE\u7684 ref\uFF0C\u7B97\u51FA\u6765\u7684\u6570\u5199 formula \u548C inputs\u3002\u540C\u540D\u6587\u4EF6\u5DF2\u5B58\u5728\u65F6\u53E6\u5B58\u4E3A -2\u3001-3\uFF0C\u4E0D\u8986\u76D6\u3002\u8FD4\u56DE\u6587\u4EF6\u8DEF\u5F84\u3002",
+    input: external_exports.object({
+      slug: zConclusionSlug,
+      title: external_exports.string().min(1).max(200),
+      body_md: external_exports.string().min(1).max(RECORD_TEXT_MAX),
+      numbers: external_exports.array(zNumberUse).max(200)
+    })
+  }
+];
+
+// packages/protocol/src/tools/runs.ts
+var zWorkflowSymbol = external_exports.string().min(1).max(32).regex(/^[A-Za-z0-9.^:=_-]+$/);
+var RUNS_TOOLS = [
+  {
+    name: "push_test",
+    scope: "runs",
+    mainOnly: true,
+    description: "\u7ED9\u5DF2\u7ED1\u5B9A\u7684 Telegram \u53D1\u4E00\u6761\u6D4B\u8BD5\u6D88\u606F\uFF0C\u8FD4\u56DE {ok, detail}\u3002\u7528\u6237\u95EE\u201C\u63A8\u9001\u901A\u4E0D\u901A\u201D\u6216\u521A\u7ED1\u5B9A\u5B8C\u65F6\u7528\uFF1B\u6CA1\u7ED1\u5B9A\u65F6 detail \u8BF4\u660E\u600E\u4E48\u7ED1\u5B9A\uFF08Vault \u5B58 bot token\uFF0C\u7ED9 bot \u53D1 /start\uFF0C\u56DE\u5BF9\u8BDD\u786E\u8BA4\uFF09\u3002",
+    input: external_exports.object({})
+  },
+  {
+    name: "spend_summary",
+    scope: "runs",
+    mainOnly: true,
+    description: "\u65E0\u4EBA\u503C\u5B88\u8FD0\u884C\uFF08\u5B9A\u65F6\u7B80\u62A5\u3001\u4E8B\u4EF6\u8BC4\u4F30\u3001\u56FA\u5B9A\u6D41\u7A0B\uFF09\u67D0\u4E2A\u6708\u7684\u82B1\u8D39\uFF1A\u5408\u8BA1\u3001\u6309\u4EFB\u52A1\u7C7B\u578B\u548C harness \u5206\u5F00\u3001\u8FD0\u884C\u6B21\u6570\u3001\u6BCF\u6708\u4E0A\u9650\u548C\u5269\u4F59\uFF0C\u90FD\u662F\u4F30\u7B97\u3002\u6708\u4EFD\u6309\u5B9A\u65F6\u4EFB\u52A1\u7684\u65F6\u533A\u7B97\uFF0C\u4E0D\u7ED9 month \u65F6\u662F\u672C\u6708\u3002\u7528\u6237\u95EE\u201C\u8FD9\u4E2A\u6708\u82B1\u4E86\u591A\u5C11\u201D\u201C\u8FD8\u5269\u591A\u5C11\u989D\u5EA6\u201D\u65F6\u7528\u3002",
+    input: external_exports.object({
+      month: external_exports.string().regex(MONTH_RE, "\u6708\u4EFD\u5199\u6210 YYYY-MM").optional()
+    })
+  },
+  {
+    name: "runs_list",
+    scope: "runs",
+    mainOnly: true,
+    description: "\u6700\u8FD1\u7684\u65E0\u4EBA\u503C\u5B88\u8FD0\u884C\uFF0C\u6700\u65B0\u7684\u5728\u524D\uFF1A\u4EFB\u52A1 id\u3001\u7C7B\u578B\u3001\u89E6\u53D1\u65B9\u5F0F\u3001\u72B6\u6001\u3001\u5F00\u59CB\u65F6\u95F4\u3001\u82B1\u8D39\uFF08\u4F30\u7B97\uFF09\u548C\u51FA\u5904\u6838\u5BF9\u7ED3\u679C\u3002\u7528\u6237\u95EE\u201C\u6628\u5929\u7684\u7B80\u62A5\u8DD1\u4E86\u6CA1\u6709\u201D\u201C\u6700\u8FD1\u54EA\u6B21\u5931\u8D25\u4E86\u201D\u65F6\u7528\uFF1Bkind \u53EF\u9009 brief\u3001event_wake\u3001workflow\u3002",
+    input: external_exports.object({
+      limit: external_exports.int().min(1).max(50).default(20),
+      kind: external_exports.string().min(1).max(40).optional()
+    })
+  },
+  {
+    name: "workflow_start",
+    scope: "runs",
+    mainOnly: true,
+    description: "\u542F\u52A8\u56FA\u5B9A\u6D41\u7A0B\u3002\u76EE\u524D\u53EA\u6709 event_impact\uFF1A\u67D0\u4E2A\u4E8B\u4EF6\uFF08\u8D22\u62A5\u3001\u516C\u544A\u3001\u5927\u8DCC\uFF09\u5BF9\u7EC4\u5408\u7684\u5F71\u54CD\uFF0C\u7531\u56DB\u4E2A\u65E0\u4EBA\u503C\u5B88\u6B65\u9AA4\u5B8C\u6210\uFF08\u5B8F\u89C2\u80CC\u666F\u3001\u6807\u7684\u8868\u73B0\u3001\u4E8B\u4EF6\u65B0\u95FB\u5E76\u884C\uFF0C\u6700\u540E\u7B97\u5BF9\u7EC4\u5408\u7684\u5F71\u54CD\uFF09\uFF0C\u4F1A\u82B1\u8BA2\u9605\u989D\u5EA6\u3002args\uFF1Asymbols \u76F8\u5173\u6807\u7684\uFF0Cevent \u4E00\u53E5\u8BDD\u5199\u4E8B\u4EF6\uFF0Cas_of \u65F6\u95F4\u70B9\uFF08YYYY-MM-DDTHH:MM:SSZ\uFF0C\u53EF\u7701\u7565\uFF09\u3002\u8FD4\u56DE {run_id, estimated_usd\uFF08\u4F30\u7B97\uFF09}\uFF1B\u9884\u4F30\u8D85\u8FC7\u672C\u6B21\u9884\u7B97\u6216\u672C\u6708\u5269\u4F59\u989D\u5EA6\u65F6\u8FD4\u56DE\u9519\u8BEF\u3001\u4E0D\u542F\u52A8\uFF0C\u8FD9\u65F6\u5148\u95EE\u7528\u6237\u3002\u542F\u52A8\u540E\u7528 workflow_wait \u7B49\u7ED3\u679C\u3002",
+    input: external_exports.object({
+      name: external_exports.literal("event_impact"),
+      args: external_exports.strictObject({
+        symbols: external_exports.array(zWorkflowSymbol).min(1).max(20).optional(),
+        event: external_exports.string().min(1).max(500).optional(),
+        as_of: zUtc.optional()
+      }).default({})
+    })
+  },
+  {
+    name: "workflow_wait",
+    scope: "runs",
+    mainOnly: true,
+    description: `\u7B49\u56FA\u5B9A\u6D41\u7A0B\u7684\u8FDB\u5C55\uFF0C\u6700\u591A timeout_sec \u79D2\uFF08\u9ED8\u8BA4 120\uFF0C\u6700\u591A ${WORKFLOW_WAIT_MAX_SEC}\uFF09\u3002\u8FD4\u56DE status\uFF1Arunning \u8FD8\u5728\u8DD1\uFF08\u518D\u8C03\u4E00\u6B21\uFF09\uFF1Bneeds_input \u67D0\u4E00\u6B65\u7F3A\u4FE1\u606F\uFF0Cquestions \u91CC\u662F\u8981\u95EE\u7528\u6237\u7684\u95EE\u9898\uFF08\u5E26 step \u548C id\uFF09\uFF0C\u95EE\u6E05\u695A\u540E\u7528 workflow_answer \u56DE\u7B54\uFF0C\u4E0D\u8981\u66FF\u7528\u6237\u7F16\uFF0C${WORKFLOW_INPUT_EXPIRY_HOURS} \u5C0F\u65F6\u5185\u6CA1\u6709\u56DE\u7B54\u6D41\u7A0B\u4F1A\u8FC7\u671F\u505C\u6B62\uFF08failed\uFF09\uFF0C\u5E76\u63A8\u9001\u544A\u8BC9\u7528\u6237\uFF1Bsucceeded \u5B8C\u6210\uFF0Cresult \u662F\u5404\u6B65\u7684 data \u548C claims\uFF08\u6570\u5B57\u548C\u51FA\u5904\uFF09\uFF1Bfailed \u5931\u8D25\uFF0Cerror \u8BF4\u660E\u539F\u56E0\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u91CD\u8DD1\u3002`,
+    input: external_exports.object({
+      run_id: external_exports.string().min(1).max(100),
+      timeout_sec: external_exports.int().min(1).max(WORKFLOW_WAIT_MAX_SEC).default(120)
+    })
+  },
+  {
+    name: "workflow_answer",
+    scope: "runs",
+    mainOnly: true,
+    description: `\u56DE\u7B54\u56FA\u5B9A\u6D41\u7A0B\u67D0\u4E00\u6B65\u7684\u95EE\u9898\uFF08workflow_wait \u8FD4\u56DE needs_input \u65F6\uFF09\u3002step \u662F\u6B65\u9AA4 id\uFF0Canswers \u7684 id \u5BF9\u5E94\u95EE\u9898\u7684 id\uFF0Ctext \u5199\u7528\u6237\u7684\u56DE\u7B54\u3002\u8FD9\u4E00\u6B65\u4F1A\u7EED\u63A5\u539F\u6765\u7684\u4F1A\u8BDD\u7EE7\u7EED\u505A\uFF1B\u6BCF\u6B65\u6700\u591A\u8FFD\u95EE 2 \u8F6E\uFF0C\u7B2C 3 \u6B21\u8FD8\u7F3A\u4FE1\u606F\u5C31\u5224\u5931\u8D25\u3002\u63D0\u95EE\u540E ${WORKFLOW_INPUT_EXPIRY_HOURS} \u5C0F\u65F6\u5185\u6CA1\u6709\u56DE\u7B54\uFF0C\u6D41\u7A0B\u8FC7\u671F\u505C\u6B62\uFF0C\u518D\u56DE\u7B54\u4F1A\u8FD4\u56DE\u9519\u8BEF\uFF0C\u53EA\u80FD\u7528 workflow_start \u91CD\u65B0\u542F\u52A8\u3002\u56DE\u7B54\u540E\u7528 workflow_wait \u7EE7\u7EED\u7B49\u3002`,
+    input: external_exports.object({
+      run_id: external_exports.string().min(1).max(100),
+      step: external_exports.string().min(1).max(40),
+      answers: external_exports.array(
+        external_exports.object({
+          id: external_exports.string().min(1).max(40),
+          text: external_exports.string().min(1).max(2e3)
+        })
+      ).min(1).max(5)
+    })
+  }
+];
+
+// packages/protocol/src/tools/vault.ts
+var VAULT_TOOLS = [
+  {
+    name: "vault_list",
+    scope: "vault",
+    mainOnly: true,
+    description: "\u5217\u51FA Vault \u91CC\u7684\u6761\u76EE\uFF1A\u540D\u79F0\u3001\u7C7B\u578B\u3001\u7F51\u5740\u3001\u6709\u6CA1\u6709\u7528\u6237\u540D\u3001\u6388\u6743\u7ED9\u4E86\u54EA\u4E9B\u8FDE\u63A5\u5668\u3001\u6DFB\u52A0/\u66F4\u65B0/\u4E0A\u6B21\u4F7F\u7528/\u8FC7\u671F\u65F6\u95F4\u3002\u4E0D\u542B\u5BC6\u7801\u3001key\u3001\u7528\u6237\u540D\u548C\u5907\u6CE8\u672C\u8EAB\uFF0C\u4E5F\u6CA1\u6709\u4EFB\u4F55\u5DE5\u5177\u80FD\u8BFB\u5230\u660E\u6587\u3002Vault \u9501\u7740\u65F6 locked \u4E3A true\u3001entries \u4E3A\u7A7A\uFF0C\u544A\u8BC9\u7528\u6237\u5728\u7EC8\u7AEF\u6267\u884C houseview unlock\u3002",
+    input: external_exports.object({})
+  },
+  {
+    name: "vault_input_link",
+    scope: "vault",
+    mainOnly: true,
+    description: "\u751F\u6210\u4E00\u4E2A\u672C\u673A\u8F93\u5165\u9875\u94FE\u63A5\uFF08127.0.0.1\uFF0C5 \u5206\u949F\u5185\u6709\u6548\u3001\u63D0\u4EA4\u4E00\u6B21\u5C31\u5931\u6548\uFF09\uFF0C\u8BA9\u7528\u6237\u81EA\u5DF1\u5728\u9875\u9762\u4E0A\u8F93\u5165\u6216\u66FF\u6362\u5BC6\u7801\u3001API key\u3001token\u3001\u5907\u6CE8\uFF1B\u5BC6\u94A5\u4E0D\u8981\u5728\u5BF9\u8BDD\u91CC\u8981\uFF0C\u4E5F\u4E0D\u8981\u8BA9\u7528\u6237\u8D34\u8FDB\u5BF9\u8BDD\u3002\u7ED9\u4E86 for_connector \u65F6\u9875\u9762\u4E0A\u6709\u4E00\u4E2A\u9ED8\u8BA4\u4E0D\u52FE\u7684\u201C\u5141\u8BB8\u8BE5\u8FDE\u63A5\u5668\u4F7F\u7528\u201D\u590D\u9009\u6846\u3002\u628A url \u53D1\u7ED9\u7528\u6237\uFF1B\u4E3B\u673A\u662F\u8FDC\u7A0B\u7684\uFF08\u5982 EC2\uFF09\u65F6\u540C\u65F6\u7ED9\u51FA ssh_hint \u91CC\u7684\u7AEF\u53E3\u8F6C\u53D1\u547D\u4EE4\u3002replacing \u4E3A true \u8868\u793A\u4F1A\u66FF\u6362\u5DF2\u6709\u6761\u76EE\uFF08\u5143\u6570\u636E\u4FDD\u7559\uFF09\u3002\u7ED9\u5DF2\u6709\u6761\u76EE\u52A0\u8FDE\u63A5\u5668\u6388\u6743\u7528 config_propose \u7684 vault_grant\u3002",
+    input: external_exports.object({
+      name: zVaultName2,
+      kind: zVaultKind,
+      for_connector: zConnectorId.optional(),
+      url: external_exports.string().max(2e3).optional()
+    })
+  },
+  {
+    name: "vault_view_link",
+    scope: "vault",
+    mainOnly: true,
+    description: "\u7528\u6237\u60F3\u770B\u81EA\u5DF1\u5B58\u7684\u5BC6\u7801\u6216 key \u65F6\u7528\uFF1A\u751F\u6210\u4E00\u4E2A\u672C\u673A\u67E5\u770B\u9875\u94FE\u63A5\uFF0C\u7528\u6237\u5728\u9875\u9762\u4E0A\u518D\u8F93\u5165\u4E00\u6B21 Vault \u53E3\u4EE4\u624D\u663E\u793A\u660E\u6587\uFF0830 \u79D2\u540E\u81EA\u52A8\u9690\u85CF\uFF09\u3002\u4F60\u62FF\u4E0D\u5230\u660E\u6587\uFF0C\u53EA\u628A url\uFF08\u8FDC\u7A0B\u4E3B\u673A\u518D\u52A0 ssh_hint\uFF09\u53D1\u7ED9\u7528\u6237\u3002",
+    input: external_exports.object({ name: zVaultName2 })
+  },
+  {
+    name: "vault_delete",
+    scope: "vault",
+    mainOnly: true,
+    confirm: true,
+    description: "\u5220\u9664\u4E00\u4E2A Vault \u6761\u76EE\uFF08\u4E0D\u80FD\u64A4\u9500\uFF0C\u660E\u6587\u5C31\u6CA1\u4E86\uFF09\u3002\u53EA\u5728\u7528\u6237\u660E\u786E\u8981\u5220\u65F6\u8C03\u7528\u3002\u5220\u5B8C\u628A reminder \u8F6C\u544A\u7528\u6237\uFF1A\u5230\u6765\u6E90\u65B9\u90A3\u91CC\u4E5F\u4F5C\u5E9F\u8FD9\u4E2A key \u6216\u6539\u5BC6\u7801\u3002\u8FD4\u56DE awaiting_confirmation \u65F6\u544A\u8BC9\u7528\u6237\u53BB Telegram \u70B9\u786E\u8BA4\u3002",
+    input: external_exports.object({ name: zVaultName2 })
+  }
+];
+
+// packages/protocol/src/tools/index.ts
+var zNum2 = external_exports.object({
+  value: external_exports.union([external_exports.string(), external_exports.number()]).nullable(),
+  ref: external_exports.string()
+});
+var ALL_TOOL_SPECS = [
+  ...READ_TOOLS,
+  ...BACKTEST_TOOLS,
+  ...CONFIG_TOOLS,
+  ...VAULT_TOOLS,
+  ...CONNECTORS_TOOLS,
+  ...RUNS_TOOLS,
+  ...RECORDS_TOOLS
+];
+var TOOL_SPECS = ALL_TOOL_SPECS.filter(
+  (t) => !t.placeholder
+);
 function toolJsonSchema(spec) {
   return external_exports.toJSONSchema(spec.input, { io: "input" });
+}
+
+// packages/core/src/dataengine/supervisor.ts
+var DEFAULT_TIMEOUT_MS = 12e4;
+var DEFAULT_METHOD_TIMEOUTS = {
+  backtest_sweep: 3e5
+};
+var MAX_REQUEST_BYTES = 1024 * 1024;
+var MAX_LINE_BYTES = 64 * 1024 * 1024;
+
+// packages/core/src/daemon/client.ts
+var RPC_TIMEOUT_MS = 1e4;
+var ENGINE_TOOL_MARGIN_MS = 3e4;
+var ENGINE_TOOL_METHODS = {
+  backtest_run: "backtest_run",
+  backtest_sweep: "backtest_sweep"
+};
+function toolCallTimeoutMs(tool) {
+  if (tool === "connector_test")
+    return CONNECTOR_TEST_TIMEOUT_SEC * 1e3 + ENGINE_TOOL_MARGIN_MS;
+  if (tool === "workflow_wait")
+    return WORKFLOW_WAIT_MAX_SEC * 1e3 + ENGINE_TOOL_MARGIN_MS;
+  if (!Object.hasOwn(ENGINE_TOOL_METHODS, tool)) return RPC_TIMEOUT_MS;
+  const method = ENGINE_TOOL_METHODS[tool];
+  const engine = Object.hasOwn(DEFAULT_METHOD_TIMEOUTS, method) ? DEFAULT_METHOD_TIMEOUTS[method] : DEFAULT_TIMEOUT_MS;
+  return engine + ENGINE_TOOL_MARGIN_MS;
+}
+var DaemonNotRunning = class extends Error {
+  constructor() {
+    super("Houseview \u6CA1\u5728\u8FD0\u884C\uFF0C\u6267\u884C `houseview daemon start`");
+    this.name = "DaemonNotRunning";
+  }
+};
+var SOCKET_PATH_MAX = process.platform === "darwin" ? 103 : 107;
+var SocketPathTooLong = class extends Error {
+  constructor(path, limit) {
+    super(
+      `socket path too long (${Buffer.byteLength(path)} > ${limit} bytes): ${path}; set HOUSEVIEW_HOME to a shorter directory`
+    );
+    this.path = path;
+    this.limit = limit;
+    this.name = "SocketPathTooLong";
+  }
+  path;
+  limit;
+};
+function socketPathFor(home) {
+  return join2(home, "run", "houseviewd.sock");
+}
+function checkSocketPath(p, shown = p) {
+  if (Buffer.byteLength(p) > SOCKET_PATH_MAX)
+    throw new SocketPathTooLong(shown, SOCKET_PATH_MAX);
+}
+var RpcError = class extends Error {
+  constructor(code, message2) {
+    super(message2);
+    this.code = code;
+    this.name = "RpcError";
+  }
+  code;
+};
+function rpc(home, method, params, o = {}) {
+  const timeoutMs = o.timeoutMs ?? RPC_TIMEOUT_MS;
+  const path = socketPathFor(home);
+  try {
+    checkSocketPath(path);
+  } catch (e) {
+    return Promise.reject(e);
+  }
+  return new Promise((resolve, reject) => {
+    const sock = net.createConnection(path);
+    let buf = "";
+    let done = false;
+    const finish = (fn) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      sock.destroy();
+      fn();
+    };
+    const timer = setTimeout(
+      () => finish(() => reject(new Error(`rpc ${method} timed out`))),
+      timeoutMs
+    );
+    sock.setEncoding("utf8");
+    sock.on("connect", () => {
+      sock.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: params ?? {} })}
+`
+      );
+    });
+    sock.on("data", (chunk) => {
+      buf += chunk;
+      const nl = buf.indexOf("\n");
+      if (nl < 0) return;
+      let msg;
+      try {
+        msg = JSON.parse(buf.slice(0, nl));
+      } catch {
+        finish(() => reject(new Error("invalid response from daemon")));
+        return;
+      }
+      finish(() => {
+        if (msg.error) reject(new RpcError(msg.error.code, msg.error.message));
+        else resolve(msg.result);
+      });
+    });
+    sock.on("error", (e) => {
+      finish(
+        () => reject(
+          e.code === "ENOENT" || e.code === "ECONNREFUSED" ? new DaemonNotRunning() : e
+        )
+      );
+    });
+    sock.on("close", () => {
+      finish(() => reject(new Error("daemon closed the connection")));
+    });
+  });
 }
 
 // node_modules/.pnpm/@modelcontextprotocol+sdk@1.32.2_zod@4.6.7/node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-compat.js
@@ -33025,6 +33847,7 @@ var Server = class extends Protocol {
 
 // packages/shim/src/forward.ts
 var VERSION = "0.0.0";
+var MAX_CLIENT = 100;
 function message(e) {
   return e instanceof Error ? e.message : String(e);
 }
@@ -33038,9 +33861,13 @@ function createShim(o) {
     { name: "houseview", version: VERSION },
     { capabilities: { tools: {} } }
   );
+  const who = () => {
+    const name = server2.getClientVersion()?.name;
+    return name ? { client: name.slice(0, MAX_CLIENT) } : {};
+  };
   server2.setRequestHandler(ListToolsRequestSchema, async () => {
     try {
-      const r = await rpc(o.home, "tools.list", auth);
+      const r = await rpc(o.home, "tools.list", { ...auth, ...who() });
       return {
         tools: r.tools
       };
@@ -33067,6 +33894,7 @@ function createShim(o) {
         "tools.call",
         {
           ...auth,
+          ...who(),
           name: req.params.name,
           arguments: req.params.arguments ?? {}
         },

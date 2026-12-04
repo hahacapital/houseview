@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
@@ -54,7 +54,110 @@ describe("plugin package", () => {
 			expect(dir).toBe(PLUGIN);
 			expect(existsSync(join(dir, ".claude-plugin/plugin.json"))).toBe(true);
 			expect(existsSync(join(dir, ".codex-plugin/plugin.json"))).toBe(true);
+			expect(existsSync(join(dir, "plugin.json"))).toBe(true);
 		}
+	});
+
+	// Agent Plugins 1.0 (github.com/agentplugins/agent-plugins-spec, spec/1.0.0.md): the
+	// root plugin.json and mcp.json. Codex 0.146+ reads these instead of .codex-plugin's MCP
+	// file once plugin.json exists; Claude Code still reads its own two files.
+	describe("Agent Plugins 1.0", () => {
+		const SPEC = "https://agent-plugins.org/schemas/1.0.0";
+		const NAME = /^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
+
+		test("root plugin.json uses only the closed 1.0 fields and matches the vendor manifests", () => {
+			const m = readJson("plugin/plugin.json");
+			const allowed = [
+				"$schema",
+				"name",
+				"version",
+				"description",
+				"author",
+				"homepage",
+				"repository",
+				"license",
+				"keywords",
+				"extensions",
+			];
+			expect(Object.keys(m).filter((k) => !allowed.includes(k))).toEqual([]);
+			expect(m.$schema).toBe(`${SPEC}/plugin.schema.json`);
+			expect(m.name).toMatch(NAME);
+			expect(m.name.length).toBeLessThanOrEqual(64);
+			expect(
+				Object.keys(m.author ?? {}).filter(
+					(k) => !["name", "email", "url"].includes(k),
+				),
+			).toEqual([]);
+			const claude = readJson("plugin/.claude-plugin/plugin.json");
+			expect(m.name).toBe(claude.name);
+			expect(m.version).toBe(claude.version);
+			expect(m.description).toBe(claude.description);
+		});
+
+		test("mcp.json is a closed 1.0 stdio entry for the same server the vendor files name", () => {
+			const c = readJson("plugin/mcp.json");
+			expect(Object.keys(c).sort()).toEqual(["$schema", "mcpServers"]);
+			expect(c.$schema).toBe(`${SPEC}/mcp.schema.json`);
+			// Codex overlays .codex-mcp.json's env_vars onto the server of the same name.
+			expect(Object.keys(c.mcpServers)).toEqual(
+				Object.keys(readJson("plugin/.codex-mcp.json").mcpServers),
+			);
+			expect(Object.keys(c.mcpServers)).toEqual(
+				Object.keys(readJson("plugin/.mcp.json").mcpServers),
+			);
+			for (const s of Object.values(c.mcpServers) as Array<
+				Record<string, unknown>
+			>) {
+				expect(
+					Object.keys(s).filter(
+						(k) => !["type", "command", "args", "env", "cwd"].includes(k),
+					),
+				).toEqual([]);
+				expect(s.type).toBe("stdio");
+				// One executable token: a bare name or a contained ./ path.
+				expect(s.command).toMatch(/^(?:\.\/[^\s]+|[^\s/]+)$/);
+				expect(s.env).toBeUndefined();
+				const entry = (s.args as string[])[0] ?? "";
+				const root = "$" + "{PLUGIN_ROOT}/";
+				expect(entry.startsWith(root)).toBe(true);
+				expect(existsSync(join(PLUGIN, entry.slice(root.length)))).toBe(true);
+			}
+		});
+
+		test("every skill meets the Agent Skills name and description rules", () => {
+			// Agent Skills fields, plus the one Claude Code field the event_impact step skills
+			// need; a strict Agent Skills validator would skip those four skills.
+			const fields = [
+				"name",
+				"description",
+				"license",
+				"compatibility",
+				"metadata",
+				"allowed-tools",
+				"disable-model-invocation",
+			];
+			const dirs = readdirSync(join(PLUGIN, "skills"), {
+				withFileTypes: true,
+			}).filter((d) => d.isDirectory());
+			expect(dirs.length).toBeGreaterThan(0);
+			for (const d of dirs) {
+				const text = readFileSync(
+					join(PLUGIN, "skills", d.name, "SKILL.md"),
+					"utf8",
+				);
+				const fm = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1] ?? "";
+				const keys = [...fm.matchAll(/^([A-Za-z][\w-]*):/gm)].map(
+					(m) => m[1] ?? "",
+				);
+				expect(keys.filter((k) => !fields.includes(k))).toEqual([]);
+				const name = /^name: *(.*)$/m.exec(fm)?.[1]?.trim();
+				expect(name).toBe(d.name);
+				expect(name).toMatch(/^(?!.*--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/);
+				const desc = /^description: *(.*)$/m.exec(fm)?.[1]?.trim() ?? "";
+				expect(desc.length).toBeGreaterThan(0);
+				expect(desc.length).toBeLessThanOrEqual(1024);
+			}
+		});
 	});
 
 	test("the hook text is short and names the skill", () => {

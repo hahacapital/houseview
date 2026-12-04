@@ -14,7 +14,7 @@ import {
 } from "../src/connectors/mock-snaptrade/script.js";
 import { syncBrokerage } from "../src/ledger/sync.js";
 import { Ledger } from "../src/store/ledger.js";
-import { addDays, atEt } from "../src/time.js";
+import { addDays, atEt, isoUtc } from "../src/time.js";
 import { makePrices } from "./support/ledger-home.js";
 
 const BASE = loadScript(scenarioPath("baseline"));
@@ -36,6 +36,27 @@ test("rerun same day is idempotent", async () => {
 	expect(second.newTransactions).toBe(0);
 	expect(ledger.readSnapshot(second.stateDate)).toEqual(snap1);
 	expect(snap1?.some((s) => s.cash !== null)).toBe(true);
+});
+
+test("a later sync the same day appends a version stamped with its time", async () => {
+	const ledger = tmp();
+	const t1 = atEt("2026-07-16", "07:00");
+	const t2 = atEt("2026-07-16", "09:00");
+	const r1 = await syncBrokerage(
+		new MockSnapTradeClient(state, prices, () => t1),
+		ledger,
+		t1,
+	);
+	const r2 = await syncBrokerage(
+		new MockSnapTradeClient(state, prices, () => t2),
+		ledger,
+		t2,
+	);
+	expect(r2.stateDate).toBe(r1.stateDate);
+	expect(ledger.snapshotVersions(r1.stateDate)).toEqual([
+		isoUtc(t1),
+		isoUtc(t2),
+	]);
 });
 
 test("daily sync over a month matches generator", async () => {

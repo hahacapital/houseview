@@ -13,6 +13,7 @@ const cases: RefParts[] = [
 		kind: "pos",
 		accountId: "a:1",
 		stateDate: "2026-01-02",
+		ver: null,
 		symbol: "BRK@B",
 		field: "units",
 	},
@@ -20,10 +21,25 @@ const cases: RefParts[] = [
 		kind: "pos",
 		accountId: "a",
 		stateDate: "2026-01-02",
+		ver: null,
 		symbol: "X",
 		field: "costBasis",
 	},
-	{ kind: "cash", accountId: "a/b", stateDate: "2026-01-02" },
+	{
+		kind: "pos",
+		accountId: "a@b:c",
+		stateDate: "2026-01-02",
+		ver: "2026-01-02T23:00:00Z",
+		symbol: "BRK@B",
+		field: "price",
+	},
+	{ kind: "cash", accountId: "a/b", stateDate: "2026-01-02", ver: null },
+	{
+		kind: "cash",
+		accountId: "a@b",
+		stateDate: "2026-01-02",
+		ver: "2026-01-02T23:00:00Z",
+	},
 	{
 		kind: "pf",
 		asOf: "2026-01-02T00:00:00Z",
@@ -34,9 +50,20 @@ const cases: RefParts[] = [
 	{
 		kind: "chg",
 		from: "2026-01-01",
+		fromAsOf: null,
 		to: "2026-01-02",
+		toAsOf: null,
 		symbol: "X",
 		field: "unitsDelta",
+	},
+	{
+		kind: "chg",
+		from: "2026-01-01",
+		fromAsOf: "2026-01-02T04:59:59Z",
+		to: "2026-01-02",
+		toAsOf: "2026-01-02T18:00:00Z",
+		symbol: "A@B:C",
+		field: "valueDelta",
 	},
 	{ kind: "txn", accountId: "a", transactionId: "x/y:z", field: "fee" },
 	{
@@ -71,6 +98,64 @@ describe("refs", () => {
 				asOf: "T",
 			}),
 		).toBe("series:S:2026-01-02:V@T");
+	});
+	it("encodes versioned pos/cash and pinned chg instants as documented", () => {
+		const ver = "2026-01-02T23:00:00Z";
+		expect(
+			makeRef({
+				kind: "pos",
+				accountId: "a",
+				stateDate: "2026-01-02",
+				ver,
+				symbol: "X",
+				field: "units",
+			}),
+		).toBe("pos:a:2026-01-02@2026-01-02T23%3A00%3A00Z:X:units");
+		expect(
+			makeRef({ kind: "cash", accountId: "a", stateDate: "2026-01-02", ver }),
+		).toBe("cash:a:2026-01-02@2026-01-02T23%3A00%3A00Z");
+		expect(
+			makeRef({
+				kind: "chg",
+				from: "2026-01-01",
+				fromAsOf: "2026-01-02T04:59:59Z",
+				to: "2026-01-02",
+				toAsOf: ver,
+				symbol: "X",
+				field: "unitsDelta",
+			}),
+		).toBe(
+			"chg:2026-01-01@2026-01-02T04%3A59%3A59Z:2026-01-02@2026-01-02T23%3A00%3A00Z:X:unitsDelta",
+		);
+	});
+	it("parses the unversioned formats as ver / instants null", () => {
+		expect(parseRef("pos:a:2026-01-02:X:units")).toMatchObject({ ver: null });
+		expect(parseRef("cash:a:2026-01-02")).toMatchObject({ ver: null });
+		expect(parseRef("chg:2026-01-01:2026-01-02:X:unitsDelta")).toMatchObject({
+			fromAsOf: null,
+			toAsOf: null,
+		});
+	});
+	it("rejects half-pinned chg refs and empty versions", () => {
+		expect(() =>
+			makeRef({
+				kind: "chg",
+				from: "2026-01-01",
+				fromAsOf: "t",
+				to: "2026-01-02",
+				toAsOf: null,
+				symbol: "X",
+				field: "unitsDelta",
+			}),
+		).toThrow();
+		expect(() =>
+			parseRef("chg:2026-01-01@t:2026-01-02:X:unitsDelta"),
+		).toThrow();
+		expect(() => parseRef("pos:a:2026-01-02@:X:units")).toThrow();
+		expect(() => parseRef("cash:a:2026-01-02@")).toThrow();
+		expect(() =>
+			makeRef({ kind: "cash", accountId: "a", stateDate: "d", ver: "" }),
+		).toThrow();
 	});
 	it("makeRef rejects empty pf symbol and bad rec index", () => {
 		expect(() =>

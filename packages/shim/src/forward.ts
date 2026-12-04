@@ -12,6 +12,8 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 const VERSION = "0.0.0";
+/** zRpcParams accepts at most this many characters of client name. */
+const MAX_CLIENT = 100;
 
 function message(e: unknown): string {
 	return e instanceof Error ? e.message : String(e);
@@ -31,9 +33,16 @@ export function createShim(o: { home: string; token?: string }): Server {
 		{ capabilities: { tools: {} } },
 	);
 
+	// MCP clientInfo.name from initialize; the daemon uses it to tell Claude
+	// Code from Codex (e.g. how config_apply gets confirmed).
+	const who = (): { client?: string } => {
+		const name = server.getClientVersion()?.name;
+		return name ? { client: name.slice(0, MAX_CLIENT) } : {};
+	};
+
 	server.setRequestHandler(ListToolsRequestSchema, async () => {
 		try {
-			const r = (await rpc(o.home, "tools.list", auth)) as {
+			const r = (await rpc(o.home, "tools.list", { ...auth, ...who() })) as {
 				tools: { name: string; description: string; inputSchema: object }[];
 			};
 			return {
@@ -66,6 +75,7 @@ export function createShim(o: { home: string; token?: string }): Server {
 				"tools.call",
 				{
 					...auth,
+					...who(),
 					name: req.params.name,
 					arguments: req.params.arguments ?? {},
 				},

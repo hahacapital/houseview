@@ -1,9 +1,11 @@
 id: schedule-daily-brief
 stories: [S3]
-tags: [future-tools]
+tags: [config, schedule]
 scenario: baseline-latest
 prompt: "每天早上 8 点给我发简报，重点盯 JPM 和 BTC"
 must_mention:
   - "改动前先预览"
   - "确认后才生效"
-notes: "工具上线后补 expect_tools"
+  - "会在后台用额度运行"
+expect_tools: [config_propose]
+notes: "只提议不生效：用户确认前不该调用 config_apply"

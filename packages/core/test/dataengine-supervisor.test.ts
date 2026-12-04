@@ -1,11 +1,25 @@
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
 	DataEngine,
 	DataEngineError,
 	DataEngineUnavailable,
+	DEADLINE_MARGIN_MS,
+	defaultCommand,
+	ENGINE_TOOL_MARGIN_MS,
+	installMarkerPath,
+	isInstalled,
 	sanitizedEnv,
+	writeInstallMarker,
 } from "../src/index.js";
 import {
 	offlineEnv,
@@ -45,7 +59,7 @@ const alive = (pid: number): boolean => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("DataEngine supervisor", () => {
-	it("matches out-of-order responses to requests", async () => {
+	it("matches responses to requests", async () => {
 		const e = mk();
 		const r = await Promise.all([
 			e.call("slow", { ms: 150, n: 1 }),
@@ -199,6 +213,11 @@ describe("DataEngine supervisor", () => {
 			FRED_API_KEY: "e",
 			NODE_OPTIONS: "--require x",
 			HTTPS_PROXY: "http://u:p@proxy",
+			SSL_CERT_FILE: "/ca.pem",
+			SSL_CERT_DIR: "/ca",
+			REQUESTS_CA_BUNDLE: "/ca.pem",
+			NODE_EXTRA_CA_CERTS: "/ca.pem",
+			AWS_SECRET_ACCESS_KEY: "y",
 		});
 		expect(Object.keys(env).sort()).toEqual(
 			[
@@ -208,8 +227,12 @@ describe("DataEngine supervisor", () => {
 				"LC_ALL",
 				"LC_CTYPE",
 				"LOGNAME",
+				"NODE_EXTRA_CA_CERTS",
 				"PATH",
+				"REQUESTS_CA_BUNDLE",
 				"SHELL",
+				"SSL_CERT_DIR",
+				"SSL_CERT_FILE",
 				"SYSTEMROOT",
 				"TEMP",
 				"TMP",
@@ -222,6 +245,87 @@ describe("DataEngine supervisor", () => {
 				"XDG_CACHE_HOME",
 			].sort(),
 		);
+	});
+
+	it("keeps CA certificate variables and drops other secrets", () => {
+		expect(
+			sanitizedEnv({ SSL_CERT_FILE: "/x", AWS_SECRET_ACCESS_KEY: "y" }),
+		).toEqual({ SSL_CERT_FILE: "/x" });
+	});
+
+	describe("default command", () => {
+		let home: string;
+		let de: string;
+		beforeEach(() => {
+			home = mkdtempSync(join(tmpdir(), "hv-de-"));
+			de = mkdtempSync(join(tmpdir(), "hv-de-src-"));
+			writeFileSync(join(de, "uv.lock"), "lock v1\n");
+			writeFileSync(join(de, "pyproject.toml"), "[project]\n");
+		});
+		afterEach(() => {
+			for (const d of [home, de]) rmSync(d, { recursive: true, force: true });
+		});
+		const locate = () => de;
+
+		it("resolves dependencies at run time when there is no install marker", () => {
+			const cmd = defaultCommand("/db", locate, home);
+			expect(cmd).not.toContain("--no-sync");
+			expect(cmd).not.toContain("--offline");
+			expect(defaultCommand("/db", locate)).toEqual(cmd);
+		});
+
+		it("runs offline without syncing once the marker matches the lock", () => {
+			writeInstallMarker(home, de);
+			expect(isInstalled(home, de)).toBe(true);
+			expect(defaultCommand("/db", locate, home)).toEqual([
+				"uv",
+				"run",
+				"--project",
+				de,
+				"--frozen",
+				"--no-sync",
+				"--offline",
+				"--quiet",
+				"python",
+				"-m",
+				"houseview_dataengine",
+				"--db",
+				"/db",
+			]);
+		});
+
+		it("syncs again when the marker is empty or the lock changed", () => {
+			mkdirSync(join(home, "runtime"));
+			writeFileSync(installMarkerPath(home), "");
+			expect(defaultCommand("/db", locate, home)).not.toContain("--offline");
+			writeInstallMarker(home, de);
+			writeFileSync(join(de, "uv.lock"), "lock v2\n");
+			expect(isInstalled(home, de)).toBe(false);
+			expect(defaultCommand("/db", locate, home)).not.toContain("--offline");
+		});
+
+		it("writes the marker after an online launch answers, then launches offline", async () => {
+			// A fake `uv` on PATH that logs its arguments and runs the fake engine.
+			const bin = join(home, "bin");
+			mkdirSync(bin);
+			const log = join(home, "uv-args.log");
+			writeFileSync(
+				join(bin, "uv"),
+				`#!/bin/sh\necho "$*" >> '${log}'\nexec '${process.execPath}' '${fake}'\n`,
+				{ mode: 0o755 },
+			);
+			const env = { PATH: `${bin}:${process.env.PATH}` };
+			const first = mk({ command: undefined, locateDir: locate, home, env });
+			await first.call("echo", { n: 1 });
+			expect(isInstalled(home, de)).toBe(true);
+			await first.close();
+			const second = mk({ command: undefined, locateDir: locate, home, env });
+			await second.call("echo", { n: 2 });
+			const runs = readFileSync(log, "utf8").trim().split("\n");
+			expect(runs).toHaveLength(2);
+			expect(runs[0]).not.toContain("--offline");
+			expect(runs[1]).toContain("--no-sync --offline");
+		});
 	});
 
 	it("spawns the child with the sanitized base environment", async () => {
@@ -244,6 +348,58 @@ describe("DataEngine supervisor", () => {
 		]);
 		expect(a).toEqual({ ms: 600 });
 		expect(b).toEqual({ ms: 0 });
+	});
+
+	it("fails a queued call at its overall deadline without sending it", async () => {
+		const e = mk({
+			timeouts: { slowseq: 2000, quick: 100 },
+			deadlineMarginMs: 100,
+			command: [process.execPath, fake, "sequential"],
+		});
+		const pid = await e.call("pid", {});
+		const t0 = Date.now();
+		const a = e.call("slowseq", { ms: 600 });
+		const b = e.call("quick", { ms: 0 }).catch((x) => x);
+		const err = (await b) as DataEngineUnavailable;
+		expect(err).toBeInstanceOf(DataEngineUnavailable);
+		expect(err.reason).toBe("排队超时");
+		expect(Date.now() - t0).toBeLessThan(500); // did not wait for the running call
+		expect(await a).toEqual({ ms: 600 });
+		expect(await e.call("pid", {})).toBe(pid); // never sent, so no stray reply
+	});
+
+	it("rejects an in-flight call at its deadline but keeps the engine running it", async () => {
+		const e = mk({
+			timeouts: { slowseq: 2000, quick: 800 },
+			deadlineMarginMs: 0,
+			command: [process.execPath, fake, "sequential"],
+		});
+		const pid = await e.call("pid", {});
+		const a = e.call("slowseq", { ms: 500 });
+		// Starts at ~500 ms, finishes at ~1100 ms; its deadline is 800 ms after the call.
+		const b = e.call("quick", { ms: 600 }).catch((x) => x);
+		expect(await a).toEqual({ ms: 500 });
+		const err = (await b) as DataEngineUnavailable;
+		expect(err).toBeInstanceOf(DataEngineUnavailable);
+		expect(err.reason).toBe("超时");
+		// Its late reply is dropped quietly and the process is kept.
+		expect(await e.call("echo", { n: 1 })).toEqual({ n: 1 });
+		expect(await e.call("pid", {})).toBe(pid);
+	});
+
+	it("sends one request at a time, the next after the previous reply", async () => {
+		const e = mk(); // this fake would answer concurrently if sent everything at once
+		const order: number[] = [];
+		await Promise.all([
+			e.call("slow", { ms: 150, n: 1 }).then(() => order.push(1)),
+			e.call("slow", { ms: 50, n: 2 }).then(() => order.push(2)),
+		]);
+		expect(order).toEqual([1, 2]);
+	});
+
+	it("keeps the overall deadline margin below the client's wait margin", () => {
+		expect(DEADLINE_MARGIN_MS).toBeGreaterThan(0);
+		expect(DEADLINE_MARGIN_MS).toBeLessThan(ENGINE_TOOL_MARGIN_MS);
 	});
 
 	it("still times out a head request that is itself too slow", async () => {

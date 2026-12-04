@@ -1,0 +1,8 @@
+{
+	"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+	"name": "houseview",
+	"version": "0.1.0",
+	"description": "个人投资研究：查持仓、对账、行情、宏观、新闻，用规则做历史回测。只提供信息，不给买卖建议。",
+	"author": { "name": "Houseview" },
+	"repository": "https://github.com/hahacapital/houseview"
+}

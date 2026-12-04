@@ -1,4 +1,11 @@
-export type HarnessName = "claude" | "codex";
+import type {
+	HarnessName,
+	ToolCall,
+	Transcript,
+} from "@houseview/core/harness";
+
+export type { HarnessName, ToolCall, Transcript };
+
 export interface HarnessRun {
 	prompt: string;
 	workdir: string;
@@ -18,33 +25,6 @@ export interface HarnessRun {
 	rawOut: string; // 原始输出写到这个路径
 	/** Test seam: extra variable names the child may see (see harnessEnv). */
 	passEnv?: string[];
-}
-export interface ToolCall {
-	name: string;
-	args: unknown;
-	result: string;
-	isError: boolean;
-}
-export interface Transcript {
-	harness: HarnessName;
-	status:
-		| "ok"
-		| "error"
-		| "timeout"
-		| "over_budget"
-		| "max_turns"
-		| "env_leak"
-		| "aborted";
-	answer: string;
-	toolCalls: ToolCall[];
-	shellCalls: number;
-	costUsd: number | null;
-	costEstimated: boolean;
-	tokens: { input: number; output: number; cachedInput: number };
-	model: string | null;
-	/** houseview skills the agent loaded (claude `Skill` calls), in order */
-	skills?: string[];
-	error?: string;
 }
 export interface PreflightOptions {
 	/** the run uses the plugin (see HarnessRun.pluginDir) */

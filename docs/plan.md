@@ -122,10 +122,13 @@ dataengine/      Python（uv）：backtest · signals · events · stats；包�
   sql/as_of.sql        "当时能看到什么"的唯一定义，TS 和 Python 共用
   tests/conformance/   两边都要通过的输入和期望输出
 plugin/          Claude Code 和 Codex 共用的一个插件
+  plugin.json · mcp.json                                    Agent Plugins 1.0 的通用清单和 MCP 配置
   .claude-plugin/plugin.json · .codex-plugin/plugin.json    两份清单
   .mcp.json · .codex-mcp.json                               两份 MCP 配置
   skills/                                                   一份技能
   hooks/ · server/houseview-mcp.mjs                         会话提示；打包好的薄壳（需要系统 node ≥ 22，`pnpm build:plugin` 生成）
+  - 谁读哪份：Claude Code 只读 `.claude-plugin/` 和 `.mcp.json`（工具超时 360 秒）。Codex 0.146 起见到根目录 `plugin.json` 就改读 `mcp.json`，`.codex-plugin/` 只叠加界面信息和 `.codex-mcp.json` 里的环境变量白名单；`mcp.json` 写不了超时，交互时用 Codex 默认的 300 秒，超过 300 秒的参数扫描或 `workflow_wait` 会看到 Codex 自己的超时提示而不是 daemon 的报错。无人值守运行不受影响，运行器启动时自己传 MCP 配置。
+  - 不在 Agent Plugins 1.0 范围内、只能按各家固定位置放的：两份厂商清单、`.mcp.json` · `.codex-mcp.json`、`hooks/`、插件市场文件。
 .claude-plugin/marketplace.json · .agents/plugins/marketplace.json    两个插件市场，名字都是 houseview
 evals/           scenarios/ · cases/ · graders/ · results/
 tests/
@@ -136,7 +139,7 @@ tests/
   - 只读打开 `series.sqlite`，不联网、不碰 Vault、不写数据；常驻进程仍是唯一写入方。账本对账只是十进制加减，留在 TS（decimal.js）。
   - 开发时用 `uv run --project dataengine` 启动；回测结果写进 `runs/backtests/<编号>.json`，只写一次，数字的 ref 指向这份记录；参数扫描超时 300 秒，其他 120 秒；正式安装见下面的"分发"。
   - "当时能看到什么"只在 `sql/as_of.sql` 定义一次，两边共用，加一组两边都要通过的一致性用例。
-  - 分发：安装包带 `uv`，首次启动用 `uv sync --frozen` 把 Python 和依赖装进 `$HOUSEVIEW_HOME/runtime/`，不依赖系统 Python；首次启动要联网。
+  - 分发：安装包带 `uv`，首次启动用 `uv sync --frozen` 把 Python 和依赖装进 `$HOUSEVIEW_HOME/runtime/`，不依赖系统 Python；首次启动要联网。同步成功后记下 `uv.lock` 的指纹（`runtime/.installed`），之后离线启动；升级后锁文件变了，下一次启动自动联网重新同步一次。
   - 挂了：同步、对账、推送照常；回测类工具返回明确错误；规则提醒停了就推送告警，常驻进程自动重启它。
 - **装成服务**：`houseview daemon install` 生成 systemd user unit 或 launchd plist。
 - **装插件**：Claude Code 和 Codex 都走各自的插件市场（`houseview@houseview`），不再单独写安装命令〔我定〕。
@@ -204,6 +207,7 @@ $HOUSEVIEW_HOME/
 3. **你自己能看明文，但只在本机**。
    - daemon 在 `127.0.0.1` 随机端口临时起页面，URL 带一次性令牌，几分钟后失效。主机是远程的（EC2）时，agent 给出 `ssh -L` 端口转发命令。
    - 查看前再输入一次 Vault 口令；明文显示 30 秒自动隐藏，复制后 30 秒清空剪贴板（页面尽力而为）。
+   - 输入页上替换已有条目、或勾选授权给连接器时，也要输入 Vault 口令；口令连错 3 次链接作废。新建条目不授权则不用。
    - 能生成强密码，生成后直接存入。
 4. **条目**：名称、类型（connector_key / oauth_token / login / note）、网址、用户名、密文、备注、授权给哪些连接器、时间戳、过期时间。
 5. **连接器只能取授权给它的条目**：`vault.get(name, caller=connector_id)` 检查授权后返回。连接器用的（如 `vault:snaptrade`、Telegram 的 bot token）按需授权；个人账号默认不给任何连接器，包括 agent 现写的连接器。
@@ -358,7 +362,7 @@ $HOUSEVIEW_HOME/
 5. **无人值守运行遇到需要批准的操作就判定失败**，不挂起等人。
 6. **厂商自带的子 agent 不受凭证限制**，只用于不需要隔离权限的子任务。
 7. **固定流程的协调者是 daemon 里的代码，不是 LLM**；子 agent 之间不能互相发消息。信息只沿流程单向流动，每一段都过 schema 校验。点对点通信会让读新闻的 agent 能给看持仓的 agent 传话，隔离就失效了。
-8. **缺信息就提问，不要猜**。每步输出的 schema 里有 `needs_input` 状态，写明缺什么。daemon 先用工具数据回答，答不了再交给主 agent，主 agent 也答不了就问用户。拿到回答后续接同一个原生会话（`claude -p --resume <session_id>`、`codex exec resume <session_id>`），不从头重跑。
+8. **缺信息就提问，不要猜**。每步输出的 schema 里有 `needs_input` 状态，写明缺什么。daemon 先用工具数据回答，答不了再交给主 agent，主 agent 也答不了就问用户。拿到回答后续接同一个原生会话（`claude -p --resume <session_id>`、`codex exec resume <session_id>`），不从头重跑。提问后 24 小时没有回答，流程过期停止（按失败处理，释放预留的花费），推送一次告诉用户，之后再回答会报错，要重新启动流程。
 
 "反方"角色不做了。T3 和 Paseo 都没有、要自己做的：按子 agent 限定工具和数据、花费上限、嵌套深度上限、答案出处核对。
 

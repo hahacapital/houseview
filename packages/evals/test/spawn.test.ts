@@ -166,6 +166,30 @@ describe("harnessEnv", () => {
 		expect(base.ANTHROPIC_API_KEY).toBe("a"); // input untouched
 	});
 
+	it("keeps custom CA bundles and ALL_PROXY, so TLS-intercepting networks still reach the vendor API", () => {
+		const net = {
+			SSL_CERT_FILE: "/etc/corp/ca.pem",
+			SSL_CERT_DIR: "/etc/corp/certs",
+			NODE_EXTRA_CA_CERTS: "/etc/corp/extra.pem",
+			CODEX_CA_CERTIFICATE: "/etc/corp/codex.pem",
+			ALL_PROXY: "socks5://proxy:1080",
+			all_proxy: "socks5://proxy:1080",
+			// Python-only: neither CLI nor the node shim reads it
+			REQUESTS_CA_BUNDLE: "/etc/corp/py.pem",
+		};
+		const env = harnessEnv(net, "/tmp/h");
+		expect(env).toEqual({
+			SSL_CERT_FILE: "/etc/corp/ca.pem",
+			SSL_CERT_DIR: "/etc/corp/certs",
+			NODE_EXTRA_CA_CERTS: "/etc/corp/extra.pem",
+			CODEX_CA_CERTIFICATE: "/etc/corp/codex.pem",
+			ALL_PROXY: "socks5://proxy:1080",
+			all_proxy: "socks5://proxy:1080",
+			HOUSEVIEW_HOME: "/tmp/h",
+			MCP_TOOL_TIMEOUT: "360000",
+		});
+	});
+
 	it("passes extra names only when asked (test seam), never secrets by prefix", () => {
 		const env = harnessEnv(base, "/tmp/h", ["FAKE_MODE", "MISSING"]);
 		expect(env.FAKE_MODE).toBe("hang");

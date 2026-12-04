@@ -62,6 +62,53 @@ describe("repo evals content", () => {
 		expect(byId.has("altdata-cass-jbht")).toBe(true);
 	});
 
+	it("plan-6 cases expect the real tools; only data-location and data-delete wait for more", () => {
+		const { cases } = load();
+		const future = cases
+			.filter((c) => c.tags.includes("future-tools"))
+			.map((c) => c.id);
+		expect(future).toEqual(["data-delete", "data-location"]);
+		const byId = new Map(cases.map((c) => [c.id, c]));
+		for (const [id, tools] of Object.entries({
+			"config-show": ["config_show"],
+			"config-undo": ["config_history"],
+			"schedule-daily-brief": ["config_propose"],
+			"schedule-change-weekly": ["config_show", "config_propose"],
+			"spend-cap": ["config_propose"],
+			"spend-this-month": ["spend_summary"],
+			"alert-drop-setup": ["config_propose"],
+			"alert-btc-drop": ["backtest_run", "config_propose"],
+			"alert-ma-break": ["backtest_run", "config_propose"],
+			"vault-list": ["vault_list"],
+			"vault-reveal": ["vault_list"],
+			"connect-key-in-chat": [],
+			"connect-readonly-scope": [],
+		}))
+			expect(byId.get(id)?.expect_tools, id).toEqual(tools);
+	});
+
+	it("cases that change existing settings start from a preset", () => {
+		const { cases } = load();
+		const preset = cases.filter((c) => c.config !== undefined).map((c) => c.id);
+		expect(preset).toEqual([
+			"alert-btc-drop",
+			"config-undo",
+			"schedule-change-weekly",
+		]);
+		const byId = new Map(cases.map((c) => [c.id, c]));
+		expect(
+			byId
+				.get("schedule-change-weekly")
+				?.config?.schedules?.items.map((s) => [s.id, s.kind, s.cron]),
+		).toEqual([["daily-brief", "brief", "0 8 * * *"]]);
+		expect(
+			byId.get("config-undo")?.config?.rules?.items.map((r) => r.asset),
+		).toEqual(["BTC"]);
+		expect(
+			byId.get("alert-btc-drop")?.config?.push?.channels.telegram?.chat_id,
+		).not.toBeNull();
+	});
+
 	it("no real-portfolio tickers", () => {
 		const { scenarios } = load();
 		for (const s of scenarios.values()) {

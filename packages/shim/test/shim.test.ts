@@ -62,9 +62,9 @@ async function seriesToken(): Promise<string> {
 }
 
 describe("daemon running", () => {
-	test("no token lists all 10 tools", async () => {
+	test("no token lists all 20 tools", async () => {
 		const c = await connect(runHome);
-		expect((await c.listTools()).tools).toHaveLength(10);
+		expect((await c.listTools()).tools).toHaveLength(29);
 	});
 	test("series token lists 2 tools", async () => {
 		const c = await connect(runHome, await seriesToken());
@@ -99,10 +99,10 @@ describe("daemon running", () => {
 });
 
 describe("daemon down", () => {
-	test("lists static 10 tools", async () => {
+	test("lists the static tools", async () => {
 		const c = await connect(downHome);
 		const tools = (await c.listTools()).tools;
-		expect(tools).toHaveLength(10);
+		expect(tools).toHaveLength(29);
 		for (const t of tools) expect(t.inputSchema.type).toBe("object");
 	});
 	test("call returns error with start hint", async () => {
@@ -207,6 +207,15 @@ describe("robustness", () => {
 			rmSync(h, { recursive: true, force: true });
 		}
 	});
+	test("too-long socket path is named in the tool error, not connect EINVAL", async () => {
+		const long = join(downHome, "a".repeat(100));
+		const c = await connect(long);
+		const r = await c.callTool({ name: "series_search", arguments: {} });
+		expect(r.isError).toBe(true);
+		expect(text(r)).toContain(join(long, "run", "houseviewd.sock"));
+		expect(text(r)).toContain("HOUSEVIEW_HOME");
+		expect(text(r)).not.toContain("EINVAL");
+	});
 	test("empty HOUSEVIEW_TOKEN exits 1 (fail closed, never main agent)", () => {
 		const r = spawnSync(process.execPath, ["--import", "tsx", MAIN], {
 			env: {
@@ -281,5 +290,63 @@ process.stdout.write(String(Object.keys(M._cache).some((k) => k.includes("better
 		expect(r.status).toBe(1);
 		expect(r.stdout).toBe("");
 		expect(r.stderr).toContain("HOUSEVIEW_HOME");
+	});
+});
+
+describe("client name forwarding", () => {
+	test("tools.list and tools.call carry the MCP clientInfo.name", async () => {
+		const h = mkdtempSync(join(tmpdir(), "hv-s-"));
+		mkdirSync(join(h, "run"));
+		const seen: { method: string; params: Record<string, unknown> }[] = [];
+		// A fake daemon that records each request and answers it.
+		const srv = net.createServer((s) => {
+			let buf = "";
+			s.on("data", (d) => {
+				buf += d.toString();
+				for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+					const req = JSON.parse(buf.slice(0, i));
+					buf = buf.slice(i + 1);
+					seen.push({ method: req.method, params: req.params });
+					const result =
+						req.method === "tools.list" ? { tools: [] } : { result: {} };
+					s.write(`${JSON.stringify({ id: req.id, result })}\n`);
+				}
+			});
+		});
+		await new Promise<void>((r) =>
+			srv.listen(join(h, "run", "houseviewd.sock"), r),
+		);
+		try {
+			const server = createShim({ home: h, token: "hvt_x.y" });
+			const [a, b] = InMemoryTransport.createLinkedPair();
+			await server.connect(a);
+			const c = new Client({ name: "codex-mcp-client", version: "0.0.0" });
+			clients.push(c);
+			await c.connect(b);
+			await c.listTools();
+			await c.callTool({ name: "news_query", arguments: {} });
+			expect(seen.map((x) => [x.method, x.params.client])).toEqual([
+				["tools.list", "codex-mcp-client"],
+				["tools.call", "codex-mcp-client"],
+			]);
+			expect(seen[1]?.params.token).toBe("hvt_x.y");
+		} finally {
+			await new Promise((r) => srv.close(r));
+			rmSync(h, { recursive: true, force: true });
+		}
+	});
+	test("an overlong client name is cut to what the daemon accepts", async () => {
+		const server = createShim({ home: runHome });
+		const [a, b] = InMemoryTransport.createLinkedPair();
+		await server.connect(a);
+		const c = new Client({ name: "x".repeat(300), version: "0.0.0" });
+		clients.push(c);
+		await c.connect(b);
+		expect((await c.listTools()).tools).toHaveLength(29);
+		const r = await c.callTool({
+			name: "series_search",
+			arguments: { q: "CPI" },
+		});
+		expect(r.isError, text(r)).toBeFalsy();
 	});
 });

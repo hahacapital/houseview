@@ -16,7 +16,7 @@ import {
 import { z } from "zod";
 import { atomicCreateText } from "../store/files.js";
 import { isoUtc } from "../time.js";
-import { type ToolContext, ToolFailed } from "./context.js";
+import { type HandlerTable, type ToolContext, ToolFailed } from "./context.js";
 
 /** backtest_run returns at most this many trades: the last ones, with trades_truncated set. */
 export const MAX_TRADES = 200;
@@ -311,3 +311,8 @@ export async function backtestSweep(ctx: ToolContext, a: SweepArgs) {
 		warnings: r.warnings,
 	};
 }
+
+export const BACKTEST_HANDLERS: HandlerTable = {
+	backtest_run: backtestRun,
+	backtest_sweep: backtestSweep,
+};

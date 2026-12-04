@@ -9,7 +9,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { installMarkerPath, isInstalled } from "@houseview/core";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	detectPlatform,
 	installService,
@@ -400,6 +401,70 @@ test("the service gets the install-time PATH plus the node and uv directories", 
 		`Environment="PATH=/opt/node 22/bin:/usr/bin:${bin}:/bin"\n`,
 	);
 	expect(lines.join("\n")).not.toContain("uv");
+});
+
+describe("DataEngine sync at install", () => {
+	const setup = () => {
+		const bin = join(tmp, "uvbin");
+		mkdirSync(bin, { recursive: true });
+		writeFileSync(join(bin, "uv"), "#!/bin/sh\n", { mode: 0o755 });
+		const repo = join(tmp, "repo");
+		mkdirSync(join(repo, "dataengine"), { recursive: true });
+		writeFileSync(join(repo, "dataengine", "uv.lock"), "lock\n");
+		writeFileSync(join(repo, "dataengine", "pyproject.toml"), "[project]\n");
+		return { bin, repo, uv: join(bin, "uv") };
+	};
+	const unit = () => join(userHome, ".config/systemd/user/houseviewd.service");
+
+	test("syncs first, writes the install marker, then installs", async () => {
+		const { bin, repo, uv } = setup();
+		const { calls, run } = fakeRun((c) =>
+			c === "loginctl" ? { stdout: "Linger=yes" } : undefined,
+		);
+		const lines = await installService(
+			base(run, { envPath: `${bin}:/usr/bin`, repo }),
+		);
+		const sync = calls.indexOf(
+			`${uv} sync --frozen --quiet --project ${join(repo, "dataengine")}`,
+		);
+		expect(sync).toBeGreaterThan(-1);
+		expect(
+			calls.indexOf("systemctl --user enable --now houseviewd"),
+		).toBeGreaterThan(sync);
+		expect(lines).toContain("已同步 DataEngine 依赖");
+		expect(isInstalled(hvHome, join(repo, "dataengine"))).toBe(true);
+	});
+
+	test("a failed sync changes nothing", async () => {
+		const { bin, repo } = setup();
+		mkdirSync(join(userHome, ".config/systemd/user"), { recursive: true });
+		writeFileSync(unit(), "old unit\n");
+		const { calls, run } = fakeRun((c) =>
+			c.endsWith("uv") ? { code: 2, stderr: "no network" } : undefined,
+		);
+		await expect(
+			installService(
+				base(run, { envPath: `${bin}:/usr/bin`, repo, force: true }),
+			),
+		).rejects.toThrow(/同步失败.*no network.*没有改动/);
+		// Only platform detection and the sync ran: nothing was stopped.
+		expect(calls).toHaveLength(2);
+		expect(calls[1]).toContain(" sync --frozen");
+		expect(readFileSync(unit(), "utf8")).toBe("old unit\n");
+		expect(existsSync(installMarkerPath(hvHome))).toBe(false);
+	});
+
+	test("dry-run lists the sync and runs nothing", async () => {
+		const { bin, repo, uv } = setup();
+		const { calls, run } = fakeRun();
+		const lines = await installService(
+			base(run, { envPath: `${bin}:/usr/bin`, repo, dryRun: true }),
+		);
+		expect(lines).toContain(
+			`执行：${uv} sync --frozen --quiet --project ${join(repo, "dataengine")}`,
+		);
+		expect(calls.filter((c) => c.includes("sync"))).toEqual([]);
+	});
 });
 
 test("install warns when uv is not on PATH", async () => {

@@ -1,25 +1,11 @@
 import { z } from "zod";
-import { zBacktestRule, zSweepArgs } from "./backtest.js";
-import { zIsoDate, zUtc } from "./decimal.js";
-import type { Scope } from "./scopes.js";
-
-/** A number in a tool result: value plus a ref that `resolveRef` can recompute. */
-export const zNum = z.object({
-	value: z.union([z.string(), z.number()]).nullable(),
-	ref: z.string(),
-});
-export type Num = z.infer<typeof zNum>;
-
-export interface ToolSpec {
-	name: string;
-	scope: Scope;
-	description: string;
-	input: z.ZodObject;
-}
+import { zIsoDate, zUtc } from "../decimal.js";
+import type { ToolSpec } from "./index.js";
 
 const symbols = z.array(z.string()).max(50);
 
-export const TOOL_SPECS: readonly ToolSpec[] = [
+/** Read-only data tools: portfolio, series, news and calendar scopes. */
+export const READ_TOOLS: readonly ToolSpec[] = [
 	{
 		name: "portfolio_get",
 		scope: "portfolio",
@@ -102,22 +88,4 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
 			as_of: zUtc.optional(),
 		}),
 	},
-	{
-		name: "backtest_run",
-		scope: "backtest",
-		description:
-			"按规则回测一个标的，每天只用当天能看到的历史数据，返回指标、基准、交易（超过 200 笔时只给最后 200 笔）和月末资金曲线，每个数字带 ref；结果只是历史回测，不是投资建议。",
-		input: z.strictObject({ rule: zBacktestRule }),
-	},
-	{
-		name: "backtest_sweep",
-		scope: "backtest",
-		description:
-			"对规则的参数网格逐个回测，按 split 分训练期和测试期，每天只用当天能看到的历史数据，返回每组参数的指标和稳定性；结果只是历史回测，不是投资建议。",
-		input: zSweepArgs,
-	},
 ];
-
-export function toolJsonSchema(spec: ToolSpec): object {
-	return z.toJSONSchema(spec.input, { io: "input" });
-}

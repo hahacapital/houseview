@@ -56,23 +56,43 @@ export interface PortfolioView {
 const str = (d: Decimal | null): string | null =>
 	d === null ? null : decimalString(d);
 
-/** Latest snapshot per account with stateDate <= etDate(asOf) and snapshot.asOf <= asOf (no lookahead). */
-function pickSnapshots(
-	ctx: ToolContext,
-	asOf: UtcString,
-): Map<string, PositionSnapshot> {
+/** One account's position in a symbol, with where it was read from. */
+interface Held {
+	pos: Position;
+	stateDate: string;
+	ver: UtcString;
+}
+
+/** An account's snapshot and the version (syncedAt) of the day's file it came from. */
+interface Picked {
+	snap: PositionSnapshot;
+	ver: UtcString;
+}
+
+/**
+ * Latest snapshot per account with stateDate <= etDate(asOf) and snapshot.asOf
+ * <= asOf (no lookahead). Each day contributes only its newest version synced
+ * at or before asOf, so a later same-day sync never changes the answer for an
+ * asOf that has already passed.
+ */
+function pickSnapshots(ctx: ToolContext, asOf: UtcString): Map<string, Picked> {
 	const cutoff = etDate(parseUtc(asOf));
 	const dates = ctx.ledger
 		.snapshotDates()
 		.filter((d) => d <= cutoff)
 		.reverse();
-	const picked = new Map<string, PositionSnapshot>();
+	const picked = new Map<string, Picked>();
 	const known = new Set(ctx.ledger.readAccounts().accounts.map((x) => x.id));
 	for (const d of dates) {
 		if ([...known].every((id) => picked.has(id))) break;
-		for (const s of ctx.ledger.readSnapshot(d) ?? []) {
-			if (!picked.has(s.accountId) && s.asOf <= asOf)
-				picked.set(s.accountId, s);
+		const ver = ctx.ledger
+			.snapshotVersions(d)
+			.filter((v) => v <= asOf)
+			.at(-1);
+		if (ver === undefined) continue;
+		for (const snap of ctx.ledger.readSnapshot(d, { version: ver }) ?? []) {
+			if (!picked.has(snap.accountId) && snap.asOf <= asOf)
+				picked.set(snap.accountId, { snap, ver });
 		}
 	}
 	return picked;
@@ -82,7 +102,11 @@ export function portfolioGet(
 	ctx: ToolContext,
 	a: { as_of?: UtcString },
 ): PortfolioView {
-	const asOf = clampAsOf(ctx, a.as_of);
+	return portfolioAt(ctx, clampAsOf(ctx, a.as_of));
+}
+
+/** The portfolio as visible at `asOf`, which the caller has already clamped. */
+export function portfolioAt(ctx: ToolContext, asOf: UtcString): PortfolioView {
 	const { accounts, authorizations } = ctx.ledger.readAccounts();
 	const picked = pickSnapshots(ctx, asOf);
 	const usable = accounts.filter((x) => picked.has(x.id));
@@ -93,14 +117,14 @@ export function portfolioGet(
 	let cash = new Decimal(0);
 	// Frozen snapshots keep advancing their file date, so they must not set the "latest" bar.
 	const latest = usable.reduce((m, x) => {
-		const snap = picked.get(x.id) as PositionSnapshot;
+		const snap = (picked.get(x.id) as Picked).snap;
 		const frozen =
 			parseUtc(snap.asOf) < atEt(snap.stateDate, "16:00").minus({ days: 1 });
 		return frozen || snap.stateDate <= m ? m : snap.stateDate;
 	}, "");
 	for (const acct of accounts) {
-		const snap = picked.get(acct.id);
-		if (snap === undefined) {
+		const p = picked.get(acct.id);
+		if (p === undefined) {
 			// Known account with nothing visible yet: say so instead of dropping it.
 			accountViews.push({
 				id: acct.id,
@@ -114,6 +138,7 @@ export function portfolioGet(
 			});
 			continue;
 		}
+		const { snap, ver } = p;
 		const auth = authorizations.find((x) => x.id === acct.authorizationId);
 		const close = atEt(snap.stateDate, "16:00");
 		// A dead connection shows up historically as a frozen asOf.
@@ -137,22 +162,23 @@ export function portfolioGet(
 					kind: "cash",
 					accountId: acct.id,
 					stateDate: snap.stateDate,
+					ver,
 				}),
 			},
 		});
 	}
 
-	const bySymbol = new Map<string, { pos: Position; stateDate: string }[]>();
+	const bySymbol = new Map<string, Held[]>();
 	const nonUsd = new Set<string>();
 	for (const acct of usable) {
-		const snap = picked.get(acct.id) as PositionSnapshot;
+		const { snap, ver } = picked.get(acct.id) as Picked;
 		for (const p of snap.positions) {
 			if (p.currency !== "USD") {
 				nonUsd.add(p.symbol);
 				continue;
 			}
 			const list = bySymbol.get(p.symbol) ?? [];
-			list.push({ pos: p, stateDate: snap.stateDate });
+			list.push({ pos: p, stateDate: snap.stateDate, ver });
 			bySymbol.set(p.symbol, list);
 		}
 	}
@@ -164,10 +190,10 @@ export function portfolioGet(
 		units: Decimal;
 		mv: Decimal | null;
 		cv: Decimal | null;
-		by: { pos: Position; stateDate: string }[];
+		by: Held[];
 	}
 	const merged: Merged[] = [...bySymbol.keys()].sort().map((symbol) => {
-		const by = bySymbol.get(symbol) as { pos: Position; stateDate: string }[];
+		const by = bySymbol.get(symbol) as Held[];
 		let units = new Decimal(0);
 		let mv: Decimal | null = new Decimal(0);
 		let cv: Decimal | null = new Decimal(0);
@@ -215,12 +241,13 @@ export function portfolioGet(
 			costValue: { value: str(m.cv), ref: pf(m.symbol, "costValue") },
 			unrealizedPnl: { value: str(pnl), ref: pf(m.symbol, "unrealizedPnl") },
 			weight: { value: str(weight), ref: pf(m.symbol, "weight") },
-			byAccount: m.by.map(({ pos, stateDate }) => {
+			byAccount: m.by.map(({ pos, stateDate, ver }) => {
 				const r = (field: "units" | "price" | "costBasis") =>
 					makeRef({
 						kind: "pos",
 						accountId: pos.accountId,
 						stateDate,
+						ver,
 						symbol: pos.symbol,
 						field,
 					});
@@ -352,11 +379,33 @@ export function portfolioChanges(
 	transactions: TxnView[];
 } {
 	if (a.from > a.to) throw new ToolArgError("from must not be after to");
-	const at = (d: string) => isoUtc(atEt(d, "23:59:59"));
-	const before = portfolioGet(ctx, { as_of: at(a.from) });
-	const after = portfolioGet(ctx, { as_of: at(a.to) });
+	const at = (d: string) => clampAsOf(ctx, isoUtc(atEt(d, "23:59:59")));
+	return {
+		from: a.from,
+		to: a.to,
+		changes: changesAt(ctx, {
+			from: a.from,
+			fromAsOf: at(a.from),
+			to: a.to,
+			toAsOf: at(a.to),
+		}),
+		transactions: txnViews(ctx, { start: addDays(a.from, 1), end: a.to }),
+	};
+}
+
+/**
+ * Per-symbol deltas between the portfolios at two already-clamped instants.
+ * The chg refs pin both instants, so resolving one later reads exactly these
+ * two portfolios instead of re-clamping "end of day" to a later now.
+ */
+export function changesAt(
+	ctx: ToolContext,
+	k: { from: string; fromAsOf: UtcString; to: string; toAsOf: UtcString },
+): ChangeView[] {
+	const before = portfolioAt(ctx, k.fromAsOf);
+	const after = portfolioAt(ctx, k.toAsOf);
 	const zero = new Decimal(0);
-	const find = (v: typeof before, s: string) =>
+	const find = (v: PortfolioView, s: string) =>
 		v.holdings.find((h) => h.symbol === s);
 	const symbols = [
 		...new Set([
@@ -364,7 +413,7 @@ export function portfolioChanges(
 			...after.holdings.map((h) => h.symbol),
 		]),
 	].sort();
-	const changes = symbols.map((symbol): ChangeView => {
+	return symbols.map((symbol): ChangeView => {
 		const b = find(before, symbol);
 		const e = find(after, symbol);
 		const u0 = new Decimal(b?.units.value ?? 0);
@@ -378,7 +427,7 @@ export function portfolioChanges(
 		const v0 = side(b);
 		const v1 = side(e);
 		const ref = (field: "unitsDelta" | "valueDelta") =>
-			makeRef({ kind: "chg", from: a.from, to: a.to, symbol, field });
+			makeRef({ kind: "chg", ...k, symbol, field });
 		return {
 			symbol,
 			unitsDelta: {
@@ -391,12 +440,6 @@ export function portfolioChanges(
 			},
 		};
 	});
-	return {
-		from: a.from,
-		to: a.to,
-		changes,
-		transactions: txnViews(ctx, { start: addDays(a.from, 1), end: a.to }),
-	};
 }
 
 export interface IssueView {

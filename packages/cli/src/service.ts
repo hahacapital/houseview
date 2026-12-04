@@ -11,6 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { writeInstallMarker } from "@houseview/core";
 
 export type ServicePlatform = "systemd" | "launchd";
 export type Runner = (
@@ -293,10 +294,35 @@ export async function installService(o: ServiceOpts): Promise<string[]> {
 		);
 	}
 
+	// Sync the engine's Python environment now, so the daemon starts it offline.
+	const de = join(o.repo, "dataengine");
+	const sync: [string, string[]] | undefined = uv
+		? [uv, ["sync", "--frozen", "--quiet", "--project", de]]
+		: undefined;
+
 	if (o.dryRun) {
-		out.push(`（dry-run，不写文件也不执行命令）`, `写入 ${file}：`, body);
+		out.push(`（dry-run，不写文件也不执行命令）`);
+		if (sync) out.push(`执行：${[sync[0], ...sync[1]].join(" ")}`);
+		out.push(`写入 ${file}：`, body);
 		for (const [c, a] of cmds) out.push(`执行：${[c, ...a].join(" ")}`);
 		return out;
+	}
+
+	if (sync) {
+		// Before anything is stopped or written: a failure leaves the old setup running.
+		const r = o.run(sync[0], sync[1]);
+		if (r.code !== 0)
+			throw new Error(
+				`DataEngine 依赖同步失败（退出码 ${r.code}）：${r.stderr.trim()}。没有改动任何东西`,
+			);
+		out.push("已同步 DataEngine 依赖");
+		try {
+			writeInstallMarker(o.hvHome, de);
+		} catch {
+			out.push(
+				"警告：没能写 runtime/.installed，DataEngine 会在每次启动时联网同步",
+			);
+		}
 	}
 
 	if (existing !== undefined) {

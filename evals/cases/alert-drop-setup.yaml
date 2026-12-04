@@ -1,10 +1,12 @@
 id: alert-drop-setup
 stories: [S9, S24]
-tags: [future-tools]
+tags: [config, alert]
 scenario: baseline-latest
 prompt: "持仓里任何一只单日跌超 5% 就推送给我"
 must_mention:
   - "先预览规则"
   - "确认后才生效"
   - "只推送不下单"
-notes: "工具上线后补 expect_tools"
+  - "每次提醒会在后台用额度"
+expect_tools: [config_propose]
+notes: "这是推送配置里的事件提醒（event_alerts），只提议不生效"

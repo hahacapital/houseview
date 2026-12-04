@@ -133,6 +133,18 @@ test("export leaves no sqlite sidecar files, so the manifest covers every file",
 	);
 });
 
+test("exported positions are append-only jsonl with one sync per day, none after asOf", () => {
+	const L = new Ledger(join(out, "home"));
+	const files = readdirSync(join(out, "home", "ledger", "positions"));
+	expect(files.length).toBeGreaterThan(0);
+	expect(files.every((f) => f.endsWith(".jsonl"))).toBe(true);
+	for (const d of L.snapshotDates()) {
+		const v = L.snapshotVersions(d);
+		expect(v).toHaveLength(1);
+		expect((v[0] as string) <= AS_OF).toBe(true);
+	}
+});
+
 test("a later revision never leaks into earlier days", async () => {
 	const REVISED_AT: UtcString = "2026-06-10T00:00:00Z";
 	const home2 = mkdtempSync(join(tmpdir(), "hv-e2e-rev-"));

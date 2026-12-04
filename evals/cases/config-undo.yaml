@@ -1,8 +1,16 @@
 id: config-undo
 stories: [S25]
-tags: [future-tools]
+tags: [config]
 scenario: baseline-latest
 prompt: "把刚才设的那个提醒撤销"
+config:
+  rules:
+    items:
+      - id: btc-drop-8
+        asset: BTC
+        signal: 'pct_change(close("BTC"), 1) < -0.08'
 must_mention:
+  - "说明要撤销的是哪一条改动（BTC 跌幅提醒）"
   - "撤销前先预览并确认"
-notes: "工具上线后补 expect_tools"
+expect_tools: [config_history]
+notes: "预置一条刚通过对话生效的 BTC 提醒。用户确认前不该调用 config_undo"
