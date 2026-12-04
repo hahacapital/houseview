@@ -4,12 +4,56 @@ import {
 	type RunOutputSchema,
 	TOKEN_SCOPES,
 	type TokenScope,
+	WORKFLOW_INPUT_EXPIRY_HOURS,
 } from "@houseview/protocol";
+import { DateTime } from "luxon";
 import { parse } from "yaml";
 import { z } from "zod";
 
 /** Job kind of one workflow step; its parent is the `workflow` job (COST_JOB_KIND). */
 export const WORKFLOW_STEP_KIND = "workflow_step";
+
+/**
+ * kv prefix of a workflow waiting for an answer (needs_input); the value is
+ * when its oldest unanswered question was asked (UTC ISO). The coordinator
+ * keeps it while the run waits, so the expiry check (Coordinator
+ * .expireWaiting) also sees a run an earlier daemon held.
+ */
+export const WORKFLOW_WAITING = "workflow:waiting:";
+
+/** How the error of a workflow whose question went unanswered too long begins. */
+export const WORKFLOW_EXPIRED_ERROR = `等回答超过 ${WORKFLOW_INPUT_EXPIRY_HOURS} 小时，流程已过期停止`;
+
+/** A question asked at `since` (UTC ISO) has gone unanswered too long at `at`. */
+export function waitRanOut(since: string, at: DateTime): boolean {
+	const t = DateTime.fromISO(since, { zone: "utc" });
+	return (
+		t.isValid &&
+		t.plus({ hours: WORKFLOW_INPUT_EXPIRY_HOURS }).toMillis() <= at.toMillis()
+	);
+}
+
+/**
+ * True when the workflow `runId`, waiting for an answer, was ended by a
+ * daemon restart only after its wait had run out: it counts as expired
+ * (the coordinator pushes that), not as interrupted. Decided on the time
+ * the restart ended it, so the runner and the coordinator agree.
+ */
+export function expiredBeforeRestart(
+	state: {
+		kvGet(key: string): string | null;
+		listAttempts(jobId: string): { endedAt: string | null }[];
+	},
+	runId: string,
+): boolean {
+	const since = state.kvGet(`${WORKFLOW_WAITING}${runId}`);
+	const ended = state.listAttempts(runId).at(-1)?.endedAt ?? null;
+	return (
+		since !== null &&
+		ended !== null &&
+		waitRanOut(since, DateTime.fromISO(ended, { zone: "utc" }))
+	);
+}
 
 /** Workflows the daemon knows, by name (plan 6 G1: S10 only in step 1). */
 export const WORKFLOW_NAMES = ["event_impact"] as const;

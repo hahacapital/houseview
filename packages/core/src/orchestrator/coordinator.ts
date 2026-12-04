@@ -8,10 +8,12 @@ import {
 	type RunProvenance,
 	type RunSpec,
 	type StepQuestion,
+	WORKFLOW_INPUT_EXPIRY_HOURS,
 	zScheduleArgs,
 	zStepOutput,
 } from "@houseview/protocol";
 import { Decimal } from "decimal.js";
+import type { DateTime } from "luxon";
 import { COST_JOB_KIND, perRunCost, usd } from "../config/cost.js";
 import type { DaemonModule, DaemonServices } from "../daemon/services.js";
 import {
@@ -38,12 +40,16 @@ import type { Attempt, Job } from "../state/store.js";
 import { isoUtc } from "../time.js";
 import { redactJson, redactText } from "../vault/redact.js";
 import {
+	expiredBeforeRestart,
 	isWorkflowName,
 	loadWorkflow,
 	type StepDef,
+	WORKFLOW_EXPIRED_ERROR,
 	WORKFLOW_STEP_KIND,
+	WORKFLOW_WAITING,
 	type WorkflowDef,
 	type WorkflowName,
+	waitRanOut,
 } from "./workflow.js";
 
 /** What a workflow is asked about (workflow_start args, or a schedule's args). */
@@ -85,6 +91,8 @@ interface StepRun {
 	questions?: StepQuestion[];
 	/** How many times this step has asked (needs_input). */
 	asked: number;
+	/** While it waits for an answer: when it asked (UTC ISO). */
+	askedAt?: string;
 	error?: string;
 	/** Set when a scheduled run's step asked a question: what it was missing. */
 	missing?: string;
@@ -115,6 +123,8 @@ interface WorkflowRun {
 	status: WorkflowStatus;
 	error?: string;
 	result?: WorkflowResult;
+	/** Failed because a question went unanswered too long (expire). */
+	expired?: boolean;
 }
 
 /**
@@ -201,6 +211,19 @@ function proseOf(v: unknown, path = "data"): { path: string; text: string }[] {
 const stepLabel = (s: StepRun) =>
 	s.def.title ? `${s.def.id}（${s.def.title}）` : s.def.id;
 
+/** What workflow_answer says to an expired workflow. */
+const EXPIRED_ANSWER = `这个流程等回答超过 ${WORKFLOW_INPUT_EXPIRY_HOURS} 小时，已经过期停止，不能再回答。要继续，请用 workflow_start 重新启动这个流程（同样的 symbols 和 event），再回答它的新问题。`;
+
+/** When the oldest question of a run still waiting for an answer was asked. */
+function waitingSince(run: WorkflowRun): string | undefined {
+	if (run.status !== "needs_input") return undefined;
+	let since: string | undefined;
+	for (const s of run.steps)
+		if (s.status === "needs_input" && s.askedAt !== undefined)
+			if (since === undefined || s.askedAt < since) since = s.askedAt;
+	return since;
+}
+
 /**
  * Runs fixed workflows (plan 6 G1): the daemon's code, not an agent, decides
  * the steps. A workflow is a `workflow` job (the run id) with one
@@ -274,7 +297,8 @@ export class Coordinator implements DaemonModule {
 	/**
 	 * A daemon restart ends every workflow (recovery fails the parent jobs);
 	 * step jobs still queued under a parent that is no longer running are
-	 * cancelled so nothing waits for them.
+	 * cancelled so nothing waits for them. Then the expiry check runs once,
+	 * for the runs an earlier daemon left waiting for an answer.
 	 */
 	start(): void {
 		const st = this.svc.state;
@@ -284,6 +308,7 @@ export class Coordinator implements DaemonModule {
 			if (parent?.status !== "running" || !this.runs.has(parent.id))
 				st.jobTransition(j.id, ["queued"], "cancelled");
 		}
+		this.expireWaiting();
 	}
 
 	close(): void {
@@ -649,6 +674,7 @@ export class Coordinator implements DaemonModule {
 				// Waits for workflow_answer, which resumes the same session.
 				this.svc.state.jobTransition(step.jobId, ["succeeded"], "queued");
 				step.status = "needs_input";
+				step.askedAt = isoUtc(this.svc.runtime.clock());
 				return;
 			}
 			this.svc.state.jobTransition(step.jobId, ["succeeded"], "failed");
@@ -809,6 +835,11 @@ export class Coordinator implements DaemonModule {
 		answers: { id: string; text: string }[],
 	): WorkflowWait {
 		const run = this.liveRun(runId);
+		// An answer the periodic check has not caught up with yet is still late.
+		if (this.dueToExpire(run, this.svc.runtime.clock())) {
+			this.expire(run);
+			throw new WorkflowError(EXPIRED_ANSWER);
+		}
 		const s = run.steps.find((x) => x.def.id === stepId);
 		if (s === undefined)
 			throw new WorkflowError(
@@ -839,6 +870,7 @@ export class Coordinator implements DaemonModule {
 			resume_session: session,
 		};
 		s.status = "pending";
+		delete s.askedAt;
 		this.log({ workflow: run.id, step: stepId, event: "answered" });
 		if (this.launch(run, s, spec)) this.pump(run);
 		return this.waitView(run);
@@ -866,13 +898,20 @@ export class Coordinator implements DaemonModule {
 	private liveRun(runId: string): WorkflowRun {
 		const run = this.runs.get(runId);
 		if (run === undefined) {
-			const job = this.svc.state.getJob(runId);
+			const st = this.svc.state;
+			const job = st.getJob(runId);
+			if (
+				job?.kind === COST_JOB_KIND.workflow &&
+				st.listAttempts(runId).at(-1)?.error?.startsWith(WORKFLOW_EXPIRED_ERROR)
+			)
+				throw new WorkflowError(EXPIRED_ANSWER);
 			throw new WorkflowError(
 				job?.kind === COST_JOB_KIND.workflow
 					? "这个流程已经不在运行（daemon 重启过或已结束），不能再回答"
 					: `没有流程运行 ${runId.slice(0, 60)}`,
 			);
 		}
+		if (run.expired) throw new WorkflowError(EXPIRED_ANSWER);
 		if (run.status === "succeeded" || run.status === "failed")
 			throw new WorkflowError(`流程已经结束（${run.status}），不能再回答`);
 		return run;
@@ -1012,6 +1051,112 @@ export class Coordinator implements DaemonModule {
 		};
 	}
 
+	// ---- unanswered questions expire (owner decision 2026-12-04) ----
+
+	private dueToExpire(run: WorkflowRun, now: DateTime): boolean {
+		const since = waitingSince(run);
+		return since !== undefined && waitRanOut(since, now);
+	}
+
+	/**
+	 * The expiry check, on daemon start and on every scheduler tick: a run
+	 * whose oldest unanswered question was asked WORKFLOW_INPUT_EXPIRY_HOURS
+	 * or more ago stops (expire). A WORKFLOW_WAITING marker of a run this
+	 * process does not hold is an earlier daemon's: the restart ended that
+	 * run; if its wait had run out by then it is reported as expired (the
+	 * runner left that push to this), else the runner already pushed that
+	 * the restart interrupted it. Returns how many runs expired.
+	 */
+	expireWaiting(): number {
+		if (this.closed) return 0;
+		const st = this.svc.state;
+		const now = this.svc.runtime.clock();
+		let n = 0;
+		for (const run of this.runs.values())
+			if (this.dueToExpire(run, now)) {
+				this.expire(run);
+				n++;
+			}
+		for (const { key } of st.kvList(WORKFLOW_WAITING)) {
+			const runId = key.slice(WORKFLOW_WAITING.length);
+			if (this.runs.has(runId)) continue;
+			const job = st.getJob(runId);
+			if (job?.status === "failed" && expiredBeforeRestart(st, runId)) {
+				this.expirePast(job);
+				n++;
+			}
+			st.kvDelete(key);
+		}
+		return n;
+	}
+
+	/**
+	 * Stops a run whose question went unanswered too long, as any failure
+	 * does (running steps stopped, which frees what the runner reserved for
+	 * them; the parent job failed), and pushes that once. The waiting marker
+	 * goes only after the push is queued: a crash in between leaves it for
+	 * the next start, whose push has the same key and text, so the outbox
+	 * drops it.
+	 */
+	private expire(run: WorkflowRun): void {
+		const waiting = run.steps
+			.filter((s) => s.status === "needs_input")
+			.map(stepLabel)
+			.join("、");
+		run.expired = true;
+		this.fail(
+			run,
+			`${WORKFLOW_EXPIRED_ERROR}：步骤 ${waiting} 的问题没有人回答。要继续请用 workflow_start 重新启动`,
+		);
+		this.pushExpired(run.id, run.name, run.args);
+		this.svc.state.kvDelete(`${WORKFLOW_WAITING}${run.id}`);
+	}
+
+	/** An earlier daemon's run that expired before the restart ended it. */
+	private expirePast(job: Job): void {
+		const st = this.svc.state;
+		const p = (job.payload ?? {}) as { workflow?: unknown; args?: unknown };
+		const last = st.listAttempts(job.id).at(-1);
+		if (last !== undefined)
+			st.noteAttemptError(
+				last.id,
+				`${WORKFLOW_EXPIRED_ERROR}（daemon 重启时已经过期）。要继续请用 workflow_start 重新启动`,
+			);
+		const name = isWorkflowName(p.workflow) ? p.workflow : "event_impact";
+		this.pushExpired(job.id, name, (p.args ?? {}) as WorkflowArgs);
+		this.log({ workflow: job.id, event: "expired", past: true });
+	}
+
+	/**
+	 * The expiry push. Its text comes only from the run's name and args (the
+	 * same in the parent job's payload), so a run expired before a crash and
+	 * reported again after it gives the same outbox key.
+	 */
+	private pushExpired(
+		runId: string,
+		name: WorkflowName,
+		args: WorkflowArgs,
+	): void {
+		let title: string = name;
+		try {
+			title = this.def(name).title;
+		} catch {
+			/* the name alone */
+		}
+		const about = [
+			args.event ? `事件「${args.event}」` : "",
+			args.symbols?.length ? `标的 ${args.symbols.join("、")}` : "",
+		]
+			.filter(Boolean)
+			.join("，");
+		this.push(runId, {
+			title: `${title}流程等回答超时，已停止`,
+			body: `${title}流程（${about || "没有指定事件"}，编号 ${runId.slice(0, 8)}）有问题在等你回答，${WORKFLOW_INPUT_EXPIRY_HOURS} 小时没有回答，已经停止，不会自动重跑。要继续，请在对话里让 Houseview 重新跑一次这个流程，再回答它的问题。`,
+			kind: "system",
+			key: `workflow-expired:${runId}`,
+		});
+	}
+
 	// ---- the end of a run ----
 
 	private fail(
@@ -1038,7 +1183,7 @@ export class Coordinator implements DaemonModule {
 		this.log({ workflow: run.id, event: "failed", error: msg });
 		this.save(run);
 		if (run.trigger === "schedule")
-			this.push(run, {
+			this.push(run.id, {
 				title: message?.title ?? `${run.def.title}流程没有完成`,
 				body:
 					message?.body ??
@@ -1133,7 +1278,7 @@ export class Coordinator implements DaemonModule {
 			(last?.data as { summary?: unknown } | undefined)?.summary ?? "";
 		const event = run.args.event ? `：${run.args.event}` : "";
 		const n = result.provenance.failures.length;
-		this.push(run, {
+		this.push(run.id, {
 			title: `${run.def.title}${event}`.slice(0, 200),
 			body:
 				n > 0 ? `${String(summary)}\n\n${unverifiedLine(n)}` : String(summary),
@@ -1143,7 +1288,7 @@ export class Coordinator implements DaemonModule {
 	}
 
 	private push(
-		run: WorkflowRun,
+		runId: string,
 		m: {
 			title: string;
 			body: string;
@@ -1159,15 +1304,29 @@ export class Coordinator implements DaemonModule {
 					body: redactText(this.svc, m.body),
 				},
 				m.key,
-				{ jobId: run.id },
+				{ jobId: runId },
 			);
 		} catch (e) {
-			this.log({ workflow: run.id, error: `推送没有发出：${String(e)}` });
+			this.log({ workflow: runId, error: `推送没有发出：${String(e)}` });
 		}
 	}
 
-	/** runs/<run>/workflow.json: the run as the coordinator sees it. */
+	/**
+	 * runs/<run>/workflow.json: the run as the coordinator sees it; also
+	 * keeps the run's WORKFLOW_WAITING marker (an expired run's goes once
+	 * its push is queued, in expire).
+	 */
 	private save(run: WorkflowRun): void {
+		try {
+			const key = `${WORKFLOW_WAITING}${run.id}`;
+			const since = waitingSince(run);
+			const st = this.svc.state;
+			if (since !== undefined) {
+				if (st.kvGet(key) !== since) st.kvSet(key, since);
+			} else if (!run.expired) st.kvDelete(key);
+		} catch (e) {
+			this.log({ workflow: run.id, error: `waiting marker: ${String(e)}` });
+		}
 		try {
 			const dir = runDir(this.home, run.id);
 			mkdirSync(dir, { recursive: true, mode: 0o700 });

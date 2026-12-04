@@ -52,6 +52,12 @@ export type BriefOutput = z.output<typeof zBriefOutput>;
 /** Longest workflow_wait (seconds); under the harness's 330 s MCP tool timeout. */
 export const WORKFLOW_WAIT_MAX_SEC = 300;
 
+/**
+ * Hours a workflow waits for an answer (needs_input) before it expires:
+ * it stops, and the owner gets one push saying so (owner decision 2026-12-04).
+ */
+export const WORKFLOW_INPUT_EXPIRY_HOURS = 24;
+
 /** A question a step asks when it cannot go on without the user (needs_input). */
 export const zStepQuestion = z.object({
 	id: z.string().min(1).max(40),

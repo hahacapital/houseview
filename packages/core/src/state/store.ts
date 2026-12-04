@@ -843,6 +843,21 @@ export class StateStore {
 		})();
 	}
 
+	/**
+	 * Record why an ended attempt ended when it has no error yet (a
+	 * workflow a restart ended after its wait for an answer ran out); false
+	 * when the attempt is running, missing, or already has an error.
+	 */
+	noteAttemptError(id: string, error: string): boolean {
+		return (
+			this.db
+				.prepare(
+					"UPDATE attempts SET error=? WHERE id=? AND status<>'running' AND error IS NULL",
+				)
+				.run(error, id).changes === 1
+		);
+	}
+
 	/** Attempts of a job, oldest first. */
 	listAttempts(jobId: string): Attempt[] {
 		return (
