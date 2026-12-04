@@ -122,10 +122,13 @@ dataengine/      Python（uv）：backtest · signals · events · stats；包�
   sql/as_of.sql        "当时能看到什么"的唯一定义，TS 和 Python 共用
   tests/conformance/   两边都要通过的输入和期望输出
 plugin/          Claude Code 和 Codex 共用的一个插件
+  plugin.json · mcp.json                                    Agent Plugins 1.0 的通用清单和 MCP 配置
   .claude-plugin/plugin.json · .codex-plugin/plugin.json    两份清单
   .mcp.json · .codex-mcp.json                               两份 MCP 配置
   skills/                                                   一份技能
   hooks/ · server/houseview-mcp.mjs                         会话提示；打包好的薄壳（需要系统 node ≥ 22，`pnpm build:plugin` 生成）
+  - 谁读哪份：Claude Code 只读 `.claude-plugin/` 和 `.mcp.json`（工具超时 360 秒）。Codex 0.146 起见到根目录 `plugin.json` 就改读 `mcp.json`，`.codex-plugin/` 只叠加界面信息和 `.codex-mcp.json` 里的环境变量白名单；`mcp.json` 写不了超时，交互时用 Codex 默认的 300 秒，超过 300 秒的参数扫描或 `workflow_wait` 会看到 Codex 自己的超时提示而不是 daemon 的报错。无人值守运行不受影响，运行器启动时自己传 MCP 配置。
+  - 不在 Agent Plugins 1.0 范围内、只能按各家固定位置放的：两份厂商清单、`.mcp.json` · `.codex-mcp.json`、`hooks/`、插件市场文件。
 .claude-plugin/marketplace.json · .agents/plugins/marketplace.json    两个插件市场，名字都是 houseview
 evals/           scenarios/ · cases/ · graders/ · results/
 tests/
