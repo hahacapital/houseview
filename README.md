@@ -242,13 +242,3 @@ houseview token issue --scopes series,news --ttl 3600
 | `logs/`              | 后台服务日志                                               |
 
 整个目录可以直接拷走或备份。想重新开始：停掉后台服务，删掉目录，从第 2 节开始。
-
-## 9. 常见问题
-
-- **`connect EINVAL …houseviewd.sock`：** 数据目录路径太长。换一个短路径。
-- **agent 说调不了工具：** 执行 `houseview daemon status`。服务没运行就启动它。agent 说"没被批准"时，是 Claude Code 或 Codex 没批准这次调用，不是服务的问题。
-- **插件的 MCP 服务起不来：** 检查 `node --version` 是不是 22 或更高。
-- **`mock sync` 说缺最近的收盘价：** 先执行 `series fetch`。周末和节假日也可能遇到。
-- **回测报 `grid key not used in signal`：** `--grid` 里的参数名要在 `signal` 里以 `{名字}` 出现。
-- **没有 FRED 或 SEC 数据：** 检查 Vault 里有没有 `fred` 或 `sec_user_agent` 条目，有没有授权给对应连接器，Vault 有没有解锁。命令行拉数据时，检查环境变量。
-- **没收到简报或提醒：** 检查 Vault 是否解锁、Telegram 是否绑定、这个月是否到了花费上限。在对话里问"最近的后台运行"，能看到每次运行的状态和出错原因。
