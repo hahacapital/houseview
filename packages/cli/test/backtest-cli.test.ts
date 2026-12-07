@@ -187,7 +187,7 @@ describe("engine-backed tools through the CLI rpc client", () => {
 		} finally {
 			await d.close();
 		}
-	}, 30_000);
+	}, 120_000); // two 11 s engine calls, one at a time, plus start-up under load
 
 	test("an engine timeout exits 1 with -32003 DataEngine 不可用：超时", async () => {
 		const d = await startDaemon({

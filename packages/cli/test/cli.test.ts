@@ -409,15 +409,14 @@ test("bad option values are rejected", async () => {
 	).rejects.toThrow();
 });
 
-// tsx transpiles the whole CLI on start: seconds under load. Only a hang should hit these.
-test("subprocess smoke: tsx main.ts init", { timeout: 60_000 }, () => {
+test("subprocess smoke: tsx main.ts init", () => {
 	const r = spawnSync(
 		join(import.meta.dirname, "../../../node_modules/.bin/tsx"),
 		[join(import.meta.dirname, "../src/main.ts"), "init"],
 		{
 			env: { ...process.env, HOUSEVIEW_HOME: home },
 			encoding: "utf8",
-			timeout: 50_000,
+			timeout: 50_000, // a hung child would otherwise block the worker
 		},
 	);
 	expect(r.status).toBe(0);

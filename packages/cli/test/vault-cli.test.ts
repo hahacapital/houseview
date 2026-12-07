@@ -117,7 +117,8 @@ test("a passphrase is never taken from the command line", {
 	expect(r.err).toContain("终端");
 });
 
-test("unlock, status and lock through the daemon", { timeout: 150_000 }, () => {
+// ~10 tsx CLI calls, each up to its 60 s limit under heavy load: a backstop only.
+test("unlock, status and lock through the daemon", { timeout: 600_000 }, () => {
 	const start = hv(["daemon", "start"]);
 	expect(start.code, start.err).toBe(0);
 	const pid = Number(start.out.trim());

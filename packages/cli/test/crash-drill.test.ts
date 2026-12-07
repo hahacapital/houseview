@@ -243,6 +243,17 @@ function briefJobs(d: Drill) {
 	return peek(d, (s) => s.listJobs().filter((j) => j.kind === "brief"));
 }
 
+/**
+ * Waits until every push is recorded as done. Telegram having the message is not enough
+ * before a kill: a daemon killed between the send and that record resends it on restart
+ * (by design, marked as a possible duplicate), which a "sent once" check would count.
+ */
+function pushesDone(d: Drill): Promise<true> {
+	return until("push recorded", () =>
+		peek(d, (s) => s.outboxList("push").every((r) => r.status === "done")),
+	);
+}
+
 /** Plan J2: the fake secret is nowhere under HOUSEVIEW_HOME nor in what Telegram got. */
 function noSecret(d: Drill): void {
 	expect(filesContaining(d.home, FAKE_SECRET)).toEqual([]);
@@ -477,6 +488,7 @@ describe("crash drill (plan 2, plan 6 J2)", { timeout: 1_200_000 }, () => {
 		);
 		expect(job.key).toBe(key);
 		await d.tg.waitFor(1, WAIT_MS);
+		await pushesDone(d);
 		await sigkill(d);
 		await up(d);
 		await sleep(2500);
@@ -601,6 +613,7 @@ describe("crash drill (plan 2, plan 6 J2)", { timeout: 1_200_000 }, () => {
 			rewritten: false,
 		});
 		expect(meta.provenance.rewrite_error).toContain("daemon 重启");
+		await pushesDone(d);
 		// another restart (and another after that) sends nothing more
 		await sigkill(d);
 		await up(d);

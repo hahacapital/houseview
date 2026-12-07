@@ -21,7 +21,7 @@ import {
 } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	type PythonRuntime,
 	resolvePythonRuntime,
@@ -36,10 +36,6 @@ import type { ProxyLogEntry } from "../src/sandbox/proxy.js";
 const availability = sandboxAvailability();
 const required = process.env.HOUSEVIEW_REQUIRE_BWRAP === "1";
 const SECRET = "hv-test-secret-0123456789";
-
-// Each case starts bubblewrap and Python; under heavy load that alone can take seconds.
-// The limit is for a true hang only.
-vi.setConfig({ testTimeout: 60_000 });
 
 describe.skipIf(!availability.ok && !required)("bubblewrap sandbox", () => {
 	let root: string;

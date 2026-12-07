@@ -105,10 +105,7 @@ async function waitDead(pid: number, ms = 30_000): Promise<void> {
 	}
 }
 
-// Every case here starts real child processes; on a loaded machine (load 10-40) a Node
-// start alone can take seconds. The limit is only for a true hang; the timing assertions
-// run on a fake clock or wait for events.
-describe("DataEngine supervisor", { timeout: 60_000 }, () => {
+describe("DataEngine supervisor", () => {
 	it("matches responses to requests", async () => {
 		const e = mk();
 		const r = await Promise.all([
