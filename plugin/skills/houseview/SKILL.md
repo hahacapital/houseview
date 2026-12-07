@@ -48,10 +48,18 @@ Houseview 只提供信息、事实复盘和规则回测。不回答"该不该买
 
 ## Houseview 没在运行
 
-工具返回"Houseview 没在运行"时：
+只有工具结果里写着"Houseview 没在运行"时才是后台服务没启动：
 
 - 原样告诉用户执行 `houseview daemon start` 启动后台服务；长期使用可以执行 `houseview daemon install` 设成开机自启。
 - 不编数字，不用记忆里的数据代替。
+
+## 工具调用没被批准
+
+调用被宿主拦下、没有执行时（用户拒绝或取消了批准；或者提示需要批准但当前不能批准，例如 "requires approval"、"approval policy is never"、"user cancelled"、"rejected"、"permission denied"），这不是后台服务的问题：
+
+- 告诉用户这次调用没有得到批准，所以没有执行，说出是哪个工具；不要说 Houseview 没在运行，也不要让用户去启动后台服务。
+- 交互对话里，请用户批准后再试。无人值守运行（例如 `codex exec`）里没人能批准，告诉用户这一步要回到交互对话里做。
+- 同样不编数字，不用记忆里的数据代替。
 
 ## 配置、提醒和接入
 
