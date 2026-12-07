@@ -32,6 +32,14 @@ const FAKE_CLAUDE = join(
 	"fake-claude.mjs",
 );
 const RESENT = "↻ 重发（可能重复）";
+/**
+ * Every daemon start transpiles the CLI and core through tsx and runs the startup
+ * self-check: a few seconds on an idle machine, ~15 s at load 18, more under heavier
+ * load. These limits only end a run that is really stuck; no assertion depends on them.
+ */
+const START_MS = 240_000;
+/** Bound on waiting for the daemon to do something (run a job, send a message). */
+const WAIT_MS = 120_000;
 const CHAT = "4242";
 
 interface Status {
@@ -124,7 +132,7 @@ function launch(d: Drill, crashAt?: string): ChildProcess {
 /** Waits until the daemon answers and its startup self-check is done. */
 async function ready(d: Drill): Promise<Status> {
 	const c = d.child as ChildProcess;
-	const deadline = Date.now() + 45_000;
+	const deadline = Date.now() + START_MS;
 	while (Date.now() < deadline) {
 		if (c.exitCode !== null || c.signalCode !== null)
 			throw new Error(`daemon exited during start: ${d.stderr.slice(-1500)}`);
@@ -156,7 +164,7 @@ async function crashed(d: Drill): Promise<void> {
 			new Promise((_, reject) =>
 				setTimeout(
 					() => reject(new Error(`no crash: ${d.stderr.slice(-1500)}`)),
-					45_000,
+					START_MS,
 				),
 			),
 		]);
@@ -195,7 +203,7 @@ function peek<T>(d: Drill, fn: (s: StateStore) => T): T {
 async function until<T>(
 	what: string,
 	fn: () => T | undefined | null | false,
-	ms = 30_000,
+	ms = WAIT_MS,
 ): Promise<T> {
 	const deadline = Date.now() + ms;
 	for (;;) {
@@ -264,7 +272,8 @@ afterEach(async () => {
 	}
 });
 
-describe("crash drill (plan 2, plan 6 J2)", { timeout: 180_000 }, () => {
+// Up to four daemon starts per test (START_MS each at worst): the limit is a backstop.
+describe("crash drill (plan 2, plan 6 J2)", { timeout: 1_200_000 }, () => {
 	let home: string;
 	let child: ChildProcess | null = null;
 	let stderrBuf = "";
@@ -290,7 +299,7 @@ describe("crash drill (plan 2, plan 6 J2)", { timeout: 180_000 }, () => {
 		c.stderr?.on("data", (d: Buffer) => {
 			stderrBuf += d.toString();
 		});
-		const deadline = Date.now() + 45_000;
+		const deadline = Date.now() + START_MS;
 		while (Date.now() < deadline) {
 			if (c.exitCode !== null)
 				throw new Error(`daemon exited during start: ${stderrTail()}`);
@@ -467,7 +476,7 @@ describe("crash drill (plan 2, plan 6 J2)", { timeout: 180_000 }, () => {
 			briefJobs(d).find((j) => j.status === "succeeded"),
 		);
 		expect(job.key).toBe(key);
-		await d.tg.waitFor(1);
+		await d.tg.waitFor(1, WAIT_MS);
 		await sigkill(d);
 		await up(d);
 		await sleep(2500);
@@ -503,7 +512,7 @@ describe("crash drill (plan 2, plan 6 J2)", { timeout: 180_000 }, () => {
 			);
 			expect(reply.error?.code).toBe(-32001);
 			// the interrupted brief is reported once
-			const [msg] = await d.tg.waitFor(1);
+			const [msg] = await d.tg.waitFor(1, WAIT_MS);
 			expect(msg?.text).toContain("简报没有完成");
 			expect(msg?.text).toContain("daemon 重启");
 			await sigkill(d);
@@ -523,7 +532,7 @@ describe("crash drill (plan 2, plan 6 J2)", { timeout: 180_000 }, () => {
 		const late = join(tmpdir(), `hv-late-${process.pid}-${Date.now()}.json`);
 		const d = await newDrill({
 			FAKE_OUTPUTS: JSON.stringify([brief("今天没有变化。")]),
-			FAKE_SLEEPS: JSON.stringify([60_000]),
+			FAKE_SLEEPS: JSON.stringify([600_000]), // until killed, however slow the restart
 			FAKE_LATE_RPC: late,
 			FAKE_LATE_ON: "term",
 		});
@@ -546,8 +555,8 @@ describe("crash drill (plan 2, plan 6 J2)", { timeout: 180_000 }, () => {
 				existsSync(late) ? JSON.parse(readFileSync(late, "utf8")) : null,
 			);
 			expect(reply.error?.code).toBe(-32001);
-			await until("process gone", () => !alive(pid), 15_000);
-			const [msg] = await d.tg.waitFor(1);
+			await until("process gone", () => !alive(pid));
+			const [msg] = await d.tg.waitFor(1, WAIT_MS);
 			expect(msg?.text).toContain("简报没有完成");
 			expect(peek(d, (s) => s.getJob(attempt.jobId)?.status)).toBe("failed");
 			noSecret(d);
@@ -564,7 +573,7 @@ describe("crash drill (plan 2, plan 6 J2)", { timeout: 180_000 }, () => {
 				brief("组合今天涨了 3.5%。"),
 				brief("今天没有变化。"),
 			]),
-			FAKE_SLEEPS: JSON.stringify([0, 60_000]),
+			FAKE_SLEEPS: JSON.stringify([0, 600_000]),
 		});
 		await up(d);
 		runBrief(d);
@@ -578,7 +587,7 @@ describe("crash drill (plan 2, plan 6 J2)", { timeout: 180_000 }, () => {
 		const st = await up(d);
 		expect(st.recovered.staleAttempts).toEqual([rewrite.id]);
 		expect(st.recovered.failedJobs).toEqual([rewrite.jobId]);
-		const [msg] = await d.tg.waitFor(1);
+		const [msg] = await d.tg.waitFor(1, WAIT_MS);
 		expect(msg?.text).toContain("组合今天涨了 3.5%");
 		expect(msg?.text).toContain(
 			"⚠ 有 1 个数字未核实（重写没有完成，发的是第一次的结果）。",
@@ -618,7 +627,7 @@ describe("crash drill (plan 2, plan 6 J2)", { timeout: 180_000 }, () => {
 		// restart: sent again, marked
 		const st = await up(d);
 		expect(st.recovered.resetOutbox).toBe(1);
-		await d.tg.waitFor(2);
+		await d.tg.waitFor(2, WAIT_MS);
 		expect(d.tg.received[1]?.text).toContain(RESENT);
 		expect(d.tg.received[1]?.text).toContain("第一条推送");
 		await until("push done", () =>

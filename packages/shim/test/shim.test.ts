@@ -8,8 +8,22 @@ import { type Daemon, rpc, startDaemon } from "@houseview/core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	describe,
+	expect,
+	test,
+	vi,
+} from "vitest";
 import { createShim } from "../src/forward.js";
+
+// Nearly every case starts the shim (and the daemon its startup self-check) through
+// tsx, which under heavy load takes many seconds. The limits are for a true hang only.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+/** spawnSync cannot be interrupted by the test timeout, so a hang is ended here. */
+const SPAWN_TIMEOUT_MS = 50_000;
 
 const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 let runHome: string;
@@ -225,6 +239,7 @@ describe("robustness", () => {
 				HOUSEVIEW_TOKEN: "",
 			},
 			encoding: "utf8",
+			timeout: SPAWN_TIMEOUT_MS,
 		});
 		expect(r.status).toBe(1);
 		expect(r.stdout).toBe("");
@@ -260,6 +275,7 @@ process.stdout.write(String(Object.keys(M._cache).some((k) => k.includes("better
 				{
 					encoding: "utf8",
 					cwd: fileURLToPath(new URL("..", import.meta.url)),
+					timeout: SPAWN_TIMEOUT_MS,
 				},
 			);
 			expect(r.status, r.stderr).toBe(0);
@@ -286,6 +302,7 @@ process.stdout.write(String(Object.keys(M._cache).some((k) => k.includes("better
 				HOUSEVIEW_HOME: "",
 			},
 			encoding: "utf8",
+			timeout: SPAWN_TIMEOUT_MS,
 		});
 		expect(r.status).toBe(1);
 		expect(r.stdout).toBe("");
