@@ -13,6 +13,7 @@ import { Ajv } from "ajv";
 import { describe, expect, test } from "vitest";
 import { DEFAULT_MODULES } from "../src/daemon/services.js";
 import { Runner, type RunnerOptions } from "../src/runner/runner.js";
+import { specForJob } from "../src/runner/spec.js";
 import { OutboxDispatcher } from "../src/state/dispatch.js";
 import { schedulerEnv } from "./support/scheduler-env.js";
 
@@ -463,6 +464,36 @@ describe("Runner (plan 6 F2)", () => {
 		expect(a).toBeNull();
 		expect(t.e.state.getJob(j.id)?.status).toBe("failed");
 		expect(t.e.state.listAttempts(j.id)[0]?.error).toMatch(/运行参数不合法/);
+	});
+
+	test("an overlong prompt is refused with a Chinese error, not zod's", () => {
+		const t = setup();
+		const j = job(t.e);
+		const a = t.runner.startRun(j.id, spec({ prompt: "长".repeat(20_001) }));
+		expect(a).toBeNull();
+		expect(t.e.state.getJob(j.id)?.status).toBe("failed");
+		expect(t.e.state.listAttempts(j.id)[0]?.error).toBe(
+			"提示词有 20001 字，超过无人值守运行的上限 20000 字，没有启动",
+		);
+	});
+
+	test("an event wake whose event text runs past the cap gets the same Chinese error", () => {
+		const t = setup();
+		const ev = t.e.state.enqueueJob({
+			kind: "event_wake",
+			key: "event:long",
+			payload: { event: { prompt: "长".repeat(20_001) } },
+		});
+		expect(() =>
+			specForJob(ev, {
+				harness: "claude",
+				limits: {
+					per_run_usd: 1,
+					wall_clock_min: 10,
+					codex_tokens_per_run: 100_000,
+				},
+			}),
+		).toThrow(/^提示词有 \d+ 字，超过无人值守运行的上限 20000 字，没有启动$/);
 	});
 
 	test("a failed startup self-check stops every run before a token is issued", () => {

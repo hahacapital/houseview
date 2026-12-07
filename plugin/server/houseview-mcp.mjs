@@ -31077,11 +31077,12 @@ var RUN_OUTPUT_SCHEMAS = {
 };
 var zHarnessName = external_exports.enum(["claude", "codex"]);
 var zSkillName = external_exports.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]*$/);
+var RUN_PROMPT_MAX = 2e4;
 var zRunSpec = external_exports.strictObject({
   harness: zHarnessName,
   model: external_exports.string().min(1).max(100).optional(),
   skills: external_exports.array(zSkillName).max(10),
-  prompt: external_exports.string().min(1).max(2e4),
+  prompt: external_exports.string().min(1).max(RUN_PROMPT_MAX),
   scopes: external_exports.array(external_exports.enum(TOKEN_SCOPES)).min(1),
   output_schema: external_exports.enum(
     Object.keys(RUN_OUTPUT_SCHEMAS)

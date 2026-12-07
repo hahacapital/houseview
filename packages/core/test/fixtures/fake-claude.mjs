@@ -277,4 +277,5 @@ if (!answered) {
 	answered = true;
 	finish();
 }
-process.exit(0);
+// stdout to a pipe is asynchronous: exit once a large output has been written.
+process.stdout.write("", () => process.exit(0));

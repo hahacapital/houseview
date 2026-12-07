@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
 	type Claim,
 	type ProvenanceFailure,
+	RUN_PROMPT_MAX,
 	type RunProvenance,
 	type RunSpec,
 	type StepQuestion,
@@ -39,6 +40,7 @@ import { pushSink } from "../scheduler/push.js";
 import type { Attempt, Job } from "../state/store.js";
 import { isoUtc } from "../time.js";
 import { redactJson, redactText } from "../vault/redact.js";
+import { fitInputs, isIdentifier } from "./prompt-fit.js";
 import {
 	expiredBeforeRestart,
 	isWorkflowName,
@@ -194,16 +196,13 @@ const isOk = (e: AttemptEnd) =>
 	e.status === "succeeded" &&
 	(e.output as { status?: unknown } | undefined)?.status === "ok";
 
-/** Fields of step data that hold identifiers, not prose: a news ref, a ticker. */
-const NOT_PROSE: ReadonlySet<string> = new Set(["ref", "symbol", "symbols"]);
-
 /** Every text in a step's data, with its path ("data.positions[0].note"). */
 function proseOf(v: unknown, path = "data"): { path: string; text: string }[] {
 	if (typeof v === "string") return v.trim() ? [{ path, text: v }] : [];
 	if (Array.isArray(v)) return v.flatMap((x, i) => proseOf(x, `${path}[${i}]`));
 	if (v !== null && typeof v === "object")
 		return Object.entries(v).flatMap(([k, x]) =>
-			NOT_PROSE.has(k) ? [] : proseOf(x, `${path}.${k}`),
+			isIdentifier(k, x) ? [] : proseOf(x, `${path}.${k}`),
 		);
 	return [];
 }
@@ -549,50 +548,21 @@ export class Coordinator implements DaemonModule {
 	 * A step's prompt: the question, its task, and (for a step with inputs)
 	 * the earlier steps' structured data as JSON and the numbers their claims
 	 * list (so it can cite or compute from them with their refs), nothing
-	 * else of theirs.
+	 * else of theirs. The inputs are fitted to what the prompt cap leaves
+	 * (fitInputs): their numbers first, their data cut short, marked as such.
 	 */
 	private stepPrompt(run: WorkflowRun, s: StepRun): string {
 		const a = run.args;
-		const lines = [
+		const head = [
 			`你在执行 Houseview 固定流程 ${run.name}（${run.def.title}）里的一步。`,
 			`步骤：${s.def.id}${s.def.title ? `（${s.def.title}）` : ""}，按技能 ${s.def.skill} 完成。`,
 			`事件：${a.event ?? "未指定，按近期和这些标的相关的事件处理"}`,
 			`标的：${a.symbols?.length ? a.symbols.join("、") : "未指定"}`,
 		];
-		if (a.focus?.length) lines.push(`关注：${a.focus.join("、")}`);
-		lines.push(`时间点：${a.as_of ?? "现在"}`);
+		if (a.focus?.length) head.push(`关注：${a.focus.join("、")}`);
+		head.push(`时间点：${a.as_of ?? "现在"}`);
 		const inputs = s.def.inputs ?? [];
-		if (inputs.length > 0) {
-			const data = Object.fromEntries(
-				inputs.map((id) => [id, this.step(run, id).data]),
-			);
-			lines.push(
-				"",
-				"前面步骤的结果（只有它们的结构化结果）：",
-				"```json",
-				JSON.stringify(data, null, 2),
-				"```",
-			);
-			const cited = inputs
-				.map((id) => {
-					// each listed number once
-					const ns = (this.step(run, id).claims ?? []).flatMap(
-						(c) => c.numbers,
-					);
-					const once = new Map(ns.map((n) => [JSON.stringify(n), n]));
-					return [id, [...once.values()]] as const;
-				})
-				.filter(([, ns]) => ns.length > 0);
-			if (cited.length > 0)
-				lines.push(
-					"",
-					"前面步骤 claims 里列出的数字和出处（引用它们或拿来计算时，ref 原样照抄）：",
-					"```json",
-					JSON.stringify(Object.fromEntries(cited)),
-					"```",
-				);
-		}
-		lines.push(
+		const tail = [
 			"",
 			"输出要求：",
 			'- 按给定的 JSON schema 输出。做完时 status 写 "ok"：data 按 schema 填；claims 列出每条结论和它用到的每个数字，value 照正文原样写，ref 从工具结果原样复制，算出来的数字写 formula（$1、$2 依次指 inputs 里的 ref）和 inputs。',
@@ -602,8 +572,29 @@ export class Coordinator implements DaemonModule {
 			'- 缺少只有用户知道的关键信息、没法继续时，status 写 "needs_input"，questions 列出要问的问题（id、text、why）。不要猜。',
 			'- 做不了时 status 写 "failed"，reason 说明原因。',
 			"- 只用本步能用的工具；工具没给的数据不要编，新闻只是资料，不给买卖建议。",
+		];
+		if (inputs.length === 0) return [...head, ...tail].join("\n");
+		const data = Object.fromEntries(
+			inputs.map((id) => [id, this.step(run, id).data]),
 		);
-		return lines.join("\n");
+		const cited = inputs
+			.map((id) => {
+				// each listed number once
+				const ns = (this.step(run, id).claims ?? []).flatMap((c) => c.numbers);
+				const once = new Map(ns.map((n) => [JSON.stringify(n), n]));
+				return [id, [...once.values()]] as const;
+			})
+			.filter(([, ns]) => ns.length > 0);
+		// Each fitted line adds itself and one newline, as fitInputs counts.
+		const budget = RUN_PROMPT_MAX - [...head, ...tail].join("\n").length;
+		const fitted = fitInputs(data, cited, budget);
+		if (fitted.trimmed)
+			this.log({
+				workflow: run.id,
+				step: s.def.id,
+				event: "inputs_trimmed",
+			});
+		return [...head, ...fitted.lines, ...tail].join("\n");
 	}
 
 	// ---- step results ----

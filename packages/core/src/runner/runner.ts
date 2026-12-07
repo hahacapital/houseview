@@ -54,7 +54,7 @@ import {
 } from "./meta.js";
 import { KILL_GRACE_MS, processStartTime, signalGroup } from "./orphans.js";
 import { defaultPluginDir, type LoadedSkills, loadSkills } from "./skills.js";
-import { harnessFor, runLimits, specForJob } from "./spec.js";
+import { harnessFor, promptTooLong, runLimits, specForJob } from "./spec.js";
 import { capOf, monthOf, spendZone, spentThisMonth, usd2 } from "./spend.js";
 import { dropNulls, strictOutputSchema } from "./strict-schema.js";
 
@@ -349,6 +349,11 @@ export class Runner implements DaemonModule, UnattendedRunner {
 				jobId,
 				"开工安全自检没有通过，无人值守运行已暂停；用 houseview selfcheck 查看失败项，修好后重启 daemon",
 			);
+			return null;
+		}
+		const long = promptTooLong((raw as { prompt?: unknown }).prompt);
+		if (long) {
+			this.failUnstarted(jobId, long, true);
 			return null;
 		}
 		const parsed = zRunSpec.safeParse(raw);
