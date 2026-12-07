@@ -139,7 +139,8 @@ period:
 
 结果里：
 
-- `rows`：每组参数的 `params`、训练期指标 `train`、测试期指标 `test`；
-- `best`：训练期夏普最高的那组在 `rows` 里的序号（从 0 开始）；
+- `rows`：按网格顺序，默认前 10 组，每组的 `params`、训练期夏普 `train.sharpe`、测试期夏普 `test.sharpe`、测试期交易次数 `test.trades`；后面还有时 `rows_more` 为真。可选参数 `rows: {offset, limit, full}` 翻页（`limit` 最多 50），`full` 为真时每组给出训练期和测试期的全部指标（`limit` 最多 10）；
+- `best`：训练期夏普最高的那组在网格里的序号（从 0 开始，和 ref 里 `rows` 后面的数字一致）；
+- `best_row`：`best` 那组的 `params` 和训练期 `train`、测试期 `test` 的全部指标；
 - `sensitivity.test_sharpe_same_sign_fraction`：测试期夏普和 `best` 那组同号的组合占比，越接近 1 说明换参数结论越一致；
 - `warnings`：包括 `best` 那组测试期交易太少的警告。

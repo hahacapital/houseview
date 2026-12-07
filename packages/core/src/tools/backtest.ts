@@ -3,11 +3,20 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type BacktestMetrics,
-	type BacktestRule,
+	type BacktestResult,
+	DEFAULT_ROWS_LIMIT,
+	DEFAULT_TRADES_LIMIT,
+	type EQUITY_STEPS,
+	type EquityView,
+	MAX_EQUITY_POINTS,
 	makeRef,
 	type Num,
+	type RowsView,
 	RUN_ID_RE,
+	type RunArgs,
 	type SweepArgs,
+	type SweepResult,
+	type TradesView,
 	type UtcString,
 	zBacktestResult,
 	zBacktestRule,
@@ -18,8 +27,6 @@ import { atomicCreateText } from "../store/files.js";
 import { isoUtc } from "../time.js";
 import { type HandlerTable, type ToolContext, ToolFailed } from "./context.js";
 
-/** backtest_run returns at most this many trades: the last ones, with trades_truncated set. */
-export const MAX_TRADES = 200;
 const BAD_OUTPUT = "DataEngine 返回格式不对";
 
 const zRunRecord = z.object({
@@ -190,20 +197,108 @@ function asOfNow(ctx: ToolContext): UtcString {
 	return isoUtc(ctx.clock());
 }
 
-/** Indexes of the last point of each calendar month (the final point is always one). */
-export function monthEnds(dates: string[]): number[] {
+type EquityStep = (typeof EQUITY_STEPS)[number];
+
+const periodKey: Record<EquityStep, (d: string) => string> = {
+	year: (d) => d.slice(0, 4),
+	quarter: (d) => `${d.slice(0, 4)}Q${Math.ceil(Number(d.slice(5, 7)) / 3)}`,
+	month: (d) => d.slice(0, 7),
+};
+
+/** Indexes of the last point of each calendar year/quarter/month (the final point is always one). */
+export function periodEnds(dates: string[], every: EquityStep): number[] {
+	const key = periodKey[every];
 	const out: number[] = [];
 	dates.forEach((d, i) => {
 		const next = dates[i + 1];
-		if (next === undefined || next.slice(0, 7) !== d.slice(0, 7)) out.push(i);
+		if (next === undefined || key(next) !== key(d)) out.push(i);
 	});
 	return out;
 }
 
-export async function backtestRun(ctx: ToolContext, a: { rule: BacktestRule }) {
+/** Trade indexes in the requested order; trades without a return sort last for best/worst. */
+export function tradeOrder(
+	trades: readonly { return: number | null }[],
+	order: TradesView["order"],
+): number[] {
+	const idx = trades.map((_, i) => i);
+	if (order === "earliest") return idx;
+	if (order === "latest") return idx.reverse();
+	const sign = order === "best" ? -1 : 1;
+	return idx.sort((a, b) => {
+		const ra = (trades[a] as { return: number | null }).return;
+		const rb = (trades[b] as { return: number | null }).return;
+		if (ra === null || rb === null)
+			return ra === rb ? a - b : ra === null ? 1 : -1;
+		return sign * (ra - rb) || a - b;
+	});
+}
+
+type Nums = ReturnType<typeof numsFor>;
+
+function tradesView(r: BacktestResult, { num }: Nums, v: TradesView) {
+	const order = tradeOrder(r.trades, v.order);
+	const picked = order.slice(v.offset, v.offset + v.limit);
+	return {
+		trades_order: v.order,
+		// refs keep each trade's index in the record
+		trades: picked.map((i) => {
+			const t = r.trades[i] as BacktestResult["trades"][number];
+			const p = `/result/trades/${i}`;
+			return {
+				entry_date: t.entry_date,
+				entry_price: num(`${p}/entry_price`, t.entry_price),
+				exit_date: t.exit_date,
+				exit_price: num(`${p}/exit_price`, t.exit_price),
+				pnl: num(`${p}/pnl`, t.pnl),
+				return: num(`${p}/return`, t.return),
+				open: t.open,
+			};
+		}),
+		trades_more: v.offset + v.limit < order.length,
+	};
+}
+
+function equityView(r: BacktestResult, { num }: Nums, v: EquityView) {
+	const inRange = r.equity
+		.map((e, i) => ({ date: e.date, i }))
+		.filter(
+			({ date }) =>
+				(v.from === undefined || date >= v.from) &&
+				(v.to === undefined || date <= v.to),
+		);
+	const ends = periodEnds(
+		inRange.map((x) => x.date),
+		v.every,
+	).map((k) => (inRange[k] as { i: number }).i);
+	const kept = ends.slice(-MAX_EQUITY_POINTS);
+	const bench = new Map(r.benchmark_equity.map((e, i) => [e.date, i]));
+	return {
+		equity_every: v.every,
+		equity: kept.map((i) => {
+			const e = r.equity[i] as BacktestResult["equity"][number];
+			const b = bench.get(e.date);
+			return {
+				date: e.date,
+				strategy: num(`/result/equity/${i}/value`, e.value),
+				buy_and_hold:
+					b === undefined
+						? null
+						: num(
+								`/result/benchmark_equity/${b}/value`,
+								(r.benchmark_equity[b] as { value: number | null }).value,
+							),
+			};
+		}),
+		equity_truncated: kept.length < ends.length,
+	};
+}
+
+export async function backtestRun(ctx: ToolContext, a: RunArgs) {
 	const asOf = asOfNow(ctx);
 	// omitted params and {} are the same run
 	const rule = { ...a.rule, params: a.rule.params ?? {} };
+	// the views only pick what to show: they are not part of the run's identity
 	const identity = { kind: "backtest_run" as const, rule, asOf };
 	const { runId, rec } = await runOnce<RunRecord>(
 		ctx.home,
@@ -220,9 +315,8 @@ export async function backtestRun(ctx: ToolContext, a: { rule: BacktestRule }) {
 		},
 	);
 	const r = rec.result;
-	const { num, metrics } = numsFor(runId);
-	// Keep the most recent trades (the open one is last); refs keep the original indexes.
-	const firstTrade = Math.max(0, r.trades.length - MAX_TRADES);
+	const nums = numsFor(runId);
+	const { num, metrics } = nums;
 	return {
 		runId,
 		asOf: rec.asOf,
@@ -233,29 +327,54 @@ export async function backtestRun(ctx: ToolContext, a: { rule: BacktestRule }) {
 		warmup_end: r.warmup_end,
 		metrics: metrics(r.metrics, "/result/metrics"),
 		benchmark: metrics(r.benchmark, "/result/benchmark"),
-		trades: r.trades.slice(firstTrade).map((t, k) => {
-			const p = `/result/trades/${firstTrade + k}`;
-			return {
-				entry_date: t.entry_date,
-				entry_price: num(`${p}/entry_price`, t.entry_price),
-				exit_date: t.exit_date,
-				exit_price: num(`${p}/exit_price`, t.exit_price),
-				shares: num(`${p}/shares`, t.shares),
-				pnl: num(`${p}/pnl`, t.pnl),
-				return: num(`${p}/return`, t.return),
-				open: t.open,
-			};
-		}),
-		trades_truncated: r.trades.length > MAX_TRADES,
-		equity_monthly: monthEnds(r.equity.map((e) => e.date)).map((i) => ({
-			date: (r.equity[i] as { date: string }).date,
-			value: num(
-				`/result/equity/${i}/value`,
-				(r.equity[i] as { value: number | null }).value,
-			),
-		})),
+		...tradesView(
+			r,
+			nums,
+			a.trades ?? {
+				order: "latest",
+				offset: 0,
+				limit: DEFAULT_TRADES_LIMIT,
+			},
+		),
+		...equityView(r, nums, a.equity ?? { every: "year" }),
 		warnings: r.warnings,
 		data: r.data,
+	};
+}
+
+function sweepRows(r: SweepResult, { num, metrics }: Nums, v: RowsView) {
+	const params = (i: number, p: Record<string, number>) =>
+		Object.fromEntries(
+			Object.entries(p).map(([k, x]) => [
+				k,
+				num(`/result/rows/${i}/params/${escapeToken(k)}`, x),
+			]),
+		);
+	const full = (i: number) => {
+		const row = r.rows[i] as SweepResult["rows"][number];
+		return {
+			params: params(i, row.params),
+			train: metrics(row.train, `/result/rows/${i}/train`),
+			test: metrics(row.test, `/result/rows/${i}/test`),
+		};
+	};
+	const brief = (i: number) => {
+		const row = r.rows[i] as SweepResult["rows"][number];
+		const p = `/result/rows/${i}`;
+		return {
+			params: params(i, row.params),
+			train: { sharpe: num(`${p}/train/sharpe`, row.train.sharpe) },
+			test: {
+				sharpe: num(`${p}/test/sharpe`, row.test.sharpe),
+				trades: num(`${p}/test/trades`, row.test.trades),
+			},
+		};
+	};
+	const shown = r.rows.map((_, i) => i).slice(v.offset, v.offset + v.limit);
+	return {
+		best_row: r.rows[r.best] === undefined ? null : full(r.best),
+		rows: shown.map(v.full ? full : brief),
+		rows_more: v.offset + v.limit < r.rows.length,
 	};
 }
 
@@ -287,21 +406,17 @@ export async function backtestSweep(ctx: ToolContext, a: SweepArgs) {
 		},
 	);
 	const r = rec.result;
-	const { num, metrics } = numsFor(runId);
+	const nums = numsFor(runId);
+	const { num } = nums;
 	return {
 		runId,
 		asOf: rec.asOf,
 		best: num("/result/best", r.best),
-		rows: r.rows.map((row, i) => ({
-			params: Object.fromEntries(
-				Object.entries(row.params).map(([k, v]) => [
-					k,
-					num(`/result/rows/${i}/params/${escapeToken(k)}`, v),
-				]),
-			),
-			train: metrics(row.train, `/result/rows/${i}/train`),
-			test: metrics(row.test, `/result/rows/${i}/test`),
-		})),
+		...sweepRows(
+			r,
+			nums,
+			a.rows ?? { offset: 0, limit: DEFAULT_ROWS_LIMIT, full: false },
+		),
 		sensitivity: {
 			test_sharpe_same_sign_fraction: num(
 				"/result/sensitivity/test_sharpe_same_sign_fraction",

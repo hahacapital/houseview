@@ -26,6 +26,69 @@ export type BacktestRule = z.infer<typeof zBacktestRule>;
 
 export const MAX_GRID_COMBINATIONS = 200;
 
+/**
+ * Which slice of a backtest_run result to return. The run record always holds
+ * everything; these only choose what the response shows, so the same run can be
+ * read again in other slices (backlog #82: the full result of a long daily run
+ * is tens of thousands of characters).
+ */
+export const TRADE_ORDERS = ["latest", "earliest", "best", "worst"] as const;
+export const DEFAULT_TRADES_LIMIT = 5;
+export const MAX_TRADES_LIMIT = 20;
+export const zTradesView = z.strictObject({
+	order: z.enum(TRADE_ORDERS).default("latest"),
+	offset: z.number().int().min(0).default(0),
+	limit: z
+		.number()
+		.int()
+		.min(1)
+		.max(MAX_TRADES_LIMIT)
+		.default(DEFAULT_TRADES_LIMIT),
+});
+export type TradesView = z.infer<typeof zTradesView>;
+
+export const EQUITY_STEPS = ["year", "quarter", "month"] as const;
+export const MAX_EQUITY_POINTS = 60;
+export const zEquityView = z
+	.strictObject({
+		every: z.enum(EQUITY_STEPS).default("year"),
+		from: zIsoDate.optional(),
+		to: zIsoDate.optional(),
+	})
+	.refine(
+		(e) => e.from === undefined || e.to === undefined || e.from <= e.to,
+		"equity.from must not be after equity.to",
+	);
+export type EquityView = z.infer<typeof zEquityView>;
+
+export const zRunArgs = z.strictObject({
+	rule: zBacktestRule,
+	trades: zTradesView.optional(),
+	equity: zEquityView.optional(),
+});
+export type RunArgs = z.infer<typeof zRunArgs>;
+
+export const DEFAULT_ROWS_LIMIT = 10;
+export const MAX_ROWS_LIMIT = 50;
+/** With full metrics a row is ~1.5k characters, so fewer fit in one answer. */
+export const MAX_FULL_ROWS_LIMIT = 10;
+export const zRowsView = z
+	.strictObject({
+		offset: z.number().int().min(0).default(0),
+		limit: z
+			.number()
+			.int()
+			.min(1)
+			.max(MAX_ROWS_LIMIT)
+			.default(DEFAULT_ROWS_LIMIT),
+		full: z.boolean().default(false),
+	})
+	.refine(
+		(r) => !r.full || r.limit <= MAX_FULL_ROWS_LIMIT,
+		`rows.limit must be at most ${MAX_FULL_ROWS_LIMIT} when rows.full is true`,
+	);
+export type RowsView = z.infer<typeof zRowsView>;
+
 export const zSweepArgs = z.strictObject({
 	rule: zBacktestRule,
 	grid: z
@@ -38,6 +101,7 @@ export const zSweepArgs = z.strictObject({
 			`grid has more than ${MAX_GRID_COMBINATIONS} combinations`,
 		),
 	split: z.strictObject({ train_end: zIsoDate }),
+	rows: zRowsView.optional(),
 });
 export type SweepArgs = z.infer<typeof zSweepArgs>;
 
