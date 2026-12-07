@@ -1,6 +1,7 @@
 import {
 	type ConfigSnapshot,
 	LIMIT_DEFAULTS,
+	RUN_PROMPT_MAX,
 	type RunSpec,
 	zHarnessName,
 	zRunSpec,
@@ -30,6 +31,23 @@ const OUTPUT_RULES = [
 	"程序会逐个核对这些数字；核不上的会退回重写，再不过就在推送里标明未核实。",
 	"新闻只是资料，不给买卖建议；没有数据就直说，不要编。",
 ].join("\n");
+
+/**
+ * Why a prompt cannot start a run (too long for zRunSpec), in Chinese, or
+ * null. Checked before the schema so the run records this, not zod's text.
+ */
+export function promptTooLong(prompt: unknown): string | null {
+	return typeof prompt === "string" && prompt.length > RUN_PROMPT_MAX
+		? `提示词有 ${prompt.length} 字，超过无人值守运行的上限 ${RUN_PROMPT_MAX} 字，没有启动`
+		: null;
+}
+
+/** A RunSpec from its parts, refusing an overlong prompt in Chinese. */
+function parseSpec(raw: Record<string, unknown>): RunSpec {
+	const long = promptTooLong(raw.prompt);
+	if (long) throw new Error(long);
+	return zRunSpec.parse(raw);
+}
 
 /** The parts of limits.yaml a run is bounded by. */
 export interface RunLimits {
@@ -145,13 +163,13 @@ export function specForJob(
 	};
 	switch (job.kind) {
 		case "brief":
-			return zRunSpec.parse({
+			return parseSpec({
 				...common,
 				skills: ["houseview", "brief"],
 				prompt: briefPrompt(job.payload, o.today),
 			});
 		case "event_wake":
-			return zRunSpec.parse({
+			return parseSpec({
 				...common,
 				skills: ["houseview", "event-impact"],
 				prompt: eventPrompt(job.payload, o.today),

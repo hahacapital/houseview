@@ -1,12 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { makeRef, zRunMeta } from "@houseview/protocol";
+import { makeRef, RUN_PROMPT_MAX, zRunMeta } from "@houseview/protocol";
 import { describe, expect, test } from "vitest";
+import { CUT_MARK } from "../src/orchestrator/prompt-fit.js";
 import {
 	loadWorkflow,
 	type WorkflowDef,
 } from "../src/orchestrator/workflow.js";
 import { callTool } from "../src/tools/registry.js";
+import { bigData } from "./support/big-step-data.js";
 import {
 	DATA,
 	ok,
@@ -509,6 +511,85 @@ describe("workflow provenance", () => {
 			expect(runsOf(t, "news")[1].prompt).not.toContain("12345678");
 			const [, second] = runsOf(t, "book");
 			expect(second.prompt).toContain("data.positions[0].note「1,250」");
+		});
+		test("the stock step's per-symbol summaries are prose, though they sit under `symbols`", async () => {
+			const t = env({
+				stock: [
+					ok({
+						summary: "NVDA 财报后上涨",
+						symbols: [{ symbol: "NVDA", summary: "盘后涨 6.5%" }],
+					}),
+					ok(DATA.stock),
+				],
+			});
+			const runId = t.coordinator.startWorkflow(
+				"event_impact",
+				{},
+				"interactive",
+			);
+			expect(await t.drive(runId)).toBe("succeeded");
+			expect(runsOf(t, "stock")).toHaveLength(2);
+			expect(runsOf(t, "stock")[1].prompt).toContain(
+				"data.symbols[0].summary「6.5%」",
+			);
+		});
+	});
+
+	describe("large inputs (backlog #93)", () => {
+		/** `n` numbers computed from NVDA's close (145.25 × k, k from `from`), all verifiable. */
+		const multiples = (from: number, n: number) =>
+			Array.from({ length: n }, (_, i) => ({
+				value: (145.25 * (from + i)).toFixed(2),
+				formula: `$1 * ${from + i}`,
+				inputs: [NVDA],
+			}));
+		const big = bigData();
+		const claimOf = (from: number) => [
+			{ text: "按 NVDA 收盘价推算的一组数值", numbers: multiples(from, 20) },
+		];
+
+		test("book's prompt stays under the cap with every listed number and ref, the cut marked; the run succeeds", async () => {
+			const t = env({
+				macro: [ok(big.macro, claimOf(1))],
+				stock: [ok(big.stock, claimOf(21))],
+				news: [ok(big.news, claimOf(41))],
+				book: [
+					bookSays("按 2 股估算，NVDA 市值 290.50 美元", [
+						{
+							text: "NVDA 市值 290.50 美元",
+							numbers: [{ value: "290.50", formula: "$1 * 2", inputs: [NVDA] }],
+						},
+					]),
+				],
+			});
+			// what the old prompt would have embedded is far past the cap
+			expect(JSON.stringify(big, null, 2).length).toBeGreaterThan(
+				2 * RUN_PROMPT_MAX,
+			);
+			const runId = t.coordinator.startWorkflow(
+				"event_impact",
+				{ symbols: ["NVDA"], event: "NVDA 财报" },
+				"schedule",
+			);
+			expect(await t.drive(runId)).toBe("succeeded");
+			const [bookRun] = runsOf(t, "book");
+			const prompt: string = bookRun.prompt;
+			expect(prompt.length).toBeLessThanOrEqual(RUN_PROMPT_MAX);
+			for (const from of [1, 21, 41])
+				for (const n of multiples(from, 20))
+					expect(prompt).toContain(JSON.stringify(n));
+			for (const it of big.news.items) expect(prompt).toContain(it.ref);
+			expect(prompt).toContain(CUT_MARK);
+			expect(prompt).toContain("被截掉的部分不要猜，也不要引用");
+			// the task and the output rules are all still there
+			expect(prompt).toContain("步骤：book");
+			expect(prompt).toContain('做不了时 status 写 "failed"');
+			expect(meta(t, runId).provenance).toMatchObject({
+				status: "ok",
+				failures: [],
+			});
+			const log = readFileSync(join(t.home, "logs", "workflows.jsonl"), "utf8");
+			expect(log).toContain('"event":"inputs_trimmed"');
 		});
 	});
 });

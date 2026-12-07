@@ -196,6 +196,15 @@ const zSkillName = z
 	.regex(/^[a-z0-9][a-z0-9-]*$/);
 
 /**
+ * Longest prompt of an unattended run, in characters (UTF-16 units). The
+ * prompt goes on the harness's command line, where Linux takes one argument
+ * of at most 128 KiB: 20 000 CJK characters are ~60 KB of UTF-8, and codex
+ * gets the skill text in front of it. Prompts built from model output (a
+ * workflow step's inputs) are fitted under it (core orchestrator/prompt-fit).
+ */
+export const RUN_PROMPT_MAX = 20_000;
+
+/**
  * One unattended harness run (plan 6 F2), kept in the job's `spawn` outbox
  * row. `scopes` may only hold token scopes; main-agent groups are refused
  * here and again when the token is issued.
@@ -204,7 +213,7 @@ export const zRunSpec = z.strictObject({
 	harness: zHarnessName,
 	model: z.string().min(1).max(100).optional(),
 	skills: z.array(zSkillName).max(10),
-	prompt: z.string().min(1).max(20_000),
+	prompt: z.string().min(1).max(RUN_PROMPT_MAX),
 	scopes: z.array(z.enum(TOKEN_SCOPES as [TokenScope, ...TokenScope[]])).min(1),
 	output_schema: z.enum(
 		Object.keys(RUN_OUTPUT_SCHEMAS) as [RunOutputSchema, ...RunOutputSchema[]],
