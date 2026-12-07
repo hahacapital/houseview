@@ -156,7 +156,9 @@ export function seriesConnectors(
 		);
 	} catch (e) {
 		if (!(e instanceof MissingSecret)) throw e;
-		warn("FRED_API_KEY not set; skipping FRED macro series");
+		warn(
+			'no FRED key (Vault entry "fred" granted to fred, or FRED_API_KEY); skipping FRED macro series',
+		);
 	}
 	return out;
 }

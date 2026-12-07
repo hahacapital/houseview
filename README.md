@@ -61,12 +61,21 @@ houseview mock sync                         # 生成模拟账户到今天的持�
 - 模拟组合里所有标的的行情，加上一组默认的宏观序列：CPI、失业率、非农就业、联邦基金利率、10 年期国债收益率。
 - 想多拉一些，加 `--symbols NVDA,JBHT` 或 `--fred FRGEXPUSM649NCIS`（Cass 货运指数）。
 
-**两个可选的凭据**，没设就跳过对应的数据源，只打一条提示：
+**两个可选的凭据**，没有就跳过对应的数据源，只打一条提示：
 
-| 环境变量         | 用途                                   | 怎么拿                                                       |
-| ---------------- | -------------------------------------- | ------------------------------------------------------------ |
-| `FRED_API_KEY`   | FRED 宏观数据，例如利率、CPI           | 在 fredaccount.stlouisfed.org/apikeys 免费申请               |
-| `SEC_USER_AGENT` | SEC 8-K 公告。SEC 要求请求带上联系方式 | 自己填，格式是 `名称 邮箱`，例如 `Houseview you@example.com` |
+| 凭据                                        | 用途                                   | 怎么拿                                                       |
+| ------------------------------------------- | -------------------------------------- | ------------------------------------------------------------ |
+| FRED key（Vault 条目 `fred`）               | FRED 宏观数据，例如利率、CPI           | 在 fredaccount.stlouisfed.org/apikeys 免费申请               |
+| SEC 联系方式（Vault 条目 `sec_user_agent`） | SEC 8-K 公告。SEC 要求请求带上联系方式 | 自己填，格式是 `名称 邮箱`，例如 `Houseview you@example.com` |
+
+**存进 Vault（推荐）：** 后台服务的每日同步从 Vault 读这两个凭据。在 Claude Code 或 Codex 里说"帮我存 FRED 的 key"（SEC 同理），agent 会给你一个本机页面，在页面上粘贴并勾选"允许该连接器使用"即可，明文不会经过对话。存好后可以马上拉一次：
+
+```bash
+houseview jobs run sync.series     # 行情和 FRED 宏观
+houseview jobs run sync.events     # 新闻、SEC 公告和财报日历
+```
+
+**环境变量（只给命令行拉数据用）：** 上面的 `houseview series fetch` / `news fetch` 不经过后台服务，只读环境变量；后台服务在 Vault 里找不到时也会退回读环境变量（配置里"从环境变量读密钥"开着时，默认开）。
 
 ```bash
 export FRED_API_KEY=...
@@ -75,8 +84,7 @@ export SEC_USER_AGENT="Houseview you@example.com"
 
 **注意事项：**
 
-- 这些凭据只在拉数据时用到，不会写进数据目录。
-- 以后会改成存进 Vault（计划 6）。
+- 这些凭据只在拉数据时用到，不会以明文写进数据目录（Vault 是加密的）。
 - FRED 的使用条款只允许个人非商业使用，而且不允许存储或缓存它的数据。
 
 **多久跑一次：**
@@ -274,7 +282,7 @@ houseview token issue --scopes series,news --ttl 3600
 - **插件的 MCP 服务起不来**：检查系统 `node --version` 是不是 22 或更高。
 - **`mock sync` 说缺最近的收盘价**：先运行 `series fetch`。周末和节假日跑也可能遇到。
 - **回测报 `grid key not used in signal`**：`--grid` 里的参数名必须在 `signal` 里以 `{名字}` 的形式出现。
-- **FRED 或 SEC 没数据**：检查是否设置了 `FRED_API_KEY`、`SEC_USER_AGENT`。
+- **FRED 或 SEC 没数据**：后台同步看 Vault 里有没有 `fred` / `sec_user_agent` 条目、是否授权给了对应连接器、Vault 是否已解锁；命令行拉数据看是否设置了 `FRED_API_KEY`、`SEC_USER_AGENT`。
 
 ---
 

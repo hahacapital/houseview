@@ -38,6 +38,7 @@ description: 接入数据来源和推送渠道、管理 Vault：接 Telegram 推
 
 1. 调 `vault_input_link(name, kind)`：`name` 用小写字母、数字、`_ . -`（例如 `fred`、`telegram_bot`）；`kind` 是 `connector_key`（数据源或推送用的 key）、`oauth_token`、`login`（个人登录信息）或 `note`。
 2. 这个 key 是给某个连接器用的，就加 `for_connector`。页面上会有一个默认不勾的"允许该连接器使用"复选框，用户在本机页面上自己勾选就生效，不用再在对话里确认。
+   内置数据源的条目名和连接器是固定的：FRED 宏观数据用 `name: "fred"`、`for_connector: "fred"`；SEC 8-K 公告用 `name: "sec_user_agent"`、`for_connector: "sec-edgar"`，内容是 `名称 邮箱`（SEC 要求带联系方式）。存好后下一次每日同步就会拉到；想马上拉，让用户在终端运行 `houseview jobs run sync.series`（FRED）或 `houseview jobs run sync.events`（SEC）。
 3. 把 `url`（远程主机再加 `ssh_hint`）发给用户。链接几分钟内有效，提交一次就失效。`replacing` 为真表示会替换已有条目，告诉用户。
 4. 给一个已有条目加连接器授权：`config_propose` 的 `{target: "vault_grant", entry, connector}`，预览会标"⚠ 放宽"，用户确认后才生效；收回授权用 `vault_revoke`。
 

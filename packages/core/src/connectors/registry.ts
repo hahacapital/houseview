@@ -80,7 +80,7 @@ export function defaultConnectors(
 	} catch (e) {
 		if (!(e instanceof MissingSecret)) throw e;
 		process.stderr.write(
-			"warning: FRED_API_KEY not set; skipping FRED macro series\n",
+			'warning: no FRED key (Vault entry "fred" granted to fred, or FRED_API_KEY); skipping FRED macro series\n',
 		);
 	}
 	return out;
@@ -103,7 +103,7 @@ export function defaultEventConnectors(
 	} catch (e) {
 		if (!(e instanceof MissingSecret)) throw e;
 		process.stderr.write(
-			"warning: SEC_USER_AGENT not set; skipping SEC EDGAR 8-K news\n",
+			'warning: no SEC user agent (Vault entry "sec_user_agent" granted to sec-edgar, or SEC_USER_AGENT); skipping SEC EDGAR 8-K news\n',
 		);
 	}
 	return out;
