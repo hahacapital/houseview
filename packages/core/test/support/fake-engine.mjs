@@ -1,6 +1,7 @@
 // Fake DataEngine: NDJSON JSON-RPC on stdio. Methods: echo, env, slow {ms}, hang, crash, garbage, pid, err, big {n}
 // backtest_run answers with a valid synthetic result after --delay=<ms> (default 0) with --trades=<n>
 // trades (default 1, the last one open); without --backtest it is left unanswered (hangs).
+// backtest_sweep answers (with --backtest) with --rows=<n> rows (default 2), row i with params {n: i}.
 import { createInterface } from "node:readline";
 
 const arg = (name, dflt) => {
@@ -20,7 +21,7 @@ function backtestResult(rule, n) {
 			exit_price: open ? null : 101 + i,
 			shares: 1,
 			pnl: 1,
-			return: 0.01,
+			return: i / 1000,
 			open,
 		};
 	});
@@ -50,6 +51,29 @@ function backtestResult(rule, n) {
 		benchmark_equity: equity,
 		warnings: [],
 		data: [],
+	};
+}
+
+/** A result that passes zSweepResult; row i has params {n: i} and test sharpe i / 10. */
+function sweepResult(n) {
+	const m = (i) => ({
+		total_return: 0.1,
+		cagr: 0.2,
+		max_drawdown: -0.05,
+		sharpe: i / 10,
+		win_rate: 0.5,
+		trades: 30,
+		exposure: 0.5,
+	});
+	return {
+		rows: Array.from({ length: n }, (_, i) => ({
+			params: { n: i },
+			train: m(i),
+			test: m(i),
+		})),
+		best: n - 1,
+		sensitivity: { test_sharpe_same_sign_fraction: 1 },
+		warnings: [],
 	};
 }
 
@@ -84,6 +108,9 @@ function handle(line) {
 					}),
 				arg("delay", 0),
 			);
+		case "backtest_sweep":
+			if (!backtest) return;
+			return out({ jsonrpc: "2.0", id, result: sweepResult(arg("rows", 2)) });
 		case "echo":
 			return out({ jsonrpc: "2.0", id, result: params });
 		case "env":

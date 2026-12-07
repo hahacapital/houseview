@@ -10,15 +10,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Num } from "@houseview/protocol";
 import { DateTime } from "luxon";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { DataEngine } from "../src/dataengine/supervisor.js";
 import { ensureLayout } from "../src/paths.js";
-import { escapeToken, getPointer, monthEnds } from "../src/tools/backtest.js";
+import {
+	escapeToken,
+	getPointer,
+	periodEnds,
+	tradeOrder,
+} from "../src/tools/backtest.js";
 import type { ToolContext } from "../src/tools/context.js";
 import { RefNotFound, resolveRef } from "../src/tools/refs.js";
 import { callTool, listTools, ToolError } from "../src/tools/registry.js";
+import { bareNumbers, expectResolvable } from "./support/bt-refs.js";
 import { GOLDEN_RULE, makeFixture } from "./support/golden-series.js";
 import {
 	offlineEnv,
@@ -65,42 +70,6 @@ function mkCtx(home: string, engine: DataEngine, asOf = AS_OF): ToolContext {
 		dataengine: engine,
 		home,
 	};
-}
-
-function collectNums(v: unknown, out: Num[] = []): Num[] {
-	if (Array.isArray(v)) for (const x of v) collectNums(x, out);
-	else if (v !== null && typeof v === "object") {
-		const o = v as Record<string, unknown>;
-		if ("ref" in o && "value" in o && typeof o.ref === "string")
-			out.push(o as unknown as Num);
-		else for (const x of Object.values(o)) collectNums(x, out);
-	}
-	return out;
-}
-
-/** Every number in the result is a Num, and every Num resolves to exactly its value. */
-function expectResolvable(ctx: ToolContext, out: unknown, runId: string) {
-	const nums = collectNums(out);
-	expect(nums.length).toBeGreaterThan(0);
-	for (const n of nums) {
-		expect(n.ref.startsWith(`bt:${runId}:`), n.ref).toBe(true);
-		expect(resolveRef(ctx, n.ref), n.ref).toBe(n.value);
-	}
-}
-
-/** No bare numbers outside Num objects, except the allowed keys. */
-function bareNumbers(v: unknown, path = "", out: string[] = []): string[] {
-	if (typeof v === "number") out.push(path);
-	else if (Array.isArray(v))
-		v.forEach((x, i) => {
-			bareNumbers(x, `${path}/${i}`, out);
-		});
-	else if (v !== null && typeof v === "object") {
-		const o = v as Record<string, unknown>;
-		if ("ref" in o && "value" in o) return out;
-		for (const [k, x] of Object.entries(o)) bareNumbers(x, `${path}/${k}`, out);
-	}
-	return out;
 }
 
 async function codeOf(p: Promise<unknown>) {
@@ -182,14 +151,16 @@ describe.skipIf(REAL_ENGINE.skip)(
 			expect(b.trades.value).toBe(0);
 			expect(b.win_rate.value).toBeNull();
 
+			// latest first: the open trade leads
+			expect(r.trades_order).toBe("latest");
 			expect(r.trades).toHaveLength(2);
-			expect(r.trades_truncated).toBe(false);
-			const [t1, t2] = r.trades;
+			expect(r.trades_more).toBe(false);
+			const [t2, t1] = r.trades;
 			expect(t1.entry_date).toBe("2026-01-07");
 			expect(t1.exit_date).toBe("2026-01-13");
 			close(t1.entry_price.value, E1, 1e-12);
 			close(t1.exit_price.value, X1, 1e-12);
-			close(t1.shares.value, SH1, 1e-12);
+			expect(t1).not.toHaveProperty("shares");
 			close(t1.pnl.value, PNL1, 1e-12);
 			close(t1.return.value, PNL1 / 10000, 1e-12);
 			expect(t1.open).toBe(false);
@@ -199,12 +170,18 @@ describe.skipIf(REAL_ENGINE.skip)(
 			close(t2.pnl.value, PNL2, 1e-12);
 			expect(t2.open).toBe(true);
 
-			// all ten days are in January: one month-end sample, the final point
-			expect(r.equity_monthly).toHaveLength(1);
-			expect(r.equity_monthly[0].date).toBe("2026-01-16");
-			close(r.equity_monthly[0].value.value, SH2 * 112, 1e-12);
-			expect(r.equity_monthly[0].value.ref).toBe(
+			// all ten days are in one year: one sample, the final point
+			expect(r.equity_every).toBe("year");
+			expect(r.equity_truncated).toBe(false);
+			expect(r.equity).toHaveLength(1);
+			expect(r.equity[0].date).toBe("2026-01-16");
+			close(r.equity[0].strategy.value, SH2 * 112, 1e-12);
+			expect(r.equity[0].strategy.ref).toBe(
 				`bt:${r.runId}:${encodeURIComponent("/result/equity/9/value")}`,
+			);
+			close(r.equity[0].buy_and_hold.value, SHB * 112, 1e-12);
+			expect(r.equity[0].buy_and_hold.ref).toBe(
+				`bt:${r.runId}:${encodeURIComponent("/result/benchmark_equity/9/value")}`,
 			);
 
 			expect(r.warnings).toEqual([SAMPLE_1]);
@@ -233,6 +210,52 @@ describe.skipIf(REAL_ENGINE.skip)(
 			});
 			expect(rec.result.equity).toHaveLength(10);
 			expect(rec.result.benchmark_equity).toHaveLength(10);
+			// the shares are still in the record
+			close(rec.result.trades[0].shares, SH1, 1e-12);
+		}, 60_000);
+
+		test("trades and equity views read the same run in other slices", async () => {
+			const base = (await callTool(ctx, "backtest_run", { rule: RULE }, [
+				"backtest",
+			])) as Any;
+			const r = (await callTool(
+				ctx,
+				"backtest_run",
+				{
+					rule: RULE,
+					trades: { order: "earliest", limit: 1 },
+					equity: { every: "month", from: "2026-01-06", to: "2026-01-13" },
+				},
+				["backtest"],
+			)) as Any;
+			// a view is not part of the run's identity
+			expect(r.runId).toBe(base.runId);
+			expect(r.metrics).toEqual(base.metrics);
+			expect(r.trades_order).toBe("earliest");
+			expect(r.trades.map((t: Any) => t.entry_date)).toEqual(["2026-01-07"]);
+			expect(r.trades_more).toBe(true);
+			// the last point in the range stands for January
+			expect(r.equity.map((e: Any) => e.date)).toEqual(["2026-01-13"]);
+			expect(r.equity[0].strategy.ref).toBe(
+				`bt:${r.runId}:${encodeURIComponent("/result/equity/6/value")}`,
+			);
+			expect(bareNumbers(r)).toEqual([]);
+			expectResolvable(ctx, r, r.runId);
+			const bad = await codeOf(
+				callTool(
+					ctx,
+					"backtest_run",
+					{ rule: RULE, equity: { from: "2026-02-01", to: "2026-01-01" } },
+					"all",
+				),
+			);
+			expect(bad?.[0]).toBe("invalid_args");
+			for (const trades of [{ limit: 21 }, { offset: -1 }, { order: "x" }]) {
+				const e = await codeOf(
+					callTool(ctx, "backtest_run", { rule: RULE, trades }, "all"),
+				);
+				expect(e?.[0]).toBe("invalid_args");
+			}
 		}, 60_000);
 
 		test("the same rule again: same runId, record not rewritten", async () => {
@@ -415,6 +438,14 @@ describe.skipIf(REAL_ENGINE.skip)(
 			expect(r.rows[0].test.sharpe.ref).toBe(
 				`bt:${r.runId}:${encodeURIComponent("/result/rows/0/test/sharpe")}`,
 			);
+			// rows are brief by default; the best row has every metric
+			expect(Object.keys(r.rows[0].train)).toEqual(["sharpe"]);
+			expect(Object.keys(r.rows[0].test)).toEqual(["sharpe", "trades"]);
+			expect(r.rows_more).toBe(false);
+			expect(Object.keys(r.best_row.test)).toHaveLength(7);
+			expect(r.best_row.train.sharpe.ref).toBe(
+				`bt:${r.runId}:${encodeURIComponent(`/result/rows/${r.best.value}/train/sharpe`)}`,
+			);
 			expect(r.sensitivity.test_sharpe_same_sign_fraction).toHaveProperty(
 				"ref",
 			);
@@ -446,6 +477,29 @@ describe.skipIf(REAL_ENGINE.skip)(
 			)) as Any;
 			expect(again).toEqual(r);
 			expect(dead.pid).toBeUndefined();
+			// another slice of the same record
+			const page = (await callTool(
+				mkCtx(home, dead),
+				"backtest_sweep",
+				{ ...args, rows: { offset: 1, limit: 1, full: true } },
+				"all",
+			)) as Any;
+			expect(page.runId).toBe(r.runId);
+			expect(page.rows).toHaveLength(1);
+			expect(page.rows[0].params.t.value).toBe(2);
+			expect(Object.keys(page.rows[0].test)).toHaveLength(7);
+			expect(page.rows_more).toBe(false);
+			expectResolvable(ctx, page, r.runId);
+			expect(dead.pid).toBeUndefined();
+			const tooMany = await codeOf(
+				callTool(
+					ctx,
+					"backtest_sweep",
+					{ ...args, rows: { limit: 11, full: true } },
+					"all",
+				),
+			);
+			expect(tooMany?.[0]).toBe("invalid_args");
 			// grid/split are not backtest_run arguments
 			const run = await codeOf(callTool(ctx, "backtest_run", args, "all"));
 			expect(run?.[0]).toBe("invalid_args");
@@ -562,7 +616,7 @@ describe("backtest tools without the real engine", () => {
 		expect(String(r?.[2])).not.toMatch(/secret|boom|abc/);
 	}, 30_000);
 
-	test("over 200 trades keeps the last 200 (with the open one) and their original refs", async () => {
+	test("trades are paged in each order and keep their original refs", async () => {
 		const fake = fileURLToPath(
 			new URL("./support/fake-engine.mjs", import.meta.url),
 		);
@@ -570,24 +624,39 @@ describe("backtest tools without the real engine", () => {
 			home,
 			engine([process.execPath, fake, "--backtest", "--trades=250"]),
 		);
-		const r = (await callTool(
-			ctx,
-			"backtest_run",
-			{ rule: { ...RULE, signal: "2 > 1" } },
-			"all",
-		)) as Any;
-		expect(r.trades_truncated).toBe(true);
-		expect(r.trades).toHaveLength(200);
-		expect(r.trades[0].entry_price.value).toBe(150);
-		expect(r.trades[0].entry_price.ref).toBe(
-			`bt:${r.runId}:${encodeURIComponent("/result/trades/50/entry_price")}`,
-		);
-		expect(r.trades[199].open).toBe(true);
-		expect(r.trades[199].entry_price.value).toBe(349);
-		expect(r.trades[199].pnl.ref).toBe(
+		const run = async (trades?: unknown) =>
+			(await callTool(
+				ctx,
+				"backtest_run",
+				{ rule: { ...RULE, signal: "2 > 1" }, ...(trades ? { trades } : {}) },
+				"all",
+			)) as Any;
+		const prices = (r: Any) => r.trades.map((t: Any) => t.entry_price.value);
+		const r = await run();
+		expect(r.trades_more).toBe(true);
+		expect(prices(r)).toEqual([349, 348, 347, 346, 345]);
+		expect(r.trades[0].open).toBe(true);
+		expect(r.trades[0].pnl.ref).toBe(
 			`bt:${r.runId}:${encodeURIComponent("/result/trades/249/pnl")}`,
 		);
 		expectResolvable(ctx, r, r.runId);
+		const early = await run({ order: "earliest", offset: 50, limit: 20 });
+		expect(prices(early)).toEqual(
+			Array.from({ length: 20 }, (_, i) => 150 + i),
+		);
+		expect(early.trades[0].entry_price.ref).toBe(
+			`bt:${r.runId}:${encodeURIComponent("/result/trades/50/entry_price")}`,
+		);
+		expectResolvable(ctx, early, r.runId);
+		const end = await run({ order: "earliest", offset: 245, limit: 20 });
+		expect(prices(end)).toEqual([345, 346, 347, 348, 349]);
+		expect(end.trades_more).toBe(false);
+		// fake returns rise with the index: best is the latest, worst the earliest
+		const best = await run({ order: "best", limit: 2 });
+		expect(prices(best)).toEqual([349, 348]);
+		const worst = await run({ order: "worst", limit: 2 });
+		expect(prices(worst)).toEqual([100, 101]);
+		expectResolvable(ctx, worst, r.runId);
 	}, 30_000);
 
 	test("an engine -32602 is invalid_args with its message", async () => {
@@ -684,19 +753,28 @@ describe("run record helpers", () => {
 		expect(getPointer(doc, "/~0")).toBe(3);
 	});
 
-	test("monthEnds samples the last point of each month and the final point", () => {
+	test("periodEnds samples the last point of each period and the final point", () => {
 		const dates = [
+			"2025-12-31",
 			"2026-01-29",
 			"2026-01-30",
 			"2026-02-02",
-			"2026-02-27",
-			"2026-03-02",
-			"2026-03-03",
-			"2026-03-17",
+			"2026-03-31",
+			"2026-04-01",
+			"2026-04-17",
 		];
-		// Jan 30, Feb 27, and Mar 17 (the final point, not a month-end)
-		expect(monthEnds(dates)).toEqual([1, 3, 6]);
-		expect(monthEnds(["2026-01-05"])).toEqual([0]);
-		expect(monthEnds([])).toEqual([]);
+		expect(periodEnds(dates, "month")).toEqual([0, 2, 3, 4, 6]);
+		expect(periodEnds(dates, "quarter")).toEqual([0, 4, 6]);
+		expect(periodEnds(dates, "year")).toEqual([0, 6]);
+		expect(periodEnds(["2026-01-05"], "year")).toEqual([0]);
+		expect(periodEnds([], "month")).toEqual([]);
+	});
+
+	test("tradeOrder sorts by return with missing returns last, ties by index", () => {
+		const t = [0.1, null, -0.2, 0.1, 0.3].map((r) => ({ return: r }));
+		expect(tradeOrder(t, "earliest")).toEqual([0, 1, 2, 3, 4]);
+		expect(tradeOrder(t, "latest")).toEqual([4, 3, 2, 1, 0]);
+		expect(tradeOrder(t, "best")).toEqual([4, 0, 3, 2, 1]);
+		expect(tradeOrder(t, "worst")).toEqual([2, 0, 3, 4, 1]);
 	});
 });

@@ -30812,13 +30812,47 @@ var zBacktestRule = external_exports.strictObject({
   params: external_exports.record(external_exports.string(), external_exports.number().finite()).optional()
 });
 var MAX_GRID_COMBINATIONS = 200;
+var TRADE_ORDERS = ["latest", "earliest", "best", "worst"];
+var DEFAULT_TRADES_LIMIT = 5;
+var MAX_TRADES_LIMIT = 20;
+var zTradesView = external_exports.strictObject({
+  order: external_exports.enum(TRADE_ORDERS).default("latest"),
+  offset: external_exports.number().int().min(0).default(0),
+  limit: external_exports.number().int().min(1).max(MAX_TRADES_LIMIT).default(DEFAULT_TRADES_LIMIT)
+});
+var EQUITY_STEPS = ["year", "quarter", "month"];
+var zEquityView = external_exports.strictObject({
+  every: external_exports.enum(EQUITY_STEPS).default("year"),
+  from: zIsoDate.optional(),
+  to: zIsoDate.optional()
+}).refine(
+  (e) => e.from === void 0 || e.to === void 0 || e.from <= e.to,
+  "equity.from must not be after equity.to"
+);
+var zRunArgs = external_exports.strictObject({
+  rule: zBacktestRule,
+  trades: zTradesView.optional(),
+  equity: zEquityView.optional()
+});
+var DEFAULT_ROWS_LIMIT = 10;
+var MAX_ROWS_LIMIT = 50;
+var MAX_FULL_ROWS_LIMIT = 10;
+var zRowsView = external_exports.strictObject({
+  offset: external_exports.number().int().min(0).default(0),
+  limit: external_exports.number().int().min(1).max(MAX_ROWS_LIMIT).default(DEFAULT_ROWS_LIMIT),
+  full: external_exports.boolean().default(false)
+}).refine(
+  (r) => !r.full || r.limit <= MAX_FULL_ROWS_LIMIT,
+  `rows.limit must be at most ${MAX_FULL_ROWS_LIMIT} when rows.full is true`
+);
 var zSweepArgs = external_exports.strictObject({
   rule: zBacktestRule,
   grid: external_exports.record(external_exports.string(), external_exports.array(external_exports.number().finite()).nonempty()).refine((g) => Object.keys(g).length > 0, "grid must have a parameter").refine(
     (g) => Object.values(g).reduce((n, v) => n * v.length, 1) <= MAX_GRID_COMBINATIONS,
     `grid has more than ${MAX_GRID_COMBINATIONS} combinations`
   ),
-  split: external_exports.strictObject({ train_end: zIsoDate })
+  split: external_exports.strictObject({ train_end: zIsoDate }),
+  rows: zRowsView.optional()
 });
 var zNum = external_exports.number().nullable();
 var zBacktestMetrics = external_exports.object({
@@ -31644,13 +31678,13 @@ var BACKTEST_TOOLS = [
   {
     name: "backtest_run",
     scope: "backtest",
-    description: "\u6309\u89C4\u5219\u56DE\u6D4B\u4E00\u4E2A\u6807\u7684\uFF0C\u6BCF\u5929\u53EA\u7528\u5F53\u5929\u80FD\u770B\u5230\u7684\u5386\u53F2\u6570\u636E\uFF0C\u8FD4\u56DE\u6307\u6807\u3001\u57FA\u51C6\u3001\u4EA4\u6613\uFF08\u8D85\u8FC7 200 \u7B14\u65F6\u53EA\u7ED9\u6700\u540E 200 \u7B14\uFF09\u548C\u6708\u672B\u8D44\u91D1\u66F2\u7EBF\uFF0C\u6BCF\u4E2A\u6570\u5B57\u5E26 ref\uFF1B\u7ED3\u679C\u53EA\u662F\u5386\u53F2\u56DE\u6D4B\uFF0C\u4E0D\u662F\u6295\u8D44\u5EFA\u8BAE\u3002",
-    input: external_exports.strictObject({ rule: zBacktestRule })
+    description: "\u6309\u89C4\u5219\u56DE\u6D4B\u4E00\u4E2A\u6807\u7684\uFF0C\u6BCF\u5929\u53EA\u7528\u5F53\u5929\u80FD\u770B\u5230\u7684\u5386\u53F2\u6570\u636E\uFF0C\u8FD4\u56DE\u6307\u6807\u3001\u4E00\u76F4\u6301\u6709\u7684\u57FA\u51C6\u6307\u6807\u3001\u4EA4\u6613\u548C\u8D44\u91D1\u66F2\u7EBF\uFF0C\u6BCF\u4E2A\u6570\u5B57\u5E26 ref\uFF1B\u7ED3\u679C\u53EA\u662F\u5386\u53F2\u56DE\u6D4B\uFF0C\u4E0D\u662F\u6295\u8D44\u5EFA\u8BAE\u3002\u9ED8\u8BA4\u53EA\u7ED9\u6700\u8FD1 5 \u7B14\u4EA4\u6613\uFF08\u6700\u65B0\u7684\u5728\u524D\uFF0C\u6301\u4ED3\u4E2D\u7684\u90A3\u7B14 open \u4E3A\u771F\uFF09\u548C\u6BCF\u5E74\u5E74\u672B\u7684\u8D44\u91D1\u66F2\u7EBF\uFF08\u7B56\u7565 strategy \u548C\u4E00\u76F4\u6301\u6709 buy_and_hold \u5E76\u5217\uFF0C\u6700\u540E\u4E00\u5929\u4E5F\u7B97\u4E00\u4E2A\u70B9\uFF09\u3002\u8981\u770B\u66F4\u591A\u4EA4\u6613\u65F6\u4F20 trades\uFF1Aorder \u4E3A latest\uFF08\u6700\u65B0\u5728\u524D\uFF09\u3001earliest\uFF08\u6700\u65E9\u5728\u524D\uFF09\u3001best\uFF08\u6536\u76CA\u6700\u9AD8\u5728\u524D\uFF09\u6216 worst\uFF08\u6536\u76CA\u6700\u4F4E\u5728\u524D\uFF09\uFF0Coffset \u8DF3\u8FC7\u524D\u51E0\u7B14\uFF0Climit \u6BCF\u6B21\u6700\u591A 20 \u7B14\uFF1Btrades_more \u4E3A\u771F\u8868\u793A\u540E\u9762\u8FD8\u6709\u3002\u8981\u770B\u66F4\u7EC6\u7684\u8D44\u91D1\u66F2\u7EBF\u65F6\u4F20 equity\uFF1Aevery \u4E3A year\u3001quarter \u6216 month\uFF0Cfrom\u3001to \u9650\u5B9A\u65E5\u671F\uFF0C\u6700\u591A 60 \u4E2A\u70B9\uFF08\u8D85\u8FC7\u65F6\u53EA\u7ED9\u6700\u540E 60 \u4E2A\uFF0Cequity_truncated \u4E3A\u771F\uFF09\u3002",
+    input: zRunArgs
   },
   {
     name: "backtest_sweep",
     scope: "backtest",
-    description: "\u5BF9\u89C4\u5219\u7684\u53C2\u6570\u7F51\u683C\u9010\u4E2A\u56DE\u6D4B\uFF0C\u6309 split \u5206\u8BAD\u7EC3\u671F\u548C\u6D4B\u8BD5\u671F\uFF0C\u6BCF\u5929\u53EA\u7528\u5F53\u5929\u80FD\u770B\u5230\u7684\u5386\u53F2\u6570\u636E\uFF0C\u8FD4\u56DE\u6BCF\u7EC4\u53C2\u6570\u7684\u6307\u6807\u548C\u7A33\u5B9A\u6027\uFF1B\u7ED3\u679C\u53EA\u662F\u5386\u53F2\u56DE\u6D4B\uFF0C\u4E0D\u662F\u6295\u8D44\u5EFA\u8BAE\u3002",
+    description: "\u5BF9\u89C4\u5219\u7684\u53C2\u6570\u7F51\u683C\u9010\u4E2A\u56DE\u6D4B\uFF0C\u6309 split \u5206\u8BAD\u7EC3\u671F\u548C\u6D4B\u8BD5\u671F\uFF0C\u6BCF\u5929\u53EA\u7528\u5F53\u5929\u80FD\u770B\u5230\u7684\u5386\u53F2\u6570\u636E\uFF0C\u8FD4\u56DE\u6BCF\u7EC4\u53C2\u6570\u7684\u6307\u6807\u548C\u7A33\u5B9A\u6027\uFF0C\u6BCF\u4E2A\u6570\u5B57\u5E26 ref\uFF1B\u7ED3\u679C\u53EA\u662F\u5386\u53F2\u56DE\u6D4B\uFF0C\u4E0D\u662F\u6295\u8D44\u5EFA\u8BAE\u3002best \u662F\u8BAD\u7EC3\u671F\u590F\u666E\u6700\u9AD8\u7684\u90A3\u7EC4\u7684\u5E8F\u53F7\uFF0Cbest_row \u7ED9\u51FA\u5B83\u8BAD\u7EC3\u671F\u548C\u6D4B\u8BD5\u671F\u7684\u5168\u90E8\u6307\u6807\u3002rows \u6309\u7F51\u683C\u987A\u5E8F\u5217\u51FA\u5404\u7EC4\uFF0C\u9ED8\u8BA4\u524D 10 \u7EC4\uFF0C\u6BCF\u7EC4\u53EA\u6709\u53C2\u6570\u3001\u8BAD\u7EC3\u671F\u590F\u666E\u3001\u6D4B\u8BD5\u671F\u590F\u666E\u548C\u6D4B\u8BD5\u671F\u4EA4\u6613\u6B21\u6570\uFF1Brows_more \u4E3A\u771F\u8868\u793A\u540E\u9762\u8FD8\u6709\u3002\u8981\u770B\u540E\u9762\u7684\u7EC4\u4F20 rows.offset\uFF0Crows.limit \u6BCF\u6B21\u6700\u591A 50 \u7EC4\uFF1B\u8981\u770B\u5404\u7EC4\u5168\u90E8\u6307\u6807\u4F20 rows.full \u4E3A\u771F\uFF0C\u8FD9\u65F6 limit \u6700\u591A 10\u3002",
     input: zSweepArgs
   }
 ];
