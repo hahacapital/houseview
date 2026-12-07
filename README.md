@@ -118,19 +118,19 @@ houseview daemon uninstall    # 卸载
 
 ## 5. 安装插件，接入 Claude Code 或 Codex
 
-插件把 Houseview 的 MCP 服务和 7 个技能一起装上。`<仓库>` 换成你 clone 仓库的**本地路径**（推荐），这样插件里的 MCP 服务和技能跟你本地运行的后台服务是同一个版本；更新时 `git pull` 后重装插件。也可以写 GitHub 上的 `hahacapital/houseview`，但装的是 GitHub 上的最新版，可能和你本地的后台服务对不上。需要系统里有 Node.js 22 或更高版本（插件里的 MCP 服务用它运行）。
+插件把 Houseview 的 MCP 服务和 7 个技能一起装上，直接从 GitHub 安装。插件要和本地运行的后台服务是同一个版本：更新时先在 clone 的仓库里 `git pull`，再更新插件（Claude Code：`claude plugin marketplace update houseview` 后 `claude plugin update houseview@houseview`；Codex：`codex plugin marketplace upgrade houseview` 后重新 `codex plugin add houseview@houseview`）。需要系统里有 Node.js 22 或更高版本（插件里的 MCP 服务用它运行）。
 
 **Claude Code：**
 
 ```bash
-claude plugin marketplace add <仓库>
+claude plugin marketplace add https://github.com/hahacapital/houseview
 claude plugin install houseview@houseview
 ```
 
 **Codex：**
 
 ```bash
-codex plugin marketplace add <仓库>
+codex plugin marketplace add https://github.com/hahacapital/houseview
 codex plugin add houseview@houseview
 ```
 
