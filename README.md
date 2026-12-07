@@ -211,7 +211,19 @@ codex mcp add houseview \
 
 Claude Code 里也可以直接输入 `/houseview:backtest` 这样的命令来指定。
 
-**权限：** 插件不能自带权限设置，第一次调用工具时 Claude Code 会弹窗，选允许即可；也可以自己加一条放行规则。Codex 调用工具前如果请求批准，同样选同意即可。
+**权限：** 插件不能自带权限设置，第一次调用工具时 Claude Code 会弹窗，选允许即可；也可以自己加一条放行规则。
+
+Codex 里分两类：
+
+- 只读数据的 10 个工具（持仓、变化、流水、对账、数据搜索和查询、新闻、财报日历、回测、参数扫描）直接运行，不请求批准，`codex exec` 无人值守时也能用。
+- 其余工具（改配置、Vault、接入数据源、推送测试、花费和后台运行）调用前会请求批准，选同意即可。`codex exec` 里没人能批准，这些调用会被拒绝，要回到交互式的 Codex 里做。
+
+想让只读工具也每次先问，在 `~/.codex/config.toml` 里加下面两行（只能收紧，不能放宽）：
+
+```toml
+[plugins."houseview@houseview".mcp_servers.houseview]
+default_tools_approval_mode = "prompt"
+```
 
 ## 7. 在命令行里直接用
 

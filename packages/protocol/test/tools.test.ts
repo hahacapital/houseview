@@ -4,14 +4,19 @@ import {
 	findToolSpec,
 	isMainOnlyScope,
 	MAIN_ONLY_SCOPES,
+	READ_ONLY_TOOLS,
 	TOKEN_SCOPES,
 	TOOL_SPECS,
 	TOOLS_NEEDING_CONFIRM,
+	toolAnnotations,
 	toolJsonSchema,
+	toolListEntry,
 	zCalendarEvent,
 	zNewsItem,
 	zScope,
 } from "../src/index.js";
+import { BACKTEST_TOOLS } from "../src/tools/backtest.js";
+import { READ_TOOLS } from "../src/tools/read.js";
 
 function spec(name: string) {
 	const s = TOOL_SPECS.find((t) => t.name === name);
@@ -150,6 +155,46 @@ describe("tool groups", () => {
 		expect(findToolSpec("vault_delete")?.placeholder).toBeUndefined();
 		expect(TOOL_SPECS.some((t) => t.placeholder)).toBe(false);
 		expect(TOOL_SPECS.every((t) => ALL_TOOL_SPECS.includes(t))).toBe(true);
+	});
+	it("read-only tools are exactly the read and backtest groups", () => {
+		// Codex runs these without asking (readOnlyHint). Adding a tool here is a
+		// decision, not a side effect: it must only read data.
+		const group = [...READ_TOOLS, ...BACKTEST_TOOLS].map((t) => t.name);
+		expect(READ_ONLY_TOOLS()).toEqual(group);
+		expect([...group].sort()).toEqual(
+			[
+				"backtest_run",
+				"backtest_sweep",
+				"calendar_query",
+				"news_query",
+				"portfolio_changes",
+				"portfolio_get",
+				"reconcile_status",
+				"series_query",
+				"series_search",
+				"transactions_query",
+			].sort(),
+		);
+		for (const t of ALL_TOOL_SPECS.filter((t) => t.readOnly)) {
+			expect(t.mainOnly, t.name).toBeFalsy();
+			expect(t.confirm, t.name).toBeFalsy();
+			expect(TOKEN_SCOPES, t.name).toContain(t.scope);
+			expect(t.scope, t.name).not.toBe("records");
+		}
+	});
+	it("tools/list entries mark only read-only tools", () => {
+		for (const t of ALL_TOOL_SPECS) {
+			const entry = toolListEntry(t);
+			expect(entry.inputSchema).toEqual(toolJsonSchema(t));
+			if (t.readOnly) {
+				expect(entry.annotations, t.name).toEqual({ readOnlyHint: true });
+			} else {
+				// No annotations at all: Codex then treats the tool as possibly
+				// destructive and asks (or refuses under approval_policy=never).
+				expect(entry, t.name).not.toHaveProperty("annotations");
+				expect(toolAnnotations(t), t.name).toBeUndefined();
+			}
+		}
 	});
 	it("main-only and token scopes split the scope enum", () => {
 		expect([...MAIN_ONLY_SCOPES].sort()).toEqual(

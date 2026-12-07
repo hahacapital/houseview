@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Daemon, startDaemon } from "@houseview/core";
-import { TOOL_SPECS } from "@houseview/protocol";
+import { READ_ONLY_TOOLS, TOOL_SPECS } from "@houseview/protocol";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
@@ -74,6 +74,21 @@ describe("plugin bundle", () => {
 		const expected = new Set(TOOL_SPECS.map((t) => t.name));
 		expect(expected.size).toBe(29);
 		expect(names).toEqual(expected);
+	});
+	test("only read-only tools carry readOnlyHint, with or without the daemon", async () => {
+		// Codex's default MCP approval mode runs readOnlyHint tools without asking;
+		// every other tool must stay unannotated so it still prompts.
+		for (const home of [downHome, runHome]) {
+			const c = await connect(home);
+			const tools = (await c.listTools()).tools;
+			const hinted = tools
+				.filter((t) => t.annotations?.readOnlyHint === true)
+				.map((t) => t.name);
+			expect(hinted, home).toEqual(READ_ONLY_TOOLS());
+			for (const t of tools)
+				if (!READ_ONLY_TOOLS().includes(t.name))
+					expect(t.annotations, t.name).toBeUndefined();
+		}
 	});
 	test("a copied bundle reports the daemon is not running", async () => {
 		const c = await connect(downHome);

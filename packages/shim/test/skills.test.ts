@@ -109,6 +109,15 @@ describe("skills", () => {
 		expect(text).toContain("houseview daemon start");
 		expect(text).toContain("houseview daemon install");
 	});
+	test("core skill does not blame the service for a call the host did not approve", () => {
+		const text = core();
+		const section = /## 工具调用没被批准\n([\s\S]*?)(?=\n## )/.exec(text)?.[1];
+		expect(section).toBeDefined();
+		expect(section).toContain("approval policy is never");
+		expect(section).toContain("不要说 Houseview 没在运行");
+		expect(section).toContain("codex exec");
+		expect(section).not.toContain("houseview daemon start");
+	});
 
 	test("core skill states the boundaries", () => {
 		const text = core();
