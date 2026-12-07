@@ -145,7 +145,7 @@ codex plugin add houseview@houseview
 **补充说明：**
 
 - **数据目录不是默认位置**：启动 Claude Code 或 Codex 的环境里要设好 `HOUSEVIEW_HOME`（有 token 时还有 `HOUSEVIEW_TOKEN`），插件会把它们传给 MCP 服务。
-- **参数扫描很慢**：`backtest_sweep` 可能要跑几分钟，插件已经把工具超时设成 360 秒，不用再调。
+- **参数扫描很慢**：`backtest_sweep` 可能要跑几分钟。Claude Code 里插件已经把工具超时设成 360 秒；Codex 不读插件里的超时设置，用它默认的 300 秒，超过就会报超时，这时把参数网格缩小一些再试。
 - **确认接上了**：在 Claude Code 里输入 `/mcp`，应该能看到 houseview 和 10 个工具。
 
 ### 手动接入（不装插件）
