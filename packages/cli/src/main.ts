@@ -74,6 +74,11 @@ function utc(s: string): ReturnType<typeof parseUtc> {
 }
 
 /** Builds and runs the CLI. Output goes through `out`; failures throw. */
+/** How long `daemon start` waits for the new daemon to answer (it starts slowly on a loaded machine). */
+const DAEMON_READY_WAIT_MS = 120_000;
+/** How long `daemon stop` waits for the old process and its socket to go away. */
+const DAEMON_STOP_WAIT_MS = 60_000;
+
 export async function run(
 	argv: string[],
 	env: Env = process.env,
@@ -369,11 +374,13 @@ export async function run(
 		};
 		// Wait for the process itself to exit, not just its socket, so an
 		// immediate `daemon start` never meets the old lock holder.
-		const deadline = Date.now() + 10_000;
+		const deadline = Date.now() + DAEMON_STOP_WAIT_MS;
 		const sock = join(home, "run", "houseviewd.sock");
 		while (existsSync(sock) || (pid !== undefined && alive(pid))) {
 			if (Date.now() > deadline)
-				throw new Error("daemon did not stop within 10s");
+				throw new Error(
+					`daemon did not stop within ${DAEMON_STOP_WAIT_MS / 1000}s`,
+				);
 			await sleep(100);
 		}
 	};
@@ -431,7 +438,9 @@ export async function run(
 				exited = c;
 			});
 			child.unref();
-			const deadline = Date.now() + 10_000;
+			// The launched process reports an early exit below, so a slow start on a
+			// loaded machine only has to beat this long backstop.
+			const deadline = Date.now() + DAEMON_READY_WAIT_MS;
 			while (Date.now() < deadline) {
 				try {
 					const st = (await rpc(home, "daemon.status")) as { pid: number };
@@ -449,7 +458,9 @@ export async function run(
 				}
 				await sleep(100);
 			}
-			throw new Error(`daemon did not become ready within 10s; see ${logPath}`);
+			throw new Error(
+				`daemon did not become ready within ${DAEMON_READY_WAIT_MS / 1000}s; see ${logPath}`,
+			);
 		});
 	daemon
 		.command("stop")
