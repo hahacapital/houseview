@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	claudeHarness,
 	codexHarness,
@@ -21,13 +21,16 @@ import {
 const FIX = join(import.meta.dirname, "fixtures");
 
 // A stand-in binary: records argv/env, prints $REPLAY_FILE, then behaves per $REPLAY_MODE.
+// With $REPLAY_PRINTED set it creates that file once the output is in the pipe.
 const REPLAY = `#!/usr/bin/env node
 const fs = require("node:fs");
 if (process.argv[2] === "--version") { console.log("replay 1.0"); process.exit(0); }
 fs.writeFileSync(process.env.REPLAY_ARGS, JSON.stringify({ args: process.argv.slice(2), env: process.env, cwd: process.cwd() }));
 const m = process.env.REPLAY_MODE;
 if (m === "fail") { process.stderr.write("line1\\nfatal: boom\\n"); process.exit(2); }
-process.stdout.write(fs.readFileSync(process.env.REPLAY_FILE, "utf8"));
+process.stdout.write(fs.readFileSync(process.env.REPLAY_FILE, "utf8"), () => {
+	if (process.env.REPLAY_PRINTED) fs.writeFileSync(process.env.REPLAY_PRINTED, "");
+});
 if (m === "hang") setInterval(() => {}, 1000);
 if (m === "exit3") process.exit(3);
 `;
@@ -44,17 +47,53 @@ beforeEach(() => {
 	process.env.ANTHROPIC_API_KEY = "sk-test";
 });
 afterEach(() => {
+	vi.useRealTimers();
 	rmSync(dir, { recursive: true, force: true });
 	for (const k of [
 		"REPLAY_ARGS",
 		"REPLAY_FILE",
 		"REPLAY_MODE",
+		"REPLAY_PRINTED",
 		"ANTHROPIC_API_KEY",
 	]) {
 		if (saved[k] === undefined) delete process.env[k];
 		else process.env[k] = saved[k];
 	}
 });
+
+// Real timers, kept for polling while a test has the harness's timers on a fake clock.
+const realSetTimeout = globalThis.setTimeout;
+
+/** Polls for a file a child creates (an event, not a guess at how long it takes). */
+async function waitForFile(path: string, ms = 50_000): Promise<void> {
+	const end = performance.now() + ms;
+	while (!existsSync(path)) {
+		if (performance.now() > end) throw new Error(`no ${path}`);
+		await new Promise((r) => realSetTimeout(r, 10));
+	}
+}
+
+/**
+ * Runs a hanging stand-in to its timeout, which fires only after the stand-in has printed
+ * $REPLAY_FILE: the harness's timer is on a fake clock, so a slow start under load cannot
+ * make it time out before there is output to judge.
+ */
+async function timeOutAfterOutput<T>(
+	start: (o: Partial<HarnessRun>) => Promise<T>,
+): Promise<T> {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const printed = join(dir, "printed");
+	process.env.REPLAY_PRINTED = printed;
+	const running = start({
+		timeoutMs: 500,
+		passEnv: ["REPLAY_ARGS", "REPLAY_FILE", "REPLAY_MODE", "REPLAY_PRINTED"],
+	});
+	await waitForFile(printed);
+	vi.advanceTimersByTime(500);
+	const t = await running;
+	vi.useRealTimers();
+	return t;
+}
 
 const runOf = (o: Partial<HarnessRun> = {}): HarnessRun => ({
 	prompt: "q",
@@ -112,13 +151,27 @@ describe("claudeHarness.run", () => {
 		process.env.REPLAY_FILE = join(dir, "leak.jsonl");
 		writeFileSync(process.env.REPLAY_FILE, `${lines.join("\n")}\n`);
 		process.env.REPLAY_MODE = "hang";
+		process.env.REPLAY_PRINTED = join(dir, "printed");
 		const ac = new AbortController();
-		setTimeout(() => ac.abort(), 300);
-		const t = await claudeHarness(bin).run(runOf({ signal: ac.signal }));
+		const running = claudeHarness(bin).run(
+			runOf({
+				signal: ac.signal,
+				passEnv: [
+					"REPLAY_ARGS",
+					"REPLAY_FILE",
+					"REPLAY_MODE",
+					"REPLAY_PRINTED",
+				],
+			}),
+		);
+		// Abort once the leaking init line is out, however long the stand-in took to start.
+		await waitForFile(process.env.REPLAY_PRINTED);
+		ac.abort();
+		const t = await running;
 		expect(t.status).toBe("env_leak");
 		expect(t.error).toMatch(/github/);
 		expect(t.error).toMatch(/aborted/);
-	}, 15_000);
+	}, 60_000); // generous: only a hang should hit it
 
 	it("a houseview connection error survives a timeout or an exit code", async () => {
 		const lines = readFileSync(join(FIX, "claude-stream.jsonl"), "utf8")
@@ -130,7 +183,7 @@ describe("claudeHarness.run", () => {
 		process.env.REPLAY_FILE = join(dir, "down.jsonl");
 		writeFileSync(process.env.REPLAY_FILE, `${lines.join("\n")}\n`);
 		process.env.REPLAY_MODE = "hang";
-		const t = await claudeHarness(bin).run(runOf({ timeoutMs: 500 }));
+		const t = await timeOutAfterOutput((o) => claudeHarness(bin).run(runOf(o)));
 		expect(t.status).toBe("error");
 		expect(t.error).toMatch(/houseview MCP server status "failed"/);
 		expect(t.error?.endsWith("; timed out")).toBe(true);
@@ -138,7 +191,7 @@ describe("claudeHarness.run", () => {
 		const t2 = await claudeHarness(bin).run(runOf());
 		expect(t2.status).toBe("error");
 		expect(t2.error?.endsWith("; exited 3")).toBe(true);
-	}, 15_000);
+	}, 60_000); // generous: only a hang should hit it
 
 	it("with the plugin: --plugin-dir and --tools Skill", async () => {
 		process.env.REPLAY_FILE = join(FIX, "claude-stream.jsonl");
@@ -243,11 +296,11 @@ describe("codexHarness.run", () => {
 		process.env.REPLAY_FILE = join(dir, "leak.jsonl");
 		writeFileSync(process.env.REPLAY_FILE, leak);
 		process.env.REPLAY_MODE = "hang";
-		const t = await codexHarness(bin).run(runOf({ timeoutMs: 500 }));
+		const t = await timeOutAfterOutput((o) => codexHarness(bin).run(runOf(o)));
 		expect(t.status).toBe("env_leak");
 		expect(t.error).toMatch(/github/);
 		expect(t.error).toMatch(/timed out/);
-	}, 15_000);
+	}, 60_000); // generous: only a hang should hit it
 
 	it("abort", async () => {
 		process.env.REPLAY_FILE = join(FIX, "codex-events.jsonl");
