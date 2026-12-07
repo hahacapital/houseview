@@ -1,4 +1,4 @@
-import { toolJsonSchema, zRpcParams } from "@houseview/protocol";
+import { toolListEntry, zRpcParams } from "@houseview/protocol";
 import { callTool, listTools, ToolError } from "../../tools/registry.js";
 import { defineMethod, RpcError } from "./method.js";
 
@@ -8,11 +8,7 @@ export const toolsList = defineMethod({
 	mainOnly: false,
 	handler: (svc, _p, caller) => ({
 		result: {
-			tools: listTools(caller.scopes, svc.ctx.toolSpecs).map((t) => ({
-				name: t.name,
-				description: t.description,
-				inputSchema: toolJsonSchema(t),
-			})),
+			tools: listTools(caller.scopes, svc.ctx.toolSpecs).map(toolListEntry),
 		},
 	}),
 });

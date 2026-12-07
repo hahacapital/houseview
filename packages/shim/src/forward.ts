@@ -4,7 +4,7 @@ import {
 	rpc,
 	toolCallTimeoutMs,
 } from "@houseview/core/daemon/client";
-import { TOOL_SPECS, toolJsonSchema } from "@houseview/protocol";
+import { TOOL_SPECS, toolListEntry } from "@houseview/protocol";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
 	CallToolRequestSchema,
@@ -18,6 +18,11 @@ const MAX_CLIENT = 100;
 function message(e: unknown): string {
 	return e instanceof Error ? e.message : String(e);
 }
+
+type ListedTool = ReturnType<typeof toolListEntry>;
+type McpTool = Omit<ListedTool, "inputSchema"> & {
+	inputSchema: { type: "object" };
+};
 
 function errorResult(message: string) {
 	return { isError: true, content: [{ type: "text" as const, text: message }] };
@@ -43,24 +48,14 @@ export function createShim(o: { home: string; token?: string }): Server {
 	server.setRequestHandler(ListToolsRequestSchema, async () => {
 		try {
 			const r = (await rpc(o.home, "tools.list", { ...auth, ...who() })) as {
-				tools: { name: string; description: string; inputSchema: object }[];
+				tools: ListedTool[];
 			};
-			return {
-				tools: r.tools as unknown as {
-					name: string;
-					description: string;
-					inputSchema: { type: "object" };
-				}[],
-			};
+			return { tools: r.tools as unknown as McpTool[] };
 		} catch (e) {
 			if (e instanceof DaemonNotRunning) {
 				if (token !== undefined) return { tools: [] };
 				return {
-					tools: TOOL_SPECS.map((t) => ({
-						name: t.name,
-						description: t.description,
-						inputSchema: toolJsonSchema(t) as { type: "object" },
-					})),
+					tools: TOOL_SPECS.map(toolListEntry) as unknown as McpTool[],
 				};
 			}
 			process.stderr.write(`houseview-mcp: tools.list failed: ${message(e)}\n`);

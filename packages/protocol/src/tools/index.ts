@@ -25,6 +25,12 @@ export interface ToolSpec {
 	/** The harness must ask the user every time (Claude Code permission "ask"). */
 	confirm?: boolean;
 	/**
+	 * Only reads data: tools/list marks it `readOnlyHint`, which Codex's default
+	 * MCP approval mode runs without asking (also under `codex exec`). Never on a
+	 * main-only or confirm tool, and only on READ_TOOLS and BACKTEST_TOOLS (tested).
+	 */
+	readOnly?: true;
+	/**
 	 * Registered so scopes and confirmation can be wired and tested, but not
 	 * offered to agents yet: left out of TOOL_SPECS, hence tools/list and the
 	 * plugin bundle. The part that implements the tool deletes this flag.
@@ -66,4 +72,32 @@ export function TOOLS_NEEDING_CONFIRM(): string[] {
 
 export function toolJsonSchema(spec: ToolSpec): object {
 	return z.toJSONSchema(spec.input, { io: "input" });
+}
+
+/** Tools marked read-only, i.e. the ones Codex runs without asking. */
+export function READ_ONLY_TOOLS(): string[] {
+	return ALL_TOOL_SPECS.filter((t) => t.readOnly).map((t) => t.name);
+}
+
+/** MCP tool annotations: only read-only tools get any, so every other tool keeps Codex's prompt. */
+export function toolAnnotations(
+	spec: ToolSpec,
+): { readOnlyHint: true } | undefined {
+	return spec.readOnly ? { readOnlyHint: true } : undefined;
+}
+
+/** One tools/list entry, the same from the daemon and from the shim's offline fallback. */
+export function toolListEntry(spec: ToolSpec): {
+	name: string;
+	description: string;
+	inputSchema: object;
+	annotations?: { readOnlyHint: true };
+} {
+	const annotations = toolAnnotations(spec);
+	return {
+		name: spec.name,
+		description: spec.description,
+		inputSchema: toolJsonSchema(spec),
+		...(annotations ? { annotations } : {}),
+	};
 }

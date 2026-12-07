@@ -1,7 +1,15 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+	ALL_TOOL_SPECS,
+	READ_ONLY_TOOLS,
+	TOOLS_NEEDING_CONFIRM,
+	toolListEntry,
+} from "@houseview/protocol";
 import { describe, expect, test } from "vitest";
+import { BACKTEST_TOOLS } from "../../protocol/src/tools/backtest.js";
+import { READ_TOOLS } from "../../protocol/src/tools/read.js";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const PLUGIN = join(ROOT, "plugin");
@@ -40,6 +48,36 @@ describe("plugin package", () => {
 		expect(codex.tool_timeout_sec).toBeGreaterThanOrEqual(330);
 		expect(codex.cwd).toBe(".");
 		expect(existsSync(resolve(PLUGIN, codex.cwd, codex.args[0]))).toBe(true);
+	});
+
+	// Codex 0.173+ reads the server from the root mcp.json and overlays only env_vars
+	// from .codex-mcp.json, so per-tool approval_mode there would be ignored; a user's
+	// config.toml can only tighten a plugin server's approval. What works is the MCP
+	// readOnlyHint annotation: Codex's default approval mode runs those tools without
+	// asking (also under codex exec) and asks for every unannotated tool.
+	test("Codex runs exactly the read-only group without asking", () => {
+		const group = [...READ_TOOLS, ...BACKTEST_TOOLS].map((t) => t.name);
+		const hinted = ALL_TOOL_SPECS.filter(
+			(t) => toolListEntry(t).annotations?.readOnlyHint === true,
+		).map((t) => t.name);
+		expect(hinted).toEqual(group);
+		expect(READ_ONLY_TOOLS()).toEqual(group);
+		for (const t of ALL_TOOL_SPECS.filter((t) => t.mainOnly || t.confirm))
+			expect(hinted, t.name).not.toContain(t.name);
+		expect(TOOLS_NEEDING_CONFIRM().filter((n) => hinted.includes(n))).toEqual(
+			[],
+		);
+		for (const file of ["plugin/.codex-mcp.json", "plugin/mcp.json"])
+			for (const s of Object.values(readJson(file).mcpServers) as Array<
+				Record<string, unknown>
+			>)
+				for (const k of [
+					"default_tools_approval_mode",
+					"tools",
+					"enabled_tools",
+					"disabled_tools",
+				])
+					expect(s, `${file} ${k}`).not.toHaveProperty(k);
 	});
 
 	test("marketplaces point at the plugin", () => {
