@@ -88,14 +88,14 @@ test("eval list prints cases; --coverage exits 1 when a story has < 2 cases", ()
 	const c = hv("eval", "list", "--coverage");
 	expect(c.code).toBe(1);
 	expect(c.out).toContain("S1  2");
-});
+}, 120_000); // starts tsx subprocesses; only a hang should hit this
 
 test("eval run --dry-run prints the budget and writes nothing", () => {
 	const r = hv("eval", "run", "--harness", "claude", "--dry-run");
 	expect(r.code).toBe(0);
 	expect(r.out).toContain("$2.00");
 	expect(resultFiles()).toEqual([]);
-});
+}, 120_000); // starts tsx subprocesses; only a hang should hit this
 
 test("eval run then compare", () => {
 	const r = hv("eval", "run", "--harness", "claude", "--no-judge");
@@ -280,7 +280,7 @@ test("eval show prints the judge verdict, or that the judge failed", () => {
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
-});
+}, 120_000); // starts tsx subprocesses; only a hang should hit this
 
 test("eval run --no-plugin records a run without the plugin", () => {
 	const before = new Set(resultFiles());

@@ -11,6 +11,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { createShim } from "../src/forward.js";
 
+/** spawnSync cannot be interrupted by the test timeout, so a hang is ended here. */
+const SPAWN_TIMEOUT_MS = 50_000;
+
 const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 let runHome: string;
 let downHome: string;
@@ -225,6 +228,7 @@ describe("robustness", () => {
 				HOUSEVIEW_TOKEN: "",
 			},
 			encoding: "utf8",
+			timeout: SPAWN_TIMEOUT_MS,
 		});
 		expect(r.status).toBe(1);
 		expect(r.stdout).toBe("");
@@ -260,6 +264,7 @@ process.stdout.write(String(Object.keys(M._cache).some((k) => k.includes("better
 				{
 					encoding: "utf8",
 					cwd: fileURLToPath(new URL("..", import.meta.url)),
+					timeout: SPAWN_TIMEOUT_MS,
 				},
 			);
 			expect(r.status, r.stderr).toBe(0);
@@ -286,6 +291,7 @@ process.stdout.write(String(Object.keys(M._cache).some((k) => k.includes("better
 				HOUSEVIEW_HOME: "",
 			},
 			encoding: "utf8",
+			timeout: SPAWN_TIMEOUT_MS,
 		});
 		expect(r.status).toBe(1);
 		expect(r.stdout).toBe("");

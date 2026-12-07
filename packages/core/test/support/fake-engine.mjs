@@ -1,4 +1,6 @@
 // Fake DataEngine: NDJSON JSON-RPC on stdio. Methods: echo, env, slow {ms}, hang, crash, garbage, pid, err, big {n}
+// hold answers with its params once the test releases it: each SIGUSR2 releases one hold
+// (the oldest waiting, or the next to arrive), so tests need no wall-clock sleeps.
 // backtest_run answers with a valid synthetic result after --delay=<ms> (default 0) with --trades=<n>
 // trades (default 1, the last one open); without --backtest it is left unanswered (hangs).
 // backtest_sweep answers (with --backtest) with --rows=<n> rows (default 2), row i with params {n: i}.
@@ -78,6 +80,20 @@ function sweepResult(n) {
 }
 
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
+let releases = 0;
+const holders = [];
+process.on("SIGUSR2", () => {
+	const h = holders.shift();
+	if (h) h();
+	else releases++;
+});
+const released = () => {
+	if (releases > 0) {
+		releases--;
+		return Promise.resolve();
+	}
+	return new Promise((r) => holders.push(r));
+};
 // Unlike the real engine this one answers concurrently, so tests can force out-of-order replies.
 // With the "sequential" argument it handles one request at a time, like the real engine.
 const sequential = process.argv.includes("sequential");
@@ -97,6 +113,8 @@ function handle(line) {
 		);
 	}
 	switch (method) {
+		case "hold":
+			return released().then(() => out({ jsonrpc: "2.0", id, result: params }));
 		case "backtest_run":
 			if (!backtest) return;
 			return void setTimeout(

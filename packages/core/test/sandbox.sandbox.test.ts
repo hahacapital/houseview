@@ -4,6 +4,7 @@
  *
  *   pnpm vitest run packages/core/test/sandbox
  */
+import { randomBytes } from "node:crypto";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -12,7 +13,12 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { createConnection, createServer, type Server } from "node:net";
+import {
+	createConnection,
+	createServer,
+	type Server,
+	type Socket,
+} from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -315,12 +321,15 @@ describe.skipIf(!availability.ok && !required)("bubblewrap sandbox", () => {
 	});
 
 	it("the secret from stdin is not in any process's command line or environment", async () => {
-		const scan = async () => {
+		// A secret no other process can hold: the shared fake secret is also a crash-drill
+		// daemon's TELEGRAM_BOT_TOKEN, and that test may be running in a sibling worker.
+		const secret = `hv-sbx-${randomBytes(16).toString("hex")}`;
+		const scan = () => {
 			const hits: string[] = [];
 			for (const p of readdirSync("/proc").filter((d) => /^\d+$/.test(d))) {
 				for (const f of ["cmdline", "environ"]) {
 					try {
-						if (readFileSync(`/proc/${p}/${f}`).includes(SECRET))
+						if (readFileSync(`/proc/${p}/${f}`).includes(secret))
 							hits.push(`${p}/${f}`);
 					} catch {
 						// not ours or gone
@@ -329,20 +338,68 @@ describe.skipIf(!availability.ok && !required)("bubblewrap sandbox", () => {
 			}
 			return hits;
 		};
-		const running = run(
-			[
-				"import json, os, sys, time",
-				"d = json.load(sys.stdin)",
-				"assert d['secrets']['api']",
-				"print(json.dumps({'env': any(d['secrets']['api'] in v for v in os.environ.values())}), flush=True)",
-				"time.sleep(3)",
-			].join("\n"),
+		// The connector reads the secret, then tunnels out and blocks until we answer, so
+		// the scan runs while it is certainly alive with the secret in hand.
+		let gate: Socket | undefined;
+		let inside: () => void = () => {};
+		const reached = new Promise<void>((r) => {
+			inside = r;
+		});
+		const gateServer = createServer((sock) => {
+			gate = sock;
+			sock.once("data", () => inside());
+		});
+		await new Promise<void>((r) =>
+			gateServer.listen(0, "127.0.0.1", () => r()),
 		);
-		await new Promise((r) => setTimeout(r, 1500));
-		const hits = await scan();
-		const r = await running;
-		expect(hits).toEqual([]);
-		expect(r.rows).toEqual([{ env: false }]);
+		const gatePort = (gateServer.address() as { port: number }).port;
+		try {
+			const running = runSandboxed(
+				{
+					codeDir: code(
+						[
+							"import json, os, socket, sys",
+							"d = json.load(sys.stdin)",
+							"secret = d['secrets']['api']",
+							"assert secret",
+							"s = socket.create_connection(('127.0.0.1', 3128), timeout=60)",
+							"s.sendall(b'CONNECT api.example.com:443 HTTP/1.1\\r\\n\\r\\n')",
+							"head = b''",
+							"while b'\\r\\n\\r\\n' not in head: head += s.recv(1)",
+							"s.sendall(b'here')",
+							"s.recv(2)",
+							"print(json.dumps({'env': any(secret in v for v in os.environ.values())}), flush=True)",
+						].join("\n"),
+					),
+					python,
+					input: { secrets: { api: secret } },
+					allow: ["example.com"],
+					timeoutSec: 60,
+				},
+				{
+					proxy: {
+						lookup: async () => ["93.184.216.34"],
+						dial: () => createConnection(gatePort, "127.0.0.1"),
+					},
+				},
+			);
+			// If the run ends early, fail here instead of waiting for the gate forever.
+			await Promise.race([
+				reached,
+				running.then((r) => {
+					throw new Error(`connector ended early: ${JSON.stringify(r)}`);
+				}),
+			]);
+			const hits = scan();
+			gate?.write("ok");
+			const r = await running;
+			expect(hits).toEqual([]);
+			expect(r.rows).toEqual([{ env: false }]);
+			expect(JSON.stringify(r)).not.toContain(secret);
+		} finally {
+			gate?.destroy();
+			await new Promise<void>((r) => gateServer.close(() => r()));
+		}
 	});
 
 	it("output that echoes the secret comes back redacted", async () => {

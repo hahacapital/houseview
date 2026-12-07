@@ -4,6 +4,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	realpathSync,
 	rmSync,
 	writeFileSync,
@@ -11,7 +12,7 @@ import {
 import { createConnection, createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	BOOTSTRAP_PATH,
 	type BwrapLayout,
@@ -293,6 +294,15 @@ describe("secretRedactor", () => {
 	});
 });
 
+const alive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
+
 describe("runJsonLines", () => {
 	const node = process.execPath;
 	const run = (
@@ -355,21 +365,39 @@ describe("runJsonLines", () => {
 	});
 
 	it("kills the whole process group at the timeout", async () => {
+		// The timeout is on a fake clock and fires once the child has started its sleeper,
+		// however long that took. Without the group kill, the busy loop and the sleeper
+		// (which holds stdout) would run until the test's own limit.
+		const realSetTimeout = globalThis.setTimeout;
+		const realSleep = (ms: number) =>
+			new Promise((res) => realSetTimeout(res, ms));
 		const marker = join(mkdtempSync(join(tmpdir(), "hv-pg-")), "pid");
-		const t0 = Date.now();
-		const r = await run(
-			`const c = require("child_process").spawn("sleep", ["30"], {stdio: "inherit"}); require("fs").writeFileSync(${JSON.stringify(marker)}, String(c.pid)); for(;;){}`,
-			{ timeoutMs: 1500 },
-		);
-		expect(Date.now() - t0).toBeLessThan(8000);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		let r: Awaited<ReturnType<typeof run>>;
+		try {
+			const running = run(
+				`const c = require("child_process").spawn("sleep", ["600"], {stdio: "inherit"}); require("fs").writeFileSync(${JSON.stringify(marker)}, String(c.pid)); for(;;){}`,
+				{ timeoutMs: 1500 },
+			);
+			const end = performance.now() + 30_000;
+			while (!existsSync(marker) || readFileSync(marker, "utf8") === "") {
+				if (performance.now() > end) throw new Error("child did not start");
+				await realSleep(10);
+			}
+			vi.advanceTimersByTime(1500);
+			r = await running;
+		} finally {
+			vi.useRealTimers();
+		}
 		expect(r.killed).toBe(true);
 		expect(r.errors.join()).toMatch(/超时/);
-		const pid = Number(
-			spawnSync("cat", [marker], { encoding: "utf8" }).stdout.trim(),
-		);
+		const pid = Number(readFileSync(marker, "utf8"));
 		expect(pid).toBeGreaterThan(0);
-		expect(() => process.kill(pid, 0)).toThrow();
-	});
+		// Killed, but kill(pid, 0) works until it is reaped: wait for that.
+		const end = performance.now() + 30_000;
+		while (alive(pid) && performance.now() < end) await realSleep(20);
+		expect(alive(pid)).toBe(false);
+	}, 60_000);
 
 	it("redacts rows (keys and values) and stderr", async () => {
 		const secret = "hv-test-secret-0123456789";

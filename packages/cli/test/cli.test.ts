@@ -413,7 +413,11 @@ test("subprocess smoke: tsx main.ts init", () => {
 	const r = spawnSync(
 		join(import.meta.dirname, "../../../node_modules/.bin/tsx"),
 		[join(import.meta.dirname, "../src/main.ts"), "init"],
-		{ env: { ...process.env, HOUSEVIEW_HOME: home }, encoding: "utf8" },
+		{
+			env: { ...process.env, HOUSEVIEW_HOME: home },
+			encoding: "utf8",
+			timeout: 50_000, // a hung child would otherwise block the worker
+		},
 	);
 	expect(r.status).toBe(0);
 	expect(r.stdout.trim()).toBe(home);

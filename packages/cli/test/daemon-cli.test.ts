@@ -13,6 +13,11 @@ const main = join(
 	"main.ts",
 );
 let home: string;
+/**
+ * Each call starts tsx, which transpiles the CLI: several seconds under heavy load, and
+ * the lifecycle test makes ~17 of them. These limits only end a run that has hung.
+ */
+const CALL_MS = 120_000;
 
 function hv(...args: string[]) {
 	const r = spawnSync(
@@ -21,7 +26,7 @@ function hv(...args: string[]) {
 		{
 			env: { ...process.env, HOUSEVIEW_HOME: home },
 			encoding: "utf8",
-			timeout: 25_000,
+			timeout: CALL_MS,
 		},
 	);
 	return { code: r.status, out: r.stdout, err: r.stderr };
@@ -44,7 +49,7 @@ afterAll(() => {
 });
 
 test("daemon lifecycle, tool call and token scoping", {
-	timeout: 90_000,
+	timeout: 900_000,
 }, () => {
 	expect(hv("daemon", "status").code).toBe(1);
 
@@ -93,7 +98,7 @@ test("daemon lifecycle, tool call and token scoping", {
 });
 
 test("daemon run refuses a state.sqlite from a newer houseview", {
-	timeout: 30_000,
+	timeout: 150_000,
 }, () => {
 	const newer = mkdtempSync(join(tmpdir(), "hv-c-"));
 	try {
@@ -108,7 +113,7 @@ test("daemon run refuses a state.sqlite from a newer houseview", {
 			{
 				env: { ...process.env, HOUSEVIEW_HOME: newer },
 				encoding: "utf8",
-				timeout: 25_000,
+				timeout: CALL_MS,
 			},
 		);
 		expect(r.status).toBe(1);
@@ -122,7 +127,7 @@ test("daemon run refuses a state.sqlite from a newer houseview", {
 });
 
 test("a foreground daemon exits 0 on daemon stop (no service-manager restart)", {
-	timeout: 60_000,
+	timeout: 600_000,
 }, async () => {
 	// The unit restarts only on failure (Restart=on-failure, launchd
 	// KeepAlive SuccessfulExit=false), so a stopped daemon must exit 0.
@@ -136,7 +141,7 @@ test("a foreground daemon exits 0 on daemon stop (no service-manager restart)", 
 	const prev = home;
 	home = h;
 	try {
-		const deadline = Date.now() + 25_000;
+		const deadline = Date.now() + 240_000;
 		while (hv("daemon", "status").code !== 0) {
 			if (Date.now() > deadline) throw new Error("daemon did not start");
 			await new Promise((r) => setTimeout(r, 200));
