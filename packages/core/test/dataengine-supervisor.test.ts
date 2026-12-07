@@ -8,7 +8,15 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import {
 	DataEngine,
 	DataEngineError,
@@ -45,8 +53,36 @@ const mk = (o: Partial<ConstructorParameters<typeof DataEngine>[0]> = {}) => {
 	return e;
 };
 afterEach(async () => {
+	// Back to real timers first: close() waits on a real grace timer.
+	vi.useRealTimers();
 	await Promise.all(engines.splice(0).map((e) => e.close()));
 });
+
+/**
+ * Puts the supervisor's timers and Date.now on a fake clock. Its timeouts then fire only
+ * when a test advances the clock, so how long a child takes to start or answer on a
+ * loaded machine cannot trip them. The children themselves run in real time.
+ */
+const fakeClock = () =>
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+/** Releases one `hold` request in the fake engine (see fake-engine.mjs). */
+const release = (pid: number) => process.kill(pid, "SIGUSR2");
+/** Records when a promise settles, without handling its rejection for the caller. */
+const track = <T>(p: Promise<T>) => {
+	const t = { settled: false, p };
+	p.then(
+		() => {
+			t.settled = true;
+		},
+		() => {
+			t.settled = true;
+		},
+	);
+	return t;
+};
+/** Lets already-arrived I/O and promise callbacks run (real timers, unaffected by fakeClock). */
+const realSetTimeout = globalThis.setTimeout;
+const realSleep = (ms: number) => new Promise((r) => realSetTimeout(r, ms));
 
 const alive = (pid: number): boolean => {
 	try {
@@ -57,8 +93,22 @@ const alive = (pid: number): boolean => {
 	}
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/**
+ * A SIGKILLed child stays a zombie (and kill(pid, 0) still succeeds) until Node reaps it,
+ * which on a loaded machine can take a while: wait for that rather than a fixed sleep.
+ */
+async function waitDead(pid: number, ms = 30_000): Promise<void> {
+	const deadline = performance.now() + ms;
+	while (alive(pid)) {
+		if (performance.now() > deadline) throw new Error(`pid ${pid} still alive`);
+		await realSleep(10);
+	}
+}
 
-describe("DataEngine supervisor", () => {
+// Every case here starts real child processes; on a loaded machine (load 10-40) a Node
+// start alone can take seconds. The limit is only for a true hang; the timing assertions
+// run on a fake clock or wait for events.
+describe("DataEngine supervisor", { timeout: 60_000 }, () => {
 	it("matches responses to requests", async () => {
 		const e = mk();
 		const r = await Promise.all([
@@ -84,10 +134,15 @@ describe("DataEngine supervisor", () => {
 
 	it("times out, kills, fails all in flight, and restarts on the next call", async () => {
 		const e = mk({ timeoutMs: 300 });
+		fakeClock();
 		const first = (await e.call("pid", {})) as number;
-		const hung = e.call("hang", {});
-		const other = e.call("slow", { ms: 5000 });
-		const results = await Promise.allSettled([hung, other]);
+		const hung = track(e.call("hang", {}));
+		const other = track(e.call("slow", { ms: 5000 }));
+		vi.advanceTimersByTime(299);
+		await realSleep(20);
+		expect(hung.settled || other.settled).toBe(false);
+		vi.advanceTimersByTime(1);
+		const results = await Promise.allSettled([hung.p, other.p]);
 		for (const r of results) {
 			expect(r.status).toBe("rejected");
 			expect((r as PromiseRejectedResult).reason).toBeInstanceOf(
@@ -95,15 +150,19 @@ describe("DataEngine supervisor", () => {
 			);
 			expect((r as PromiseRejectedResult).reason.reason).toBe("超时");
 		}
-		await sleep(50);
-		expect(alive(first)).toBe(false);
+		await waitDead(first);
 		const second = (await e.call("pid", {})) as number;
 		expect(second).not.toBe(first);
 	});
 
 	it("uses a longer timeout for backtest_sweep via the per-method map", async () => {
-		const e = mk({ timeoutMs: 100, timeouts: { slow: 1000 } });
-		expect(await e.call("slow", { ms: 300 })).toEqual({ ms: 300 });
+		const e = mk({ timeoutMs: 100, timeouts: { hold: 1000 } });
+		fakeClock();
+		const pid = (await e.call("pid", {})) as number;
+		const held = e.call("hold", { n: 1 });
+		vi.advanceTimersByTime(999); // well past the 100 ms default
+		release(pid);
+		expect(await held).toEqual({ n: 1 });
 	});
 
 	it("fails pending requests when the process crashes, then recovers", async () => {
@@ -122,20 +181,21 @@ describe("DataEngine supervisor", () => {
 		await expect(e.call("garbage", {})).rejects.toBeInstanceOf(
 			DataEngineUnavailable,
 		);
-		await sleep(50);
-		expect(alive(pid)).toBe(false);
+		await waitDead(pid);
 		expect(await e.call("echo", 1)).toBe(1);
 	});
 
 	it("fails fast while the restart backoff window is open", async () => {
 		const e = mk({ restartBackoffMs: () => 400 });
+		fakeClock();
 		await expect(e.call("crash", {})).rejects.toBeInstanceOf(
 			DataEngineUnavailable,
 		);
+		vi.advanceTimersByTime(399);
 		await expect(e.call("echo", 1)).rejects.toMatchObject({
 			reason: "正在重启，请稍后再试（上次：进程退出）",
 		});
-		await sleep(450);
+		vi.advanceTimersByTime(1);
 		expect(await e.call("echo", 1)).toBe(1);
 	});
 
@@ -339,50 +399,64 @@ describe("DataEngine supervisor", () => {
 
 	it("does not charge queue wait to a request's timeout", async () => {
 		const e = mk({
-			timeouts: { slowseq: 2000, quick: 300 },
+			timeouts: { hold: 2000, quick: 300 },
 			command: [process.execPath, fake, "sequential"],
 		});
-		const [a, b] = await Promise.all([
-			e.call("slowseq", { ms: 600 }),
-			e.call("quick", { ms: 0 }),
-		]);
-		expect(a).toEqual({ ms: 600 });
-		expect(b).toEqual({ ms: 0 });
+		fakeClock();
+		const pid = (await e.call("pid", {})) as number;
+		const a = e.call("hold", { n: 1 });
+		const b = e.call("quick", { ms: 0 });
+		vi.advanceTimersByTime(1000); // b waits in the queue far past its 300 ms
+		release(pid);
+		expect(await a).toEqual({ n: 1 });
+		expect(await b).toEqual({ ms: 0 });
 	});
 
 	it("fails a queued call at its overall deadline without sending it", async () => {
 		const e = mk({
-			timeouts: { slowseq: 2000, quick: 100 },
+			timeouts: { hold: 2000, quick: 100 },
 			deadlineMarginMs: 100,
 			command: [process.execPath, fake, "sequential"],
 		});
-		const pid = await e.call("pid", {});
-		const t0 = Date.now();
-		const a = e.call("slowseq", { ms: 600 });
-		const b = e.call("quick", { ms: 0 }).catch((x) => x);
-		const err = (await b) as DataEngineUnavailable;
+		fakeClock();
+		const pid = (await e.call("pid", {})) as number;
+		const a = e.call("hold", { n: 1 });
+		const b = track(e.call("quick", { ms: 0 }).catch((x) => x));
+		vi.advanceTimersByTime(199);
+		await realSleep(20);
+		expect(b.settled).toBe(false);
+		vi.advanceTimersByTime(1); // b's deadline: 100 ms timeout + 100 ms margin
+		const err = (await b.p) as DataEngineUnavailable;
 		expect(err).toBeInstanceOf(DataEngineUnavailable);
 		expect(err.reason).toBe("排队超时");
-		expect(Date.now() - t0).toBeLessThan(500); // did not wait for the running call
-		expect(await a).toEqual({ ms: 600 });
+		release(pid); // only now does the running call finish
+		expect(await a).toEqual({ n: 1 });
 		expect(await e.call("pid", {})).toBe(pid); // never sent, so no stray reply
 	});
 
 	it("rejects an in-flight call at its deadline but keeps the engine running it", async () => {
 		const e = mk({
-			timeouts: { slowseq: 2000, quick: 800 },
+			timeouts: { hold: 800 },
 			deadlineMarginMs: 0,
 			command: [process.execPath, fake, "sequential"],
 		});
-		const pid = await e.call("pid", {});
-		const a = e.call("slowseq", { ms: 500 });
-		// Starts at ~500 ms, finishes at ~1100 ms; its deadline is 800 ms after the call.
-		const b = e.call("quick", { ms: 600 }).catch((x) => x);
-		expect(await a).toEqual({ ms: 500 });
-		const err = (await b) as DataEngineUnavailable;
+		fakeClock();
+		const pid = (await e.call("pid", {})) as number;
+		const a = e.call("hold", { n: 1 });
+		const b = track(e.call("hold", { n: 2 }).catch((x) => x));
+		vi.advanceTimersByTime(500);
+		release(pid);
+		expect(await a).toEqual({ n: 1 });
+		// b was sent at 500 ms, so its run timer is due at 1300 ms; its deadline is at 800 ms.
+		vi.advanceTimersByTime(299);
+		await realSleep(20);
+		expect(b.settled).toBe(false);
+		vi.advanceTimersByTime(1);
+		const err = (await b.p) as DataEngineUnavailable;
 		expect(err).toBeInstanceOf(DataEngineUnavailable);
 		expect(err.reason).toBe("超时");
 		// Its late reply is dropped quietly and the process is kept.
+		release(pid);
 		expect(await e.call("echo", { n: 1 })).toEqual({ n: 1 });
 		expect(await e.call("pid", {})).toBe(pid);
 	});
@@ -404,12 +478,15 @@ describe("DataEngine supervisor", () => {
 
 	it("still times out a head request that is itself too slow", async () => {
 		const e = mk({
-			timeouts: { slowseq: 200 },
+			timeouts: { hold: 200 },
 			command: [process.execPath, fake, "sequential"],
 		});
-		await expect(e.call("slowseq", { ms: 3000 })).rejects.toMatchObject({
+		fakeClock();
+		const p = expect(e.call("hold", {})).rejects.toMatchObject({
 			reason: "超时",
 		});
+		vi.advanceTimersByTime(200);
+		await p;
 	});
 
 	it("does not throw from the constructor when dataengine/ cannot be found", async () => {
